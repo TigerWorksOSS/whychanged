@@ -31,7 +31,7 @@ Environment changes
 These changes may be relevant to the failure.
 ```
 
-WhyChanged starts the child process directly with its argument vector and inherited terminal streams. It does not wrap the command in a shell, capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
+WhyChanged passes the executable and argument vector to Rust's process API with inherited terminal streams; it does not construct a shell command string. Rust may route Windows `.cmd` and `.bat` files through `cmd.exe`, which has different argument parsing and has not been verified by WhyChanged. The CLI does not capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
 
 ## Implemented in this initial version
 
@@ -61,7 +61,7 @@ The application data location follows platform conventions. For development or i
 
 ## Platform status
 
-The implementation targets Rust 1.85 or newer and uses the local macOS Apple Silicon toolchain during development. Linux CI is configured. Windows and other macOS runner results have not yet been verified. Platform behavior should be considered experimental until the manual cross-platform workflow has completed successfully.
+The implementation targets Rust 1.85 or newer and uses the local macOS Apple Silicon toolchain during development. Linux CI is configured. Windows and other macOS runner results have not yet been verified. In particular, Windows `.cmd` and `.bat` argument behavior needs cross-platform verification. Platform behavior should be considered experimental until the manual cross-platform workflow has completed successfully.
 
 ## Installation
 

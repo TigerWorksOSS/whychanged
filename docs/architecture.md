@@ -32,7 +32,7 @@ The random fingerprint key is stored beside the database in the application data
 
 ## Platform boundary and performance
 
-Application data paths and Unix file permissions live in `platform`. Runtime discovery uses `PATH` and direct process invocation rather than a shell. Git root discovery uses `.git` metadata, including worktree `.git` files. Git status disables fsmonitor and optional index writes. Snapshot file checks inspect only a fixed root-level allowlist and cap reads at 4 MiB. Probe time is bounded; child command execution is never wrapped in that probe timeout.
+Application data paths and Unix file permissions live in `platform`. Runtime discovery uses `PATH` and direct process invocation rather than building a shell command string. On Windows, Rust may route `.cmd` and `.bat` files through `cmd.exe`; argument parsing for those launchers is platform-specific and remains unverified. Git root discovery uses `.git` metadata, including worktree `.git` files. Git status disables fsmonitor and optional index writes. Snapshot file checks inspect only a fixed root-level allowlist and cap reads at 4 MiB. Probe time is bounded; child command execution is never wrapped in that probe timeout.
 
 The local measurement example records startup, collection, comparison, SQLite work, tracked-command overhead, and executable size. Current measurements and their conditions are in [performance.md](performance.md). They are local observations and do not establish cross-platform or CI performance.
 
