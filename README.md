@@ -31,14 +31,16 @@ Environment changes
 These changes may be relevant to the failure.
 ```
 
-WhyChanged starts the child process directly with its argument vector and inherited terminal streams. It does not wrap the command in a shell, capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata.
+WhyChanged starts the child process directly with its argument vector and inherited terminal streams. It does not wrap the command in a shell, capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
 
 ## Implemented in this initial version
 
 - `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
 - Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
 - Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
-- Project-aware probes for Rust/Cargo, Node.js and package managers, Python, Go, Java, and Git. Runtime probes have a 1.2-second per-process timeout.
+- Project-aware probes for Rust/Cargo, Node.js and package managers, Python, Go, Java, and Git. Each runtime probe has a 1.2-second deadline and retains at most 4 MiB from each output stream. A tool's descendants are not reliably terminated when the direct probe times out.
+- Git working-tree status is omitted when Git configuration defines clean, smudge, or process filters, because Git status can execute those commands.
+- Git working-tree snapshots ignore dirty submodule contents to avoid recursively entering other repositories.
 - Keyed fingerprints for a fixed set of environment variables, selected project files, command identity, working-directory identity, and Git working-tree details.
 - Targeted root-level file checks for common manifests, lockfiles, and tool-version files. File contents and raw environment values are not stored.
 - Fail-open command execution: if tracking is unavailable, WhyChanged reports the issue and still launches the requested command.
@@ -47,9 +49,9 @@ This is an early MVP. Automatic shell integration, deep workspace discovery, she
 
 ## Privacy
 
-All history stays on the local machine. WhyChanged does not use accounts, telemetry, network services, API keys, or AI. It stores runtime version strings and executable paths, project paths, Git commit and branch names, command executable basenames, timestamps, exit codes, keyed fingerprints, and selected snapshot metadata. Command arguments are represented by a keyed identity and are not persisted. Standard output and standard error are inherited and are not captured.
+WhyChanged does not use accounts, telemetry, network services, API keys, or AI, and has no code that transmits snapshots. It stores runtime version strings and executable paths, project paths, Git commit and branch names, command executable basenames, timestamps, exit codes, keyed fingerprints, and selected snapshot metadata. Command arguments are represented by a keyed identity and are not persisted. Standard output and standard error are inherited and are not captured. Runtime probes execute local tools from `PATH`; a malicious or unusual tool can perform its own actions, as described in [SECURITY.md](SECURITY.md).
 
-The default selected environment names are limited to development settings such as `PATH`, locale variables, virtual-environment selectors, and runtime homes. Names containing common secret markers are excluded. Raw values are never persisted. A local random key protects fingerprints and is stored with user-only permissions on Unix. Automated name filtering cannot identify every secret, and paths, branch names, runtime output, and other metadata can still be sensitive on a shared account. See [SECURITY.md](SECURITY.md) for details.
+The default selected environment names are limited to development settings such as `PATH`, locale variables, virtual-environment selectors, and runtime homes. Names containing common secret markers are excluded. Raw selected values are not persisted. A local random key is stored with user-only permissions on Unix beside the database. This protects fingerprints from someone who obtains only a database copy; someone who can read both local files can test guesses against the fingerprints. Automated name filtering cannot identify every secret, and paths, branch names, runtime output, and other metadata can still be sensitive on a shared account. See [SECURITY.md](SECURITY.md) for details.
 
 ## Storage and configuration
 
@@ -66,7 +68,7 @@ The implementation targets Rust 1.85 or newer and uses the local macOS Apple Sil
 No package is published yet. Build from this repository:
 
 ```sh
-cargo build --release
+cargo build --locked --release
 ./target/release/whychanged --help
 ```
 

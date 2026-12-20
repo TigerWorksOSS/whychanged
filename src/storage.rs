@@ -10,7 +10,7 @@ use crate::{
     snapshot::{SnapshotState, now_epoch_seconds},
 };
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionRecord {
@@ -323,8 +323,14 @@ fn migrate(conn: &Connection) -> Result<()> {
              );
              CREATE INDEX executions_project_time ON executions(project_id, id DESC);
              CREATE INDEX executions_baseline ON executions(project_id, command_key, cwd_key, exit_code, id DESC);
+             CREATE INDEX executions_snapshot ON executions(snapshot_id);
              CREATE INDEX snapshots_project ON snapshots(project_id);
-             PRAGMA user_version=1;",
+             PRAGMA user_version=2;",
+        )?;
+    } else if version == 1 {
+        conn.execute_batch(
+            "CREATE INDEX executions_snapshot ON executions(snapshot_id);
+             PRAGMA user_version=2;",
         )?;
     }
     conn.execute_batch("COMMIT")?;
@@ -373,9 +379,9 @@ fn prune_with_limits(
         params![max_total_executions],
     )?;
     tx.execute(
-        "DELETE FROM snapshots WHERE project_id=?1 AND NOT EXISTS \
+        "DELETE FROM snapshots WHERE NOT EXISTS \
          (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
-        params![project_id],
+        [],
     )?;
     tx.execute(
         "DELETE FROM projects WHERE NOT EXISTS \
@@ -568,6 +574,37 @@ mod tests {
     }
 
     #[test]
+    fn schema_version_one_migrates_snapshot_reference_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("whychanged.sqlite3")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE executions(snapshot_id INTEGER NOT NULL);
+             PRAGMA user_version=1;",
+        )
+        .unwrap();
+        drop(db);
+
+        let storage = Storage::open(dir.path()).unwrap();
+        assert_eq!(
+            storage
+                .conn
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        let has_index: bool = storage
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' \
+                 AND name='executions_snapshot')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(has_index);
+    }
+
+    #[test]
     fn retention_prunes_old_executions_and_unreferenced_snapshots() {
         let dir = tempfile::tempdir().unwrap();
         let mut storage = Storage::open(dir.path()).unwrap();
@@ -672,6 +709,67 @@ mod tests {
             .unwrap();
         assert_eq!(count, 2);
         assert_eq!(storage.timeline(&first.id, 10).unwrap().len(), 1);
+        assert_eq!(storage.timeline(&second.id, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn global_retention_removes_orphan_snapshots_from_other_active_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        std::fs::create_dir_all(&first_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let first = crate::project::initialize(&first_root).unwrap();
+        let second = crate::project::initialize(&second_root).unwrap();
+        let state = |project: &Project, version: &str| {
+            let mut files = std::collections::BTreeMap::new();
+            files.insert("fixture".into(), version.into());
+            SnapshotState {
+                os: "test".into(),
+                architecture: "test".into(),
+                project_root: project.root.display().to_string(),
+                working_directory: String::new(),
+                runtimes: Default::default(),
+                environment: Default::default(),
+                files,
+                git: None,
+            }
+        };
+        let old_other = state(&second, "old");
+        let live_other = state(&second, "live");
+        let current = state(&first, "current");
+        let now = now_epoch_seconds();
+        for (project, snapshot, command, at) in [
+            (&second, &old_other, "other-old", now),
+            (&second, &live_other, "other-live", now + 1),
+            (&first, &current, "current", now + 2),
+        ] {
+            storage
+                .save_execution(
+                    project,
+                    NewExecution {
+                        command_key: command,
+                        command_label: "cmd",
+                        cwd_key: "cwd",
+                        state: snapshot,
+                        duration_ms: 1,
+                        exit_code: Some(0),
+                        started_at: at,
+                    },
+                )
+                .unwrap();
+        }
+
+        let tx = storage.conn.transaction().unwrap();
+        prune_with_limits(&tx, &first.id, 1000, 0, 2).unwrap();
+        tx.commit().unwrap();
+
+        let snapshot_count: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snapshot_count, 2);
         assert_eq!(storage.timeline(&second.id, 10).unwrap().len(), 1);
     }
 

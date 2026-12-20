@@ -342,10 +342,49 @@ fn doctor(json: bool) -> Result<i32> {
 }
 
 fn print_json(value: &impl Serialize) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(value)?);
+    let mut json = serde_json::to_value(value)?;
+    sanitize_json(&mut json);
+    println!("{}", serde_json::to_string_pretty(&json)?);
     Ok(())
+}
+
+fn sanitize_json(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => *text = diagnostics::sanitize_text(text),
+        serde_json::Value::Array(items) => items.iter_mut().for_each(sanitize_json),
+        serde_json::Value::Object(object) => {
+            let entries = std::mem::take(object);
+            for (key, mut item) in entries {
+                sanitize_json(&mut item);
+                object.insert(diagnostics::sanitize_text(&key), item);
+            }
+        }
+        _ => {}
+    }
 }
 
 pub fn parse() -> Cli {
     Cli::parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_metadata_replaces_terminal_control_characters() {
+        let mut value = serde_json::json!({
+            "project": "folder\u{1b}]0;spoofed title\u{7}",
+            "nested": ["branch\u{009b}31m"],
+            "bad\nkey": 1
+        });
+        sanitize_json(&mut value);
+        let text = serde_json::to_string(&value).unwrap();
+        assert!(!text.contains('\u{1b}'));
+        assert!(!text.contains('\u{009b}'));
+        assert!(text.contains("\\u{001B}"));
+        assert!(text.contains("\\u{009B}"));
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(parsed.get("bad\\u{000A}key").is_some());
+    }
 }

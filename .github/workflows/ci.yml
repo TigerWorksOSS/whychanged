@@ -45,17 +45,18 @@ jobs:
             echo "run_checks=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only "$base"...HEAD)"
-          if [[ -z "$changed" ]]; then
+          changed_file="$RUNNER_TEMP/whychanged-changed-paths"
+          git diff --name-only -z "$base"...HEAD > "$changed_file"
+          if [[ ! -s "$changed_file" ]]; then
             echo "run_checks=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          while IFS= read -r path; do
+          while IFS= read -r -d '' path; do
             case "$path" in
               README.md|CHANGELOG.md|CONTRIBUTING.md|SECURITY.md|LICENSE|docs/*) ;;
               *) echo "run_checks=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
             esac
-          done <<< "$changed"
+          done < "$changed_file"
           echo "run_checks=false" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust components

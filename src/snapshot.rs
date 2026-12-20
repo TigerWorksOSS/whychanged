@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::{privacy, project::Project};
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const CONFIG_FILES: &[&str] = &[
     "Cargo.toml",
@@ -127,7 +128,7 @@ fn file_fingerprints(root: &Path, key: &[u8; 32]) -> BTreeMap<String, String> {
 fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'static str> {
     let has = |names: &[&str]| names.iter().any(|name| files.contains_key(*name));
     let mut relevant = Vec::new();
-    if root.join(".git").exists() {
+    if crate::project::has_git_metadata(root) {
         relevant.push("git");
     }
     if has(&["Cargo.toml", "rust-toolchain.toml", "rust-toolchain"]) {
@@ -277,30 +278,118 @@ fn run_bounded_with_git_lock_mode(
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(if disable_git_optional_locks {
+            Stdio::null()
+        } else {
+            Stdio::piped()
+        });
     if disable_git_optional_locks {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     }
     let mut child = command.spawn().ok()?;
     let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(2)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    let output = child.wait_with_output().ok()?;
-    if !output.status.success() {
+    let Some(stdout) = child.stdout.take() else {
+        stop_probe(&mut child);
+        return None;
+    };
+    let stderr = child.stderr.take();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let stdout_sender = sender.clone();
+    if thread::Builder::new()
+        .name("whychanged-probe-stdout".into())
+        .spawn(move || {
+            let _ = stdout_sender.send((true, read_probe_output(stdout)));
+        })
+        .is_err()
+    {
+        stop_probe(&mut child);
         return None;
     }
-    let mut combined = output.stdout;
-    combined.extend(output.stderr);
+    let mut readers_remaining = 1;
+    if let Some(stderr) = stderr {
+        let stderr_sender = sender.clone();
+        if thread::Builder::new()
+            .name("whychanged-probe-stderr".into())
+            .spawn(move || {
+                let _ = stderr_sender.send((false, read_probe_output(stderr)));
+            })
+            .is_err()
+        {
+            stop_probe(&mut child);
+            return None;
+        }
+        readers_remaining += 1;
+    }
+    drop(sender);
+    let mut stdout_output = None;
+    let mut stderr_output = None;
+    let mut overflow = false;
+    let mut read_error = false;
+    let mut status = None;
+    loop {
+        while let Ok((is_stdout, result)) = receiver.try_recv() {
+            readers_remaining -= 1;
+            match result {
+                Ok((bytes, exceeded_limit)) => {
+                    overflow |= exceeded_limit;
+                    if is_stdout {
+                        stdout_output = Some(bytes);
+                    } else {
+                        stderr_output = Some(bytes);
+                    }
+                }
+                Err(_) => read_error = true,
+            }
+        }
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(child_status)) => status = Some(child_status),
+                Ok(None) => {}
+                Err(_) => {
+                    stop_probe(&mut child);
+                    return None;
+                }
+            }
+        }
+        if status.is_some() && readers_remaining == 0 {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            stop_probe(&mut child);
+            return None;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    if !status?.success() || overflow || read_error {
+        return None;
+    }
+    let mut combined = stdout_output?;
+    if let Some(stderr) = stderr_output {
+        combined.extend(stderr);
+    }
     Some(combined)
+}
+
+fn read_probe_output(mut reader: impl Read) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut output = Vec::with_capacity(8192);
+    let mut buffer = [0u8; 8192];
+    let mut exceeded_limit = false;
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let remaining = MAX_PROBE_OUTPUT_BYTES.saturating_sub(output.len());
+        let retained = count.min(remaining);
+        output.extend_from_slice(&buffer[..retained]);
+        exceeded_limit |= retained < count;
+    }
+    Ok((output, exceeded_limit))
+}
+
+fn stop_probe(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn open_without_following_symlink(path: &Path) -> std::io::Result<File> {
@@ -315,12 +404,36 @@ fn open_without_following_symlink(path: &Path) -> std::io::Result<File> {
 }
 
 fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
-    if !root.join(".git").exists() {
+    if !crate::project::has_git_metadata(root) {
         return None;
     }
     let git = find_executable("git")?;
-    let status = run_git_bounded(
+    let config_keys = run_bounded(
         &git,
+        &[
+            "-C",
+            root.to_str()?,
+            "config",
+            "--null",
+            "--name-only",
+            "--list",
+        ],
+        PROBE_TIMEOUT,
+    )?;
+    git_state_with_config(root, key, &git, &config_keys)
+}
+
+fn git_state_with_config(
+    root: &Path,
+    key: &[u8; 32],
+    git: &Path,
+    config_keys: &[u8],
+) -> Option<GitState> {
+    if has_configured_filter_commands(config_keys) {
+        return None;
+    }
+    let status = run_git_bounded(
+        git,
         &[
             "-c",
             "core.fsmonitor=false",
@@ -332,6 +445,7 @@ fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
             "--porcelain=v2",
             "--branch",
             "--untracked-files=normal",
+            "--ignore-submodules=all",
         ],
         PROBE_TIMEOUT,
     )?;
@@ -361,10 +475,47 @@ fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
     })
 }
 
+fn has_configured_filter_commands(config_keys: &[u8]) -> bool {
+    config_keys.split(|byte| *byte == 0).any(|key| {
+        let prefix = b"filter.";
+        if key.len() <= prefix.len() || !key[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            return false;
+        }
+        [b".clean".as_slice(), b".smudge", b".process"]
+            .iter()
+            .any(|suffix| {
+                key.len() > prefix.len() + suffix.len()
+                    && key[key.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+            })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::project;
+
+    fn config_keys(git: &Path, root: &Path, global_config: &Path) -> Vec<u8> {
+        let output = Command::new(git)
+            .args([
+                "-C",
+                root.to_str().unwrap(),
+                "config",
+                "--null",
+                "--name-only",
+                "--list",
+            ])
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", global_config)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
 
     #[test]
     fn only_targeted_regular_small_files_are_fingerprinted() {
@@ -401,12 +552,66 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn git_probe_does_not_treat_stderr_warnings_as_working_tree_changes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("git-fixture");
+        fs::write(
+            &program,
+            "#!/bin/sh\nprintf '# branch.oid abc\\n# branch.head main\\n'\nprintf 'warning on stderr\\n' >&2\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = run_git_bounded(&program, &[], Duration::from_secs(1)).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "# branch.oid abc\n# branch.head main\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn runtime_probe_timeout_kills_a_stuck_process() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("stuck-runtime");
         fs::write(&program, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        assert!(run_bounded(&program, &[], Duration::from_millis(100)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_drains_output_larger_than_a_pipe_buffer() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("verbose-runtime");
+        fs::write(
+            &program,
+            "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 12000 ]; do printf '12345678901234567890123456789012\\n'; i=$((i+1)); done\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let output = run_bounded(&program, &[], Duration::from_secs(2)).unwrap();
+        assert!(output.len() > 64 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_timeout_includes_descendants_holding_output_pipes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("runtime-with-background-child");
+        fs::write(&program, "#!/bin/sh\nsleep 1 &\nexit 0\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
         let started = Instant::now();
         assert!(run_bounded(&program, &[], Duration::from_millis(100)).is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
@@ -455,7 +660,9 @@ mod tests {
         git(&["add", "tracked.txt"]);
         git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
 
-        let clean = git_state(&root, &[5u8; 32]).unwrap();
+        let git_program = find_executable("git").unwrap();
+        let config_keys = config_keys(&git_program, &root, &global_config);
+        let clean = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
         assert!(clean.commit.is_some());
         assert!(clean.branch.is_some());
         assert!(clean.clean);
@@ -463,7 +670,7 @@ mod tests {
         std::fs::write(root.join("tracked.txt"), "after\n").unwrap();
         let index_path = root.join(".git/index");
         let index_modified = std::fs::metadata(&index_path).unwrap().modified().unwrap();
-        let dirty = git_state(&root, &[5u8; 32]).unwrap();
+        let dirty = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
         assert!(!dirty.clean);
         assert_eq!(
             std::fs::metadata(index_path).unwrap().modified().unwrap(),
@@ -473,5 +680,55 @@ mod tests {
             clean.working_tree_fingerprint,
             dirty.working_tree_fingerprint
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_status_is_skipped_when_configured_filters_could_execute_shell_commands() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let template = dir.path().join("template");
+        let global_config = dir.path().join("global-config");
+        std::fs::create_dir(&root).unwrap();
+        let marker = root.join("filter-ran");
+        std::fs::create_dir(&template).unwrap();
+        std::fs::write(&global_config, "").unwrap();
+        std::fs::write(root.join(".gitattributes"), "*.txt filter=whytest\n").unwrap();
+        std::fs::write(root.join("tracked.txt"), "before\n").unwrap();
+
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-C", root.to_str().unwrap()])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global_config)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let template_arg = format!("--template={}", template.display());
+        git(&["init", "-q", &template_arg]);
+        git(&["config", "user.name", "WhyChanged Test"]);
+        git(&["config", "user.email", "whychanged-test@example.invalid"]);
+        git(&[
+            "config",
+            "filter.whytest.clean",
+            "echo hit >> filter-ran; cat",
+        ]);
+        git(&["config", "filter.whytest.smudge", "cat"]);
+        git(&["add", ".gitattributes", "tracked.txt"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+        std::fs::remove_file(&marker).unwrap();
+        std::fs::write(root.join("tracked.txt"), "after!\n").unwrap();
+
+        let git_program = find_executable("git").unwrap();
+        let config_keys = config_keys(&git_program, &root, &global_config);
+        let state = git_state_with_config(&root, &[6u8; 32], &git_program, &config_keys);
+        assert!(state.is_none());
+        assert!(!marker.exists());
     }
 }

@@ -20,12 +20,7 @@ pub fn initialize(cwd: &Path) -> Result<Project> {
         .clone()
         .unwrap_or_else(|| find_marker(&cwd).unwrap_or_else(|| cwd.clone()));
     if git_root.is_none() {
-        let marker_dir = root.join(MARKER_DIR);
-        std::fs::create_dir_all(&marker_dir)?;
-        let marker = marker_dir.join(MARKER_FILE);
-        if !marker.exists() {
-            std::fs::write(marker, b"whychanged project marker\n")?;
-        }
+        create_marker(&root)?;
     }
     project_for(&root, &cwd)
 }
@@ -68,8 +63,7 @@ fn project_for(root: &Path, cwd: &Path) -> Result<Project> {
 fn git_root(cwd: &Path) -> Option<PathBuf> {
     let mut cursor = Some(cwd);
     while let Some(path) = cursor {
-        let git_entry = path.join(".git");
-        if git_entry.is_dir() || git_entry.is_file() {
+        if has_git_metadata(path) {
             return Some(path.to_path_buf());
         }
         cursor = path.parent();
@@ -77,10 +71,56 @@ fn git_root(cwd: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn has_git_metadata(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join(".git"))
+        .is_ok_and(|metadata| metadata.file_type().is_dir() || metadata.file_type().is_file())
+}
+
+fn create_marker(root: &Path) -> Result<()> {
+    let marker_dir = root.join(MARKER_DIR);
+    match std::fs::create_dir(&marker_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    if !std::fs::symlink_metadata(&marker_dir)?.file_type().is_dir() {
+        return Err(WhyChangedError::Message(
+            "WhyChanged project marker directory must not be a symbolic link".into(),
+        ));
+    }
+
+    let marker = marker_dir.join(MARKER_FILE);
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+    {
+        Ok(mut file) => {
+            use std::io::Write;
+            file.write_all(b"whychanged project marker\n")?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !std::fs::symlink_metadata(&marker)?.file_type().is_file() {
+                return Err(WhyChangedError::Message(
+                    "WhyChanged project marker must not be a symbolic link".into(),
+                ));
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(())
+}
+
 fn find_marker(cwd: &Path) -> Option<PathBuf> {
     let mut cursor = Some(cwd);
     while let Some(path) = cursor {
-        if path.join(MARKER_DIR).join(MARKER_FILE).is_file() {
+        let marker_dir = path.join(MARKER_DIR);
+        let marker = marker_dir.join(MARKER_FILE);
+        let valid_marker_dir = std::fs::symlink_metadata(&marker_dir)
+            .is_ok_and(|metadata| metadata.file_type().is_dir());
+        let valid_marker =
+            std::fs::symlink_metadata(marker).is_ok_and(|metadata| metadata.file_type().is_file());
+        if valid_marker_dir && valid_marker {
             return Some(path.to_path_buf());
         }
         cursor = path.parent();
@@ -112,5 +152,46 @@ mod tests {
         let project = discover(&nested).unwrap();
         assert_eq!(project.root, dir.path().canonicalize().unwrap());
         assert!(!project.root.join(MARKER_DIR).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_rejects_a_symlinked_marker_directory_without_writing_outside_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(MARKER_DIR)).unwrap();
+
+        assert!(initialize(&root).is_err());
+        assert!(!outside.join(MARKER_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_rejects_a_symlinked_marker_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let target = dir.path().join("target");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(root.join(MARKER_DIR)).unwrap();
+        std::os::unix::fs::symlink(&target, root.join(MARKER_DIR).join(MARKER_FILE)).unwrap();
+
+        assert!(initialize(&root).is_err());
+        assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn git_root_discovery_does_not_follow_a_git_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".git")).unwrap();
+
+        assert!(git_root(&root).is_none());
     }
 }

@@ -81,13 +81,28 @@ pub fn print_changes(changes: &[Change]) {
 }
 
 pub fn shorten(value: &str, max_chars: usize) -> String {
-    let mut chars = value.chars();
+    let safe = sanitize_text(value);
+    let mut chars = safe.chars();
     let prefix = chars.by_ref().take(max_chars).collect::<String>();
     if chars.next().is_some() {
         format!("{prefix}…")
     } else {
         prefix
     }
+}
+
+pub fn sanitize_text(value: &str) -> String {
+    use std::fmt::Write;
+
+    let mut safe = String::with_capacity(value.len());
+    for character in value.chars() {
+        if character.is_control() {
+            let _ = write!(&mut safe, "\\u{{{:04X}}}", character as u32);
+        } else {
+            safe.push(character);
+        }
+    }
+    safe
 }
 
 pub fn print_execution(execution: &StoredExecution) {
@@ -122,5 +137,14 @@ mod tests {
         assert_eq!(format_time(0), "1970-01-01 00:00:00 UTC");
         assert_eq!(format_time(1_735_689_600), "2025-01-01 00:00:00 UTC");
         assert_eq!(format_age(100, 160), "1m ago");
+    }
+
+    #[test]
+    fn terminal_text_escapes_control_characters_before_shortening() {
+        assert_eq!(
+            sanitize_text("name\u{1b}[31m\u{85}"),
+            "name\\u{001B}[31m\\u{0085}"
+        );
+        assert_eq!(shorten("first\nsecond", 32), "first\\u{000A}second");
     }
 }

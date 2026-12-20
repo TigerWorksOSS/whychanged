@@ -177,6 +177,91 @@ fn child_signal_status_is_returned_as_128_plus_signal() {
     assert_eq!(output.status.code(), Some(143));
 }
 
+#[cfg(unix)]
+#[test]
+fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
+    use std::{
+        os::unix::process::CommandExt,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let ready = temp.path().join("child-ready");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let script = root.join("wait.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\n: > \"$WHICHANGED_TEST_READY\"\nexec sleep 30\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_whychanged"));
+    command
+        .args(["run", "--"])
+        .arg(&script)
+        .current_dir(&root)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .env("WHICHANGED_TEST_READY", &ready)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = command.spawn().unwrap();
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    while !ready.exists() && Instant::now() < ready_deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    if !ready.exists() {
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.wait();
+        panic!("tracked child did not start");
+    }
+
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            break;
+        }
+        if Instant::now() >= exit_deadline {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("WhyChanged did not return after the foreground interrupt");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert!(
+        value.as_array().is_some_and(|items| !items.is_empty()),
+        "timeline was empty; stdout={}, stderr={}, tracked stdout={}, tracked stderr={}",
+        String::from_utf8_lossy(&timeline.stdout),
+        String::from_utf8_lossy(&timeline.stderr),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        value[0]["execution"]["execution"]["exit_code"], 130,
+        "{value}"
+    );
+}
+
 #[test]
 fn separate_non_git_projects_get_separate_histories() {
     let temp = tempfile::tempdir().unwrap();
@@ -223,4 +308,27 @@ fn doctor_reports_corrupted_storage_without_leaking_database_errors() {
     let value: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
     assert_eq!(value["storage"], "unavailable");
     assert!(!String::from_utf8_lossy(&doctor.stdout).contains("not a sqlite database"));
+}
+
+#[test]
+fn missing_child_executable_returns_127_and_is_recorded() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let output = invoke(
+        &data,
+        &root,
+        &[
+            "run",
+            "--",
+            "whychanged-audit-executable-that-does-not-exist",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(127));
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert_eq!(value[0]["execution"]["execution"]["exit_code"], 127);
 }

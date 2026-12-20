@@ -27,20 +27,31 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             }
             Err(error) => {
                 eprintln!(
-                    "whychanged: could not open local history; running command without history: {error}"
+                    "whychanged: could not open local history; running command without history: {}",
+                    diagnostics::sanitize_text(&error.to_string())
                 );
                 None
             }
         },
         Err(error) => {
-            eprintln!("whychanged: {error}; running command without history");
+            eprintln!(
+                "whychanged: {}; running command without history",
+                diagnostics::sanitize_text(&error.to_string())
+            );
             None
         }
     };
 
     let started_at = snapshot::now_epoch_seconds();
     let started = Instant::now();
-    let status = Command::new(executable).args(&argv[1..]).status();
+    let status = Command::new(executable)
+        .args(&argv[1..])
+        .spawn()
+        .and_then(|mut child| {
+            #[cfg(unix)]
+            let _signal_guard = ParentSignalGuard::install(child.id()).ok();
+            child.wait()
+        });
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let exit_code = match status {
         Ok(status) => status.code().or_else(|| {
@@ -55,7 +66,11 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             }
         }),
         Err(error) => {
-            eprintln!("whychanged: could not start {command_label}: {error}");
+            eprintln!(
+                "whychanged: could not start {}: {}",
+                diagnostics::shorten(&command_label, 80),
+                diagnostics::sanitize_text(&error.to_string())
+            );
             Some(127)
         }
     };
@@ -88,7 +103,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 match storage.baseline_for(&failed, &project.id) {
                     Ok(Some(baseline)) => {
                         println!("\nWhyChanged\n");
-                        println!("Command: {}", failed.command_label);
+                        println!(
+                            "Command: {}",
+                            diagnostics::shorten(&failed.command_label, 80)
+                        );
                         println!(
                             "Last successful run: {} ({})",
                             diagnostics::format_time(baseline.execution.started_at),
@@ -109,15 +127,79 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                         );
                     }
                     Err(error) => eprintln!(
-                        "whychanged: command ran, but its baseline could not be read: {error}"
+                        "whychanged: command ran, but its baseline could not be read: {}",
+                        diagnostics::sanitize_text(&error.to_string())
                     ),
                 }
             }
             Ok(_) => {}
-            Err(error) => {
-                eprintln!("whychanged: command ran, but its result could not be stored: {error}")
-            }
+            Err(error) => eprintln!(
+                "whychanged: command ran, but its result could not be stored: {}",
+                diagnostics::sanitize_text(&error.to_string())
+            ),
         }
     }
     exit_code
+}
+
+#[cfg(unix)]
+struct ParentSignalGuard {
+    old_interrupt: libc::sigaction,
+    old_terminate: libc::sigaction,
+}
+
+#[cfg(unix)]
+static TRACKED_CHILD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+#[cfg(unix)]
+extern "C" fn forward_signal_to_child(signal: libc::c_int) {
+    let child_pid = TRACKED_CHILD_PID.load(std::sync::atomic::Ordering::Relaxed);
+    if child_pid > 0 {
+        unsafe {
+            libc::kill(child_pid, signal);
+        }
+    }
+}
+
+#[cfg(unix)]
+impl ParentSignalGuard {
+    fn install(child_pid: u32) -> std::io::Result<Self> {
+        TRACKED_CHILD_PID.store(child_pid as i32, std::sync::atomic::Ordering::Relaxed);
+        let mut forward: libc::sigaction = unsafe { std::mem::zeroed() };
+        forward.sa_sigaction = forward_signal_to_child as *const () as usize;
+        forward.sa_flags = 0;
+        unsafe {
+            libc::sigemptyset(&mut forward.sa_mask);
+        }
+
+        let mut old_interrupt: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGINT, &forward, &mut old_interrupt) } != 0 {
+            TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut old_terminate: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGTERM, &forward, &mut old_terminate) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::sigaction(libc::SIGINT, &old_interrupt, std::ptr::null_mut());
+            }
+            TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Err(error);
+        }
+        Ok(Self {
+            old_interrupt,
+            old_terminate,
+        })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ParentSignalGuard {
+    fn drop(&mut self) {
+        TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
+        unsafe {
+            libc::sigaction(libc::SIGINT, &self.old_interrupt, std::ptr::null_mut());
+            libc::sigaction(libc::SIGTERM, &self.old_terminate, std::ptr::null_mut());
+        }
+    }
 }

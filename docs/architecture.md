@@ -2,13 +2,13 @@
 
 ## Execution and snapshot lifecycle
 
-`run` resolves the project and current working-directory context, opens the per-user SQLite store, captures a snapshot, and then starts the requested executable directly with its argument vector. Standard input/output/error are inherited. After the child exits, WhyChanged records its status and duration. Tracking setup and storage errors are fail-open: the command still runs, and a warning explains that history was not recorded.
+`run` resolves the project and current working-directory context, opens the per-user SQLite store, captures a snapshot, and then starts the requested executable directly with its argument vector. Standard input/output/error are inherited. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` to the direct child and records its resulting status. Tracking setup and storage errors are fail-open: the command still runs, and a warning explains that history was not recorded.
 
-The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state. Runtime probes use a 1.2-second timeout each and run in groups of at most four; Git status collection runs alongside them. Only manifest and lockfile markers select runtimes; unrelated runtimes are skipped unless listed in `WHICHANGED_RUNTIMES`.
+The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Only manifest and lockfile markers select runtimes; unrelated runtimes are skipped unless listed in `WHICHANGED_RUNTIMES`.
 
 ## Project and command identity
 
-The nearest ancestor containing `.git` is the Git project root. A worktree's canonical checkout path gives it its own project identity, including linked Git worktrees. In a non-Git folder, `init` creates `.whychanged/project`; nested directories find the nearest marker. Project IDs are deterministic hashes of canonical root paths, while command and working-directory identities are keyed fingerprints.
+The nearest ancestor containing a regular `.git` file or directory is the Git project root; `.git` symlinks are ignored. A worktree's canonical checkout path gives it its own project identity, including linked Git worktrees. In a non-Git folder, `init` creates `.whychanged/project` without following marker-directory or marker-file symlinks; nested directories find the nearest valid marker. Project IDs are deterministic hashes of canonical root paths, while command and working-directory identities are keyed fingerprints.
 
 Command identity hashes the argv bytes with an installation-local key. Only the executable basename is shown and stored. Arguments are not stored. The working directory is represented by a keyed fingerprint of its path relative to the project root, so a successful run in a sibling directory cannot become the baseline for a failure.
 
@@ -20,7 +20,7 @@ The database has a monotonically versioned schema using SQLite `PRAGMA user_vers
 - `snapshots` stores deduplicated JSON snapshot metadata and a keyed content fingerprint.
 - `executions` stores project/snapshot references, keyed command and directory identities, a safe command label, timing, and exit status.
 
-Indexes support latest project runs and same-command/same-directory baseline lookup. Each write is transactional. SQLite has a busy timeout and WAL mode. Old executions are pruned by age and count, and snapshots with no remaining execution are deleted. Defaults are 365 days, 1,000 executions per project, and 50,000 total executions, configurable with `WHICHANGED_RETENTION_DAYS`, `WHICHANGED_MAX_EXECUTIONS`, and `WHICHANGED_MAX_TOTAL_EXECUTIONS`. Empty project rows are capped at 10,000.
+Indexes support latest project runs and same-command/same-directory baseline lookup. Each execution write and its retention pruning are transactional. SQLite has a busy timeout and WAL mode. Old executions are pruned by age and count, and all snapshots with no remaining execution are deleted, including after global pruning across projects. Defaults are 365 days, 1,000 executions per project, and 50,000 total executions, configurable with `WHICHANGED_RETENTION_DAYS`, `WHICHANGED_MAX_EXECUTIONS`, and `WHICHANGED_MAX_TOTAL_EXECUTIONS`. Empty project rows are capped at 10,000.
 
 ## Comparison engine
 
@@ -28,7 +28,7 @@ On a failed run, the baseline is the newest earlier successful execution with th
 
 ## Privacy model
 
-The random fingerprint key is stored beside the database in a user-only application data directory. File contents, selected environment values, and working-tree status output are read in process memory and not persisted. Raw command args are passed directly to the child and represented in history only by a keyed identity. Data never leaves the machine. JSON output follows the same storage model and includes metadata needed for diagnostics, so it should be handled like local development metadata.
+The random fingerprint key is stored beside the database in the application data directory; on Unix, the directory is mode `0700` and the key/database files are mode `0600`. File contents, selected environment values, and working-tree status output are read in process memory and not persisted. Raw command args are passed directly to the child and represented in history only by a keyed identity. WhyChanged has no snapshot transmission code. JSON output follows the same storage model and includes metadata needed for diagnostics, so it should be handled like local development metadata.
 
 ## Platform boundary and performance
 
