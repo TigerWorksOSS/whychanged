@@ -1,2 +1,89 @@
-# whychanged
-A fast, local-first Rust CLI that explains what changed since your last successful development command.
+# WhyChanged
+
+**It worked yesterday. What changed?**
+
+WhyChanged is a local-first Rust CLI that records a small environment snapshot around commands you choose to track. When a tracked command fails, it compares that snapshot with the latest successful run of the same command in the same project and working directory.
+
+## How it works
+
+```sh
+whychanged init
+whychanged run -- cargo test
+whychanged run -- cargo test
+whychanged diff
+```
+
+When the latest tracked run fails and a baseline exists, the terminal report looks like this (versions and detected changes depend on your machine):
+
+```text
+WhyChanged
+
+Command: cargo
+Last successful run: 2026-12-20 10:00:00 UTC (2h ago)
+Latest run: failed (exit 101)
+
+Environment changes
+  rustc                    1.91.0 -> 1.92.0
+  Cargo.lock               changed
+  PATH                     fingerprint changed
+
+3 changes detected.
+These changes may be relevant to the failure.
+```
+
+WhyChanged starts the child process directly with its argument vector and inherited terminal streams. It does not wrap the command in a shell, capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata.
+
+## Implemented in this initial version
+
+- `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
+- Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
+- Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
+- Project-aware probes for Rust/Cargo, Node.js and package managers, Python, Go, Java, and Git. Runtime probes have a 1.2-second per-process timeout.
+- Keyed fingerprints for a fixed set of environment variables, selected project files, command identity, working-directory identity, and Git working-tree details.
+- Targeted root-level file checks for common manifests, lockfiles, and tool-version files. File contents and raw environment values are not stored.
+- Fail-open command execution: if tracking is unavailable, WhyChanged reports the issue and still launches the requested command.
+
+This is an early MVP. Automatic shell integration, deep workspace discovery, shell-specific command identity, and historical comparison beyond the retained window are not implemented.
+
+## Privacy
+
+All history stays on the local machine. WhyChanged does not use accounts, telemetry, network services, API keys, or AI. It stores runtime version strings and executable paths, project paths, Git commit and branch names, command executable basenames, timestamps, exit codes, keyed fingerprints, and selected snapshot metadata. Command arguments are represented by a keyed identity and are not persisted. Standard output and standard error are inherited and are not captured.
+
+The default selected environment names are limited to development settings such as `PATH`, locale variables, virtual-environment selectors, and runtime homes. Names containing common secret markers are excluded. Raw values are never persisted. A local random key protects fingerprints and is stored with user-only permissions on Unix. Automated name filtering cannot identify every secret, and paths, branch names, runtime output, and other metadata can still be sensitive on a shared account. See [SECURITY.md](SECURITY.md) for details.
+
+## Storage and configuration
+
+The application data location follows platform conventions. For development or isolated runs, `WHICHANGED_DATA_DIR` overrides it. Retention defaults to 1,000 executions per project, 50,000 executions across all projects, and 365 days. `WHICHANGED_MAX_EXECUTIONS`, `WHICHANGED_MAX_TOTAL_EXECUTIONS`, and `WHICHANGED_RETENTION_DAYS` can change those limits.
+
+`WHICHANGED_RUNTIMES` can request additional probes using a comma-separated list of supported executable names. Probe output and process startup add some overhead; unrelated runtimes are not probed unless requested.
+
+## Platform status
+
+The implementation targets Rust 1.85 or newer and uses the local macOS Apple Silicon toolchain during development. Linux CI is configured. Windows and other macOS runner results have not yet been verified. Platform behavior should be considered experimental until the manual cross-platform workflow has completed successfully.
+
+## Installation
+
+No package is published yet. Build from this repository:
+
+```sh
+cargo build --release
+./target/release/whychanged --help
+```
+
+No Homebrew installation is available in this phase.
+
+## Exit codes
+
+- Tracked commands return the child process exit code. If the child is terminated by a signal on Unix, WhyChanged returns `128 + signal`.
+- `0` means a WhyChanged diagnostic command completed successfully.
+- `1` is used by `doctor` when local storage is unavailable.
+- `2` is used for CLI or setup errors.
+- `127` is used when the requested child executable cannot be started.
+
+`diff` reports missing baselines as useful output and exits successfully.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup and validation. The project is licensed under the [MIT License](LICENSE). Architectural decisions and the current storage model are described in [docs/architecture.md](docs/architecture.md).
+
+Local performance measurements and the repeatable measurement command are in [docs/performance.md](docs/performance.md).

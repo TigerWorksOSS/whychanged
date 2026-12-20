@@ -1,0 +1,25 @@
+pub mod cli;
+pub mod comparison;
+pub mod diagnostics;
+pub mod execution;
+pub mod platform;
+pub mod privacy;
+pub mod project;
+pub mod snapshot;
+pub mod storage;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum WhyChangedError {
+    #[error("{0}")]
+    Message(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("database error: {0}")]
+    Database(#[from] rusqlite::Error),
+    #[error("serialization error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+pub type Result<T> = std::result::Result<T, WhyChangedError>;

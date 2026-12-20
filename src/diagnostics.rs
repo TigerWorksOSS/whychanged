@@ -1,0 +1,126 @@
+use std::io::IsTerminal;
+
+use crate::{comparison::Change, snapshot, storage::StoredExecution};
+
+pub fn color_enabled() -> bool {
+    std::env::var_os("NO_COLOR").is_none()
+        && std::io::stdout().is_terminal()
+        && std::env::var_os("TERM").is_none_or(|value| value != "dumb")
+}
+
+fn heading(text: &str) -> String {
+    if color_enabled() {
+        format!("\x1b[1m{text}\x1b[0m")
+    } else {
+        text.to_owned()
+    }
+}
+
+pub fn format_time(epoch_seconds: i64) -> String {
+    let days = epoch_seconds.div_euclid(86_400);
+    let seconds = epoch_seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        seconds / 3600,
+        seconds / 60 % 60,
+        seconds % 60
+    )
+}
+
+pub fn format_age(epoch_seconds: i64, now: i64) -> String {
+    let age = now.saturating_sub(epoch_seconds).max(0);
+    match age {
+        0..=59 => format!("{age}s ago"),
+        60..=3_599 => format!("{}m ago", age / 60),
+        3_600..=86_399 => format!("{}h ago", age / 3_600),
+        _ => format!("{}d ago", age / 86_400),
+    }
+}
+
+pub fn print_changes(changes: &[Change]) {
+    if changes.is_empty() {
+        println!("No environment changes were detected between these executions.");
+        return;
+    }
+    println!("{}", heading("Environment changes"));
+    for change in changes {
+        let before_after = match (&change.before, &change.after) {
+            (Some(before), Some(after)) if change.category == "runtime" => {
+                format!("{} -> {}", shorten(before, 28), shorten(after, 28))
+            }
+            (Some(_), None) => "removed".to_owned(),
+            (None, Some(_)) => "added".to_owned(),
+            (Some(before), Some(after)) if change.category == "git" => {
+                format!("{before} -> {after}")
+            }
+            (Some(_), Some(after)) => after.clone(),
+            (None, None) => "changed".to_owned(),
+        };
+        println!(
+            "  {:<24} {}",
+            shorten(&change.item, 24),
+            shorten(&before_after, 52)
+        );
+    }
+    println!(
+        "\n{} change{} detected.",
+        changes.len(),
+        if changes.len() == 1 { "" } else { "s" }
+    );
+    println!("These changes may be relevant to the failure.");
+}
+
+pub fn shorten(value: &str, max_chars: usize) -> String {
+    let mut chars = value.chars();
+    let prefix = chars.by_ref().take(max_chars).collect::<String>();
+    if chars.next().is_some() {
+        format!("{prefix}…")
+    } else {
+        prefix
+    }
+}
+
+pub fn print_execution(execution: &StoredExecution) {
+    let result = if execution.execution.succeeded() {
+        "succeeded"
+    } else {
+        "failed"
+    };
+    println!(
+        "{} ({})  {}  {}  {} ms  exit {}",
+        format_time(execution.execution.started_at),
+        format_age(
+            execution.execution.started_at,
+            snapshot::now_epoch_seconds()
+        ),
+        shorten(&execution.execution.command_label, 32),
+        result,
+        execution.execution.duration_ms,
+        execution
+            .execution
+            .exit_code
+            .map_or_else(|| "signal".into(), |code| code.to_string()),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_unix_epoch_and_relative_age() {
+        assert_eq!(format_time(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_time(1_735_689_600), "2025-01-01 00:00:00 UTC");
+        assert_eq!(format_age(100, 160), "1m ago");
+    }
+}

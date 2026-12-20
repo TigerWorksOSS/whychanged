@@ -1,0 +1,723 @@
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    Result, WhyChangedError, platform, privacy,
+    project::Project,
+    snapshot::{SnapshotState, now_epoch_seconds},
+};
+
+pub const SCHEMA_VERSION: i64 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionRecord {
+    pub id: i64,
+    pub snapshot_id: i64,
+    pub command_key: String,
+    pub command_label: String,
+    pub cwd_key: String,
+    pub started_at: i64,
+    pub duration_ms: u64,
+    pub exit_code: Option<i32>,
+}
+
+impl ExecutionRecord {
+    pub fn succeeded(&self) -> bool {
+        self.exit_code == Some(0)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredSnapshot {
+    pub id: i64,
+    pub captured_at: i64,
+    pub state: SnapshotState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredExecution {
+    pub execution: ExecutionRecord,
+    pub snapshot: StoredSnapshot,
+}
+
+pub struct NewExecution<'a> {
+    pub command_key: &'a str,
+    pub command_label: &'a str,
+    pub cwd_key: &'a str,
+    pub state: &'a SnapshotState,
+    pub duration_ms: u64,
+    pub exit_code: Option<i32>,
+    pub started_at: i64,
+}
+
+pub struct Storage {
+    conn: Connection,
+    data_dir: PathBuf,
+    pub key: [u8; 32],
+}
+
+impl Storage {
+    pub fn open_default() -> Result<Self> {
+        Self::open(&platform::data_dir()?)
+    }
+
+    pub fn open(data_dir: &Path) -> Result<Self> {
+        platform::secure_dir(data_dir)?;
+        let key = privacy::load_or_create_key(data_dir)?;
+        let db_path = data_dir.canonicalize()?.join("whychanged.sqlite3");
+        let mut database_options = std::fs::OpenOptions::new();
+        database_options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            database_options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let database_file = database_options.open(&db_path)?;
+        platform::secure_file(&db_path)?;
+        drop(database_file);
+        let conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        configure_wal(&conn)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        migrate(&conn)?;
+        platform::secure_file(&db_path)?;
+        Ok(Self {
+            conn,
+            data_dir: data_dir.to_path_buf(),
+            key,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn register_project(&self, project: &Project) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO projects(project_id, root_path, created_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(project_id) DO UPDATE SET root_path=excluded.root_path",
+            params![
+                project.id,
+                project.root.to_string_lossy(),
+                now_epoch_seconds()
+            ],
+        )?;
+        self.conn.execute(
+            "DELETE FROM projects WHERE NOT EXISTS \
+             (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id) \
+             AND project_id NOT IN (SELECT project_id FROM projects ORDER BY created_at DESC LIMIT 10000)",
+            [],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_execution(
+        &mut self,
+        project: &Project,
+        execution: NewExecution<'_>,
+    ) -> Result<i64> {
+        self.register_project(project)?;
+        let payload = serde_json::to_string(execution.state)?;
+        let snapshot_fingerprint = privacy::fingerprint(&self.key, payload.as_bytes());
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT OR IGNORE INTO snapshots(project_id, content_fingerprint, payload, captured_at) \
+             VALUES (?1, ?2, ?3, ?4)",
+            params![project.id, snapshot_fingerprint, payload, execution.started_at],
+        )?;
+        let snapshot_id: i64 = tx.query_row(
+            "SELECT id FROM snapshots WHERE project_id=?1 AND content_fingerprint=?2",
+            params![project.id, snapshot_fingerprint],
+            |row| row.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO executions(project_id, snapshot_id, command_key, command_label, cwd_key, \
+             started_at, duration_ms, exit_code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                project.id,
+                snapshot_id,
+                execution.command_key,
+                execution.command_label,
+                execution.cwd_key,
+                execution.started_at,
+                execution.duration_ms,
+                execution.exit_code
+            ],
+        )?;
+        let execution_id = tx.last_insert_rowid();
+        prune(&tx, &project.id)?;
+        tx.commit()?;
+        Ok(execution_id)
+    }
+
+    pub fn latest(
+        &self,
+        project_id: &str,
+        cwd_key: Option<&str>,
+    ) -> Result<Option<StoredExecution>> {
+        let sql = if cwd_key.is_some() {
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.project_id=?1 AND e.cwd_key=?2 ORDER BY e.id DESC LIMIT 1"
+        } else {
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.project_id=?1 ORDER BY e.id DESC LIMIT 1"
+        };
+        let row = if let Some(cwd) = cwd_key {
+            self.conn
+                .query_row(sql, params![project_id, cwd], decode_stored)
+                .optional()?
+        } else {
+            self.conn
+                .query_row(sql, params![project_id], decode_stored)
+                .optional()?
+        };
+        Ok(row)
+    }
+
+    pub fn baseline_for(
+        &self,
+        failed: &ExecutionRecord,
+        project_id: &str,
+    ) -> Result<Option<StoredExecution>> {
+        let row = self.conn.query_row(
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.project_id=?1 AND e.command_key=?2 AND e.cwd_key=?3 AND e.exit_code=0 AND e.id<?4 \
+             ORDER BY e.id DESC LIMIT 1",
+            params![project_id, failed.command_key, failed.cwd_key, failed.id],
+            decode_stored,
+        ).optional()?;
+        Ok(row)
+    }
+
+    pub fn timeline(&self, project_id: &str, limit: usize) -> Result<Vec<StoredExecution>> {
+        let mut statement = self.conn.prepare(
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.project_id=?1 ORDER BY e.id DESC LIMIT ?2",
+        )?;
+        let rows = statement.query_map(params![project_id, limit as i64], decode_stored)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
+    pub fn check(&self) -> Result<()> {
+        self.conn.query_row("SELECT 1", [], |_| Ok(()))?;
+        let integrity: String = self
+            .conn
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+        if integrity != "ok" {
+            return Err(WhyChangedError::Message(
+                "local database integrity check failed".into(),
+            ));
+        }
+        let _: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        Ok(())
+    }
+}
+
+fn configure_wal(conn: &Connection) -> Result<()> {
+    let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if mode.eq_ignore_ascii_case("wal") {
+        return Ok(());
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Ok(()) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn decode_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredExecution> {
+    let execution = ExecutionRecord {
+        id: row.get(0)?,
+        snapshot_id: row.get(1)?,
+        command_key: row.get(2)?,
+        command_label: row.get(3)?,
+        cwd_key: row.get(4)?,
+        started_at: row.get(5)?,
+        duration_ms: row.get(6)?,
+        exit_code: row.get(7)?,
+    };
+    let captured_at: i64 = row.get(8)?;
+    let payload: String = row.get(9)?;
+    let state = serde_json::from_str(&payload).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error))
+    })?;
+    Ok(StoredExecution {
+        snapshot: StoredSnapshot {
+            id: execution.snapshot_id,
+            captured_at,
+            state,
+        },
+        execution,
+    })
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err(WhyChangedError::Message(format!(
+            "database schema version {version} is newer than this WhyChanged build supports ({SCHEMA_VERSION})"
+        )));
+    }
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE")?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if version > SCHEMA_VERSION {
+        conn.execute_batch("ROLLBACK")?;
+        return Err(WhyChangedError::Message(format!(
+            "database schema version {version} is newer than this WhyChanged build supports ({SCHEMA_VERSION})"
+        )));
+    }
+    if version == 0 {
+        conn.execute_batch(
+            "CREATE TABLE projects (
+                project_id TEXT PRIMARY KEY,
+                root_path TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+             );
+             CREATE TABLE snapshots (
+                id INTEGER PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+                content_fingerprint TEXT NOT NULL,
+                payload TEXT NOT NULL,
+                captured_at INTEGER NOT NULL,
+                UNIQUE(project_id, content_fingerprint)
+             );
+             CREATE TABLE executions (
+                id INTEGER PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+                snapshot_id INTEGER NOT NULL REFERENCES snapshots(id) ON DELETE RESTRICT,
+                command_key TEXT NOT NULL,
+                command_label TEXT NOT NULL,
+                cwd_key TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                exit_code INTEGER
+             );
+             CREATE INDEX executions_project_time ON executions(project_id, id DESC);
+             CREATE INDEX executions_baseline ON executions(project_id, command_key, cwd_key, exit_code, id DESC);
+             CREATE INDEX snapshots_project ON snapshots(project_id);
+             PRAGMA user_version=1;",
+        )?;
+    }
+    conn.execute_batch("COMMIT")?;
+    Ok(())
+}
+
+fn prune(tx: &rusqlite::Transaction<'_>, project_id: &str) -> Result<()> {
+    let max_executions = std::env::var("WHICHANGED_MAX_EXECUTIONS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1000);
+    let retention_days = std::env::var("WHICHANGED_RETENTION_DAYS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(365);
+    let max_total_executions = std::env::var("WHICHANGED_MAX_TOTAL_EXECUTIONS")
+        .ok()
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(50_000);
+    let cutoff = now_epoch_seconds().saturating_sub(retention_days.saturating_mul(86_400));
+    prune_with_limits(tx, project_id, max_executions, cutoff, max_total_executions)
+}
+
+fn prune_with_limits(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    max_executions: i64,
+    cutoff: i64,
+    max_total_executions: i64,
+) -> Result<()> {
+    tx.execute(
+        "DELETE FROM executions WHERE started_at<?1",
+        params![cutoff],
+    )?;
+    tx.execute(
+        "DELETE FROM executions WHERE project_id=?1 AND id NOT IN \
+         (SELECT id FROM executions WHERE project_id=?1 ORDER BY id DESC LIMIT ?2)",
+        params![project_id, max_executions],
+    )?;
+    tx.execute(
+        "DELETE FROM executions WHERE id NOT IN \
+         (SELECT id FROM executions ORDER BY id DESC LIMIT ?1)",
+        params![max_total_executions],
+    )?;
+    tx.execute(
+        "DELETE FROM snapshots WHERE project_id=?1 AND NOT EXISTS \
+         (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
+        params![project_id],
+    )?;
+    tx.execute(
+        "DELETE FROM projects WHERE NOT EXISTS \
+         (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id)",
+        [],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_is_versioned_and_round_trips_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        assert_eq!(
+            storage
+                .conn
+                .query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            SCHEMA_VERSION
+        );
+        let project = crate::project::initialize(dir.path()).unwrap();
+        let state = SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let now = now_epoch_seconds();
+        let id = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "cmd",
+                    command_label: "cargo",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 2,
+                    exit_code: Some(0),
+                    started_at: now,
+                },
+            )
+            .unwrap();
+        let latest = storage.latest(&project.id, Some("cwd")).unwrap().unwrap();
+        assert_eq!(latest.execution.id, id);
+        assert_eq!(latest.snapshot.state, state);
+        assert!(latest.execution.succeeded());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_is_private_when_created() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        Storage::open(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::metadata(dir.path().join("whychanged.sqlite3"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn identical_snapshots_are_deduplicated_and_failure_baseline_is_same_command_and_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        let project = crate::project::initialize(dir.path()).unwrap();
+        let state = SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let now = now_epoch_seconds();
+        let first = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "same",
+                    command_label: "cargo",
+                    cwd_key: "a",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now,
+                },
+            )
+            .unwrap();
+        let latest_success_id = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "same",
+                    command_label: "cargo",
+                    cwd_key: "a",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now + 1,
+                },
+            )
+            .unwrap();
+        storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "other",
+                    command_label: "npm",
+                    cwd_key: "a",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now + 2,
+                },
+            )
+            .unwrap();
+        let failed_id = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "same",
+                    command_label: "cargo",
+                    cwd_key: "a",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(1),
+                    started_at: now + 3,
+                },
+            )
+            .unwrap();
+        storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "same",
+                    command_label: "cargo",
+                    cwd_key: "b",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now + 4,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            storage
+                .conn
+                .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+        let failed = storage.latest(&project.id, Some("a")).unwrap().unwrap();
+        assert_eq!(failed.execution.id, failed_id);
+        let baseline = storage
+            .baseline_for(&failed.execution, &project.id)
+            .unwrap()
+            .unwrap();
+        assert_ne!(baseline.execution.id, first);
+        assert_eq!(baseline.execution.id, latest_success_id);
+    }
+
+    #[test]
+    fn rejects_newer_schema_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Connection::open(dir.path().join("whychanged.sqlite3")).unwrap();
+        db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+            .unwrap();
+        drop(db);
+        let error = match Storage::open(dir.path()) {
+            Ok(_) => panic!("newer schema should have been rejected"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("newer"));
+    }
+
+    #[test]
+    fn retention_prunes_old_executions_and_unreferenced_snapshots() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        let project = crate::project::initialize(dir.path()).unwrap();
+        let state = SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let now = now_epoch_seconds();
+        for index in 1..=3 {
+            storage
+                .save_execution(
+                    &project,
+                    NewExecution {
+                        command_key: &format!("command-{index}"),
+                        command_label: "cmd",
+                        cwd_key: "cwd",
+                        state: &state,
+                        duration_ms: 1,
+                        exit_code: Some(0),
+                        started_at: now + index,
+                    },
+                )
+                .unwrap();
+        }
+        let tx = storage.conn.transaction().unwrap();
+        prune_with_limits(&tx, &project.id, 2, 0, 50_000).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(
+            storage
+                .conn
+                .query_row("SELECT COUNT(*) FROM executions", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            storage
+                .conn
+                .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row
+                    .get::<_, i64>(0))
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn total_retention_bound_covers_multiple_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut storage = Storage::open(dir.path()).unwrap();
+        let first_root = dir.path().join("first");
+        let second_root = dir.path().join("second");
+        std::fs::create_dir_all(&first_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let first = crate::project::initialize(&first_root).unwrap();
+        let second = crate::project::initialize(&second_root).unwrap();
+        let state = |project: &Project| SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let first_state = state(&first);
+        let second_state = state(&second);
+        let now = now_epoch_seconds();
+        for (project, state, command, at) in [
+            (&first, &first_state, "one", now),
+            (&second, &second_state, "two", now + 1),
+            (&first, &first_state, "three", now + 2),
+        ] {
+            storage
+                .save_execution(
+                    project,
+                    NewExecution {
+                        command_key: command,
+                        command_label: "cmd",
+                        cwd_key: "cwd",
+                        state,
+                        duration_ms: 1,
+                        exit_code: Some(0),
+                        started_at: at,
+                    },
+                )
+                .unwrap();
+        }
+        let tx = storage.conn.transaction().unwrap();
+        prune_with_limits(&tx, &first.id, 1000, 0, 2).unwrap();
+        tx.commit().unwrap();
+        let count: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM executions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(storage.timeline(&first.id, 10).unwrap().len(), 1);
+        assert_eq!(storage.timeline(&second.id, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn concurrent_connections_can_record_same_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::project::initialize(dir.path()).unwrap();
+        let state = SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let now = now_epoch_seconds();
+        let handles = (0..6)
+            .map(|index| {
+                let dir = dir.path().to_path_buf();
+                let project = project.clone();
+                let state = state.clone();
+                std::thread::spawn(move || {
+                    let mut storage = Storage::open(&dir).unwrap();
+                    storage
+                        .save_execution(
+                            &project,
+                            NewExecution {
+                                command_key: &format!("cmd-{index}"),
+                                command_label: "cmd",
+                                cwd_key: "cwd",
+                                state: &state,
+                                duration_ms: 1,
+                                exit_code: Some(0),
+                                started_at: now + index,
+                            },
+                        )
+                        .unwrap()
+                })
+            })
+            .collect::<Vec<_>>();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let base = Storage::open(dir.path()).unwrap();
+        assert_eq!(base.timeline(&project.id, 20).unwrap().len(), 6);
+    }
+}

@@ -1,0 +1,41 @@
+# Architecture
+
+## Execution and snapshot lifecycle
+
+`run` resolves the project and current working-directory context, opens the per-user SQLite store, captures a snapshot, and then starts the requested executable directly with its argument vector. Standard input/output/error are inherited. After the child exits, WhyChanged records its status and duration. Tracking setup and storage errors are fail-open: the command still runs, and a warning explains that history was not recorded.
+
+The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state. Runtime probes use a 1.2-second timeout each and run in groups of at most four; Git status collection runs alongside them. Only manifest and lockfile markers select runtimes; unrelated runtimes are skipped unless listed in `WHICHANGED_RUNTIMES`.
+
+## Project and command identity
+
+The nearest ancestor containing `.git` is the Git project root. A worktree's canonical checkout path gives it its own project identity, including linked Git worktrees. In a non-Git folder, `init` creates `.whychanged/project`; nested directories find the nearest marker. Project IDs are deterministic hashes of canonical root paths, while command and working-directory identities are keyed fingerprints.
+
+Command identity hashes the argv bytes with an installation-local key. Only the executable basename is shown and stored. Arguments are not stored. The working directory is represented by a keyed fingerprint of its path relative to the project root, so a successful run in a sibling directory cannot become the baseline for a failure.
+
+## Storage schema
+
+The database has a monotonically versioned schema using SQLite `PRAGMA user_version`.
+
+- `projects` stores a project ID, its local root path, and first registration time.
+- `snapshots` stores deduplicated JSON snapshot metadata and a keyed content fingerprint.
+- `executions` stores project/snapshot references, keyed command and directory identities, a safe command label, timing, and exit status.
+
+Indexes support latest project runs and same-command/same-directory baseline lookup. Each write is transactional. SQLite has a busy timeout and WAL mode. Old executions are pruned by age and count, and snapshots with no remaining execution are deleted. Defaults are 365 days, 1,000 executions per project, and 50,000 total executions, configurable with `WHICHANGED_RETENTION_DAYS`, `WHICHANGED_MAX_EXECUTIONS`, and `WHICHANGED_MAX_TOTAL_EXECUTIONS`. Empty project rows are capped at 10,000.
+
+## Comparison engine
+
+On a failed run, the baseline is the newest earlier successful execution with the same project, keyed command identity, and keyed working-directory identity. Comparisons report runtime version/path changes, selected file changes, allowlisted environment additions/removals/fingerprint changes, Git commit and branch changes, and working-tree changes. Secret-bearing fingerprint values and file contents are not printed. Changes are correlations and never claimed to be causes.
+
+## Privacy model
+
+The random fingerprint key is stored beside the database in a user-only application data directory. File contents, selected environment values, and working-tree status output are read in process memory and not persisted. Raw command args are passed directly to the child and represented in history only by a keyed identity. Data never leaves the machine. JSON output follows the same storage model and includes metadata needed for diagnostics, so it should be handled like local development metadata.
+
+## Platform boundary and performance
+
+Application data paths and Unix file permissions live in `platform`. Runtime discovery uses `PATH` and direct process invocation rather than a shell. Git root discovery uses `.git` metadata, including worktree `.git` files. Git status disables fsmonitor and optional index writes. Snapshot file checks inspect only a fixed root-level allowlist and cap reads at 4 MiB. Probe time is bounded; child command execution is never wrapped in that probe timeout.
+
+The local measurement example records startup, collection, comparison, SQLite work, tracked-command overhead, and executable size. Current measurements and their conditions are in [performance.md](performance.md). They are local observations and do not establish cross-platform or CI performance.
+
+## Future shell integration
+
+Shell integration is out of scope. A future opt-in hook can call this explicit CLI while keeping the same storage and comparison interfaces. It must not start a daemon, intercept output by default, or silently capture command arguments containing secrets.
