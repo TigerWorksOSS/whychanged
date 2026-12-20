@@ -1,7 +1,27 @@
 use std::{
     fs,
+    io::Write,
     process::{Command, Output},
 };
+
+fn invoke_input(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[&str],
+    input: &[u8],
+) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"))
+        .args(args)
+        .current_dir(cwd)
+        .env("WHICHANGED_DATA_DIR", data_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
 
 fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_whychanged"))
@@ -14,6 +34,51 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         )
         .output()
         .unwrap()
+}
+
+#[test]
+fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(
+        invoke_input(&data, &root, &["shell", "begin"], b"cargo test")
+            .status
+            .code()
+            .unwrap()
+            != 0
+    );
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let secret = "credential=unique-test-secret";
+    let begin = invoke_input(
+        &data,
+        &root,
+        &["shell", "begin"],
+        format!("cargo test -- {secret}").as_bytes(),
+    );
+    assert!(begin.status.success());
+    let id = String::from_utf8(begin.stdout).unwrap().trim().to_owned();
+    assert_eq!(id.len(), 48);
+    assert!(
+        !data
+            .join("pending")
+            .join(&id)
+            .to_string_lossy()
+            .contains(secret)
+    );
+    assert!(
+        invoke(&data, &root, &["shell", "finish", &id, "37"])
+            .status
+            .success()
+    );
+    let status = invoke(&data, &root, &["status", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["latest"]["execution"]["exit_code"], 37);
+    let db = fs::read(data.join("whychanged.sqlite3")).unwrap();
+    assert!(!db.windows(secret.len()).any(|x| x == secret.as_bytes()));
+    assert!(!data.join("pending").join(id).exists());
 }
 
 #[cfg(unix)]

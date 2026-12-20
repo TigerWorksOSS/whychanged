@@ -10,6 +10,8 @@ No versioned release or support window exists yet. Security fixes will be docume
 
 ## Local data
 
+Automatic Zsh tracking is disabled by default and enabled per project. It fingerprints eligible command text in memory; it does not store command text, arguments, output, or shell history. Pending snapshot records are stored in the private local data directory with unique random identifiers and restrictive file permissions. A process killed before `precmd` can leave an incomplete record, which is not added to execution history.
+
 WhyChanged has no telemetry, accounts, cloud storage, or snapshot network client. It stores data in the operating system's application data directory, not in the project database. On Unix, the final data directory is set to mode `0700`, and the fingerprint key and database are set to `0600`; SQLite journal files are protected by the directory. Other platforms rely on their application-data directory permissions. The local fingerprint key is stored beside the database, so a same-user process or anyone who can read both files can test guesses against low-entropy fingerprinted values.
 
 Stored data includes project root paths, project-relative working directories, operating system and architecture, detected runtime version text and executable paths, Git commit and branch names, whether the worktree is clean, command executable basenames, timestamps, durations, exit codes, and keyed fingerprints. Full command arguments, command output, environment values, and configuration contents are not persisted. The fingerprint key is created from the operating system secure random source.

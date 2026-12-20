@@ -33,9 +33,24 @@ These changes may be relevant to the failure.
 
 WhyChanged passes the executable and argument vector to Rust's process API with inherited terminal streams; it does not construct a shell command string. Rust may route Windows `.cmd` and `.bat` files through `cmd.exe`, which has different argument parsing and has not been verified by WhyChanged. The CLI does not capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
 
-## Implemented in this initial version
+## Implemented
 
 - `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
+- Zsh integration via `whychanged shell init zsh`, with per-project opt-in through `whychanged enable` and removal through `whychanged disable`.
+
+### Automatic Zsh tracking
+
+After installing the CLI, add this line to an interactive Zsh session or your own Zsh configuration file (WhyChanged never edits shell configuration):
+
+```zsh
+eval "$(whychanged shell init zsh)"
+```
+
+In each project, run `whychanged init` and then `whychanged enable`. Normal allowlisted development commands (Cargo, npm, pnpm, yarn, Git, Python, Go, and common build tools) are tracked. `whychanged status` and `whychanged doctor` report the project setting. Run `whychanged disable` to turn it off.
+
+Hooks use Zsh `preexec` and `precmd` via `add-zsh-hook` and preserve registered hooks. Command text goes to a helper through stdin and is immediately reduced to a keyed fingerprint; it is never stored. The helper stores a private pre-execution snapshot under local WhyChanged data and finalizes it with the original shell status. No output or shell history is collected.
+
+Tracking recognizes only simple one-line commands whose first word is allowlisted. Aliases, leading assignments, functions, pipelines, compound commands, and multiline commands are skipped. Explicit `whychanged run` is excluded from automatic tracking. Failures in hook helpers do not alter command status or output. Incomplete records left by a killed shell remain private and are ignored; remove stale files from WhyChanged's local `pending` data directory if needed.
 - Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
 - Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
 - Project-aware probes for Rust/Cargo, Node.js and package managers, Python, Go, Java, and Git. Each runtime probe has a 1.2-second deadline and retains at most 4 MiB from each output stream. A tool's descendants are not reliably terminated when the direct probe times out.

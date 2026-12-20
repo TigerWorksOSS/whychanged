@@ -4,8 +4,43 @@ use crate::{Result, WhyChangedError};
 
 const MARKER_DIR: &str = ".whychanged";
 const MARKER_FILE: &str = "project";
+const AUTO_FILE: &str = "automatic";
 
-#[derive(Debug, Clone)]
+pub fn automatic_enabled(root: &Path) -> bool {
+    let dir = root.join(MARKER_DIR);
+    std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir())
+        && std::fs::symlink_metadata(dir.join(AUTO_FILE)).is_ok_and(|m| m.file_type().is_file())
+}
+pub fn set_automatic(root: &Path, enabled: bool) -> Result<()> {
+    let dir = root.join(MARKER_DIR);
+    std::fs::create_dir_all(&dir)?;
+    if !std::fs::symlink_metadata(&dir)?.file_type().is_dir() {
+        return Err(WhyChangedError::Message(
+            "unsafe project configuration directory".into(),
+        ));
+    }
+    let path = dir.join(AUTO_FILE);
+    if enabled {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        o.open(path)?.write_all(b"zsh\n")?;
+    } else {
+        match std::fs::remove_file(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Project {
     pub id: String,
     pub root: PathBuf,
@@ -131,6 +166,16 @@ fn find_marker(cwd: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_tracking_is_explicit_and_removable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!automatic_enabled(dir.path()));
+        set_automatic(dir.path(), true).unwrap();
+        assert!(automatic_enabled(dir.path()));
+        set_automatic(dir.path(), false).unwrap();
+        assert!(!automatic_enabled(dir.path()));
+    }
 
     #[test]
     fn non_git_init_and_nested_discovery_share_project_but_keep_cwd_context() {

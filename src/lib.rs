@@ -5,6 +5,7 @@ pub mod execution;
 pub mod platform;
 pub mod privacy;
 pub mod project;
+pub mod shell;
 pub mod snapshot;
 pub mod storage;
 
