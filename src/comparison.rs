@@ -1,0 +1,253 @@
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::snapshot::SnapshotState;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Change {
+    pub category: String,
+    pub item: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
+    let mut changes = Vec::new();
+    add_if_changed(
+        &mut changes,
+        "platform",
+        "operating system",
+        Some(before.os.clone()),
+        Some(after.os.clone()),
+    );
+    add_if_changed(
+        &mut changes,
+        "platform",
+        "architecture",
+        Some(before.architecture.clone()),
+        Some(after.architecture.clone()),
+    );
+    let runtime_keys: BTreeSet<_> = before
+        .runtimes
+        .keys()
+        .chain(after.runtimes.keys())
+        .collect();
+    for key in runtime_keys {
+        match (before.runtimes.get(key), after.runtimes.get(key)) {
+            (None, Some(runtime)) => changes.push(Change {
+                category: "runtime".into(),
+                item: key.clone(),
+                before: None,
+                after: Some(runtime.version.clone()),
+            }),
+            (Some(runtime), None) => changes.push(Change {
+                category: "runtime".into(),
+                item: key.clone(),
+                before: Some(runtime.version.clone()),
+                after: None,
+            }),
+            (Some(old), Some(new)) if old != new => {
+                changes.push(Change {
+                    category: "runtime".into(),
+                    item: if old.executable != new.executable {
+                        format!("{key} (executable location changed)")
+                    } else {
+                        key.clone()
+                    },
+                    before: Some(old.version.clone()),
+                    after: Some(new.version.clone()),
+                });
+            }
+            _ => {}
+        }
+    }
+    compare_map(
+        "dependency/configuration",
+        &before.files,
+        &after.files,
+        &mut changes,
+        |_, _| Some("changed".into()),
+    );
+    compare_map(
+        "environment",
+        &before.environment,
+        &after.environment,
+        &mut changes,
+        |_, _| Some("fingerprint changed".into()),
+    );
+
+    if let (Some(old), Some(new)) = (&before.git, &after.git) {
+        add_if_changed(
+            &mut changes,
+            "git",
+            "commit",
+            old.commit.clone(),
+            new.commit.clone(),
+        );
+        add_if_changed(
+            &mut changes,
+            "git",
+            "branch",
+            old.branch.clone(),
+            new.branch.clone(),
+        );
+        if old.clean != new.clean || old.working_tree_fingerprint != new.working_tree_fingerprint {
+            changes.push(Change {
+                category: "git".into(),
+                item: "working tree".into(),
+                before: Some(if old.clean { "clean" } else { "modified" }.into()),
+                after: Some(if new.clean { "clean" } else { "modified" }.into()),
+            });
+        }
+    }
+    changes
+}
+
+fn compare_map<T, F>(
+    category: &str,
+    before: &std::collections::BTreeMap<String, T>,
+    after: &std::collections::BTreeMap<String, T>,
+    changes: &mut Vec<Change>,
+    mut changed_value: F,
+) where
+    F: FnMut(&T, &T) -> Option<String>,
+{
+    let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
+    for key in keys {
+        match (before.get(key), after.get(key)) {
+            (None, Some(_)) => changes.push(Change {
+                category: category.into(),
+                item: key.clone(),
+                before: None,
+                after: Some("added".into()),
+            }),
+            (Some(_), None) => changes.push(Change {
+                category: category.into(),
+                item: key.clone(),
+                before: Some("present".into()),
+                after: None,
+            }),
+            (Some(old), Some(new)) => {
+                if let Some(detail) = changed_value(old, new) {
+                    changes.push(Change {
+                        category: category.into(),
+                        item: key.clone(),
+                        before: Some("previous".into()),
+                        after: Some(detail),
+                    });
+                }
+            }
+            (None, None) => unreachable!(),
+        }
+    }
+}
+
+fn add_if_changed(
+    changes: &mut Vec<Change>,
+    category: &str,
+    item: &str,
+    before: Option<String>,
+    after: Option<String>,
+) {
+    if before != after {
+        changes.push(Change {
+            category: category.into(),
+            item: item.into(),
+            before,
+            after,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::snapshot::{GitState, Runtime};
+
+    fn empty() -> SnapshotState {
+        SnapshotState {
+            os: "macos".into(),
+            architecture: "aarch64".into(),
+            project_root: "/project".into(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        }
+    }
+
+    #[test]
+    fn detects_runtime_path_version_file_environment_and_git_changes_without_values() {
+        let mut old = empty();
+        old.runtimes.insert(
+            "node".into(),
+            Runtime {
+                version: "v22".into(),
+                executable: "/a/node".into(),
+            },
+        );
+        old.environment
+            .insert("PATH".into(), "fingerprint-old-secret-value".into());
+        old.environment
+            .insert("NODE_ENV".into(), "fingerprint-before".into());
+        old.files.insert("pnpm-lock.yaml".into(), "hash-old".into());
+        old.git = Some(GitState {
+            commit: Some("a".into()),
+            branch: Some("main".into()),
+            clean: true,
+            working_tree_fingerprint: "1".into(),
+        });
+        let mut new = old.clone();
+        new.runtimes.insert(
+            "node".into(),
+            Runtime {
+                version: "v24".into(),
+                executable: "/b/node".into(),
+            },
+        );
+        new.environment.remove("PATH");
+        new.environment
+            .insert("LANG".into(), "fingerprint-new-secret-value".into());
+        new.environment
+            .insert("NODE_ENV".into(), "fingerprint-after".into());
+        new.files.insert("pnpm-lock.yaml".into(), "hash-new".into());
+        new.git.as_mut().unwrap().clean = false;
+        new.git.as_mut().unwrap().working_tree_fingerprint = "2".into();
+        new.git.as_mut().unwrap().commit = Some("b".into());
+        new.git.as_mut().unwrap().branch = Some("feature".into());
+        new.architecture = "x86_64".into();
+        let changes = compare(&old, &new);
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.category == "runtime" && change.item.starts_with("node"))
+        );
+        assert!(changes.iter().any(|change| change.category == "environment"
+            && change.item == "PATH"
+            && change.after.is_none()));
+        assert!(changes.iter().any(|change| change.category == "environment"
+            && change.item == "LANG"
+            && change.before.is_none()));
+        assert!(changes.iter().any(|change| change.category == "environment"
+            && change.item == "NODE_ENV"
+            && change.after.as_deref() == Some("fingerprint changed")));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.category == "dependency/configuration"
+                    && change.item == "pnpm-lock.yaml")
+        );
+        assert!(changes.iter().any(|change| change.item == "working tree"));
+        assert!(changes.iter().any(|change| change.item == "commit"));
+        assert!(changes.iter().any(|change| change.item == "branch"));
+        assert!(
+            changes
+                .iter()
+                .any(|change| change.category == "platform" && change.item == "architecture")
+        );
+        let json = serde_json::to_string(&changes).unwrap();
+        assert!(!json.contains("secret-value"));
+    }
+}
