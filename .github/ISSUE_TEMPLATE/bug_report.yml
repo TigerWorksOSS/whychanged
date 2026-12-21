@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible problem with WhyChanged.
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: WhyChanged version
+      placeholder: e.g. 0.1.0 or commit
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: e.g. Ubuntu 24.04
+    validations:
+      required: true
+  - type: input
+    id: shell
+    attributes:
+      label: Shell and version
+      placeholder: e.g. Zsh 5.9
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction steps
+      placeholder: Steps and sanitized diagnostic output
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Relevant diagnostics (remove secrets and sensitive paths)
+      render: text
+    validations:
+      required: false

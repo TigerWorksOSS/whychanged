@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-If GitHub private vulnerability reporting is enabled for this repository, use [its private advisory form](https://github.com/TigerWorksOSS/whychanged/security/advisories/new). Avoid posting exploitable details in a public issue before maintainers have had a chance to respond.
+Use [GitHub's private advisory form](https://github.com/TigerWorksOSS/whychanged/security/advisories/new) to report a vulnerability. If the form is unavailable, contact a repository administrator privately through GitHub. Avoid posting exploitable details in a public issue before maintainers have had a chance to respond. Include affected versions, impact, and reproduction details where safe.
 
 ## Supported versions
 

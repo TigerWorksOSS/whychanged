@@ -1,0 +1,22 @@
+name: Feature request
+description: Propose an improvement to WhyChanged.
+labels: [enhancement]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: WhyChanged version (if applicable)
+    validations:
+      required: false
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
