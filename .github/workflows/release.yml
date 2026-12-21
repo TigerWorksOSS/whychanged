@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.artifact }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            artifact: whychanged-aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            artifact: whychanged-x86_64-apple-darwin
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            artifact: whychanged-x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: whychanged-aarch64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            artifact: whychanged-x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      RUSTFLAGS: -C debuginfo=0
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust 1.85
+        run: rustup toolchain install 1.85.0 --profile minimal --target ${{ matrix.target }}
+
+      - name: Build locked release binary
+        run: cargo +1.85.0 build --locked --release --target ${{ matrix.target }}
+
+      - name: Package archive and checksum (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/$ARTIFACT"
+          mkdir -p "$stage"
+          install -m 0755 "target/$TARGET/release/whychanged" "$stage/whychanged"
+          install -m 0644 README.md LICENSE "$stage/"
+          tar -C "$RUNNER_TEMP" -czf "$ARTIFACT.tar.gz" "$ARTIFACT"
+          shasum -a 256 "$ARTIFACT.tar.gz" | awk '{print $1 "  " $2}' > "$ARTIFACT.tar.gz.sha256"
+
+      - name: Package archive and checksum (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP $env:ARTIFACT
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item "target/$env:TARGET/release/whychanged.exe" "$stage/whychanged.exe"
+          Copy-Item README.md, LICENSE $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "$env:ARTIFACT.zip"
+          $hash = (Get-FileHash "$env:ARTIFACT.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:ARTIFACT.zip" | Set-Content -NoNewline "$env:ARTIFACT.zip.sha256"
+
+      - name: Upload archive and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes

@@ -92,14 +92,43 @@ The implementation targets Rust 1.85 or newer and uses the local macOS Apple Sil
 
 ## Installation
 
-No package is published yet. Build from this repository:
+### Homebrew (macOS and Linux)
+
+After the `TigerWorksOSS/homebrew-tap` repository and formula are published:
+
+```sh
+brew tap TigerWorksOSS/tap
+brew install whychanged
+brew upgrade whychanged
+brew uninstall whychanged
+```
+
+Homebrew installs a precompiled release archive. It does not compile Rust on
+the user's machine. To enable automatic shell tracking, initialize the current
+session or add the relevant command to your own shell startup file:
+
+```zsh
+eval "$(whychanged shell init zsh)"
+```
+
+```fish
+whychanged shell init fish | source
+```
+
+Then run `whychanged init` and `whychanged enable` in each project where
+tracking is wanted. To remove integration from a project, run
+`whychanged disable`; to remove the binary, run `brew uninstall whychanged`.
+WhyChanged does not edit shell startup files.
+
+### Build from source
+
+Until a release is available, build from this repository:
 
 ```sh
 cargo build --locked --release
 ./target/release/whychanged --help
 ```
 
-No Homebrew installation is available in this phase.
 
 ## Exit codes
 
