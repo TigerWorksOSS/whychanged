@@ -14,6 +14,7 @@ use crate::{privacy, project::Project};
 
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GIT_CONTENT_BYTES: u64 = 64 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
 const CONFIG_FILES: &[&str] = &[
     "Cargo.toml",
@@ -470,6 +471,7 @@ fn git_state_with_config(
     // Hash tracked dirty file contents as well as status metadata. Porcelain
     // can stay identical across edits to a file that was already modified.
     // --no-ext-diff and the filter config check above avoid invoking user code.
+    let mut aggregate_read = 0u64;
     if !working_tree.is_empty() {
         let paths = run_git_bounded(
             git,
@@ -506,6 +508,32 @@ fn git_state_with_config(
             #[cfg(not(unix))]
             let relative = std::ffi::OsStr::new(decoded.as_ref());
             let file_path = root.join(relative);
+            if file_path.strip_prefix(root).is_err()
+                || file_path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+            {
+                hasher.update(b"invalid-path");
+                continue;
+            }
+            let mut parent = root.to_path_buf();
+            let mut unsafe_parent = false;
+            if let Some(components) = file_path.strip_prefix(root).ok().and_then(Path::parent) {
+                for component in components.components() {
+                    parent.push(component);
+                    if fs::symlink_metadata(&parent)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true)
+                    {
+                        unsafe_parent = true;
+                        break;
+                    }
+                }
+            }
+            if unsafe_parent {
+                hasher.update(b"unsafe-parent");
+                continue;
+            }
             let Ok(metadata) = fs::symlink_metadata(&file_path) else {
                 hasher.update(b"unavailable");
                 continue;
@@ -530,6 +558,11 @@ fn git_state_with_config(
             let mut buffer = [0u8; 64 * 1024];
             let mut total = 0u64;
             let read_limit = MAX_PROBE_OUTPUT_BYTES as u64 * 1024;
+            let remaining_aggregate = MAX_GIT_CONTENT_BYTES.saturating_sub(aggregate_read);
+            if remaining_aggregate == 0 {
+                hasher.update(b"aggregate-content-incomplete");
+                break;
+            }
             loop {
                 let Ok(count) = file.read(&mut buffer) else {
                     hasher.update(b"unavailable");
@@ -539,8 +572,9 @@ fn git_state_with_config(
                     break;
                 }
                 let new_total = total.saturating_add(count as u64);
-                if new_total > read_limit {
-                    let retained = read_limit.saturating_sub(total) as usize;
+                if new_total > read_limit || new_total > remaining_aggregate {
+                    let retained =
+                        read_limit.min(remaining_aggregate).saturating_sub(total) as usize;
                     hasher.update(&buffer[..retained]);
                     total = new_total;
                     hasher.update(b"incomplete-content");
@@ -554,6 +588,7 @@ fn git_state_with_config(
                     break;
                 }
                 total = new_total;
+                aggregate_read = aggregate_read.saturating_add(count as u64);
                 hasher.update(&buffer[..count]);
             }
             if total == 0 && metadata.len() != 0 {
