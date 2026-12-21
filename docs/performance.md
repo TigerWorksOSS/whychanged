@@ -23,3 +23,8 @@ cargo run --locked --release --example local_measure
 ```
 
 The example uses a temporary database and removes it on exit. It does not modify project files or the default WhyChanged data directory. Results vary with runtime tools selected by the project, filesystem state, OS scheduling, and warm or cold caches. CI has not run yet, so no CI duration is reported.
+# Automatic Zsh tracking measurement
+
+Measured on macOS ARM64 with the local debug build, a temporary non-Git project, and isolated `WHICHANGED_DATA_DIR`. The tracked sample ran 25 begin/finalize pairs for `cargo test --no-run`; each pair launched the helper twice and captured the normal WhyChanged snapshot. Median was 16.25 ms and P95 was 17.42 ms. Twenty isolated `zsh -f -i` launches reading the emitted integration code measured median 6.12 ms and P95 6.78 ms.
+
+Using 100 batches of 100 direct hook calls in isolated interactive Zsh sessions, the ignored `echo` fast path in an enabled project measured 0.00756 ms median / 0.00809 ms P95 per hook. An allowlisted `cargo` command in an uninitialized project measured 0.02142 ms / 0.02275 ms; the hook checked ancestor markers but launched no helper. These figures are in-process hook dispatch measurements and exclude command execution. The tracked begin/finalize samples use a debug helper build; all measurements are fixtures, not guarantees, and include neither representative application runtime nor release-build comparisons.

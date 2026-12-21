@@ -36,6 +36,10 @@ Application data paths and Unix file permissions live in `platform`. Runtime dis
 
 The local measurement example records startup, collection, comparison, SQLite work, tracked-command overhead, and executable size. Current measurements and their conditions are in [performance.md](performance.md). They are local observations and do not establish cross-platform or CI performance.
 
-## Future shell integration
+## Zsh integration
+
+`preexec` sends command text to the CLI over stdin. The CLI checks a conservative command allowlist, fingerprints the text using the existing local key, captures the existing environment snapshot, and writes a random-ID pending record with private permissions. `precmd` submits that ID and Zsh's original `$?`; the CLI loads the record and finalizes it through `Storage::save_execution`. Each shell keeps its own pending ID, so concurrent sessions do not share mutable shell state. Raw command text is not written to disk or put in process arguments/environment. Interrupted shells may leave an unfinalized private record; it is not treated as an execution.
+
+Shell command identity is the textual command line, not argv. The helper rejects pipelines, compound syntax, and multiline input; aliases and shell functions are outside the supported command identity model.
 
 Shell integration is out of scope. A future opt-in hook can call this explicit CLI while keeping the same storage and comparison interfaces. It must not start a daemon, intercept output by default, or silently capture command arguments containing secrets.

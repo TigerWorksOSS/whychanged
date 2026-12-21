@@ -1,7 +1,27 @@
 use std::{
     fs,
+    io::Write,
     process::{Command, Output},
 };
+
+fn invoke_input(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    args: &[&str],
+    input: &[u8],
+) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"))
+        .args(args)
+        .current_dir(cwd)
+        .env("WHICHANGED_DATA_DIR", data_dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
 
 fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_whychanged"))
@@ -14,6 +34,329 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         )
         .output()
         .unwrap()
+}
+
+#[test]
+fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(
+        invoke_input(&data, &root, &["shell", "begin"], b"cargo test")
+            .status
+            .code()
+            .unwrap()
+            != 0
+    );
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let secret = "credential=unique-test-secret";
+    let begin = invoke_input(
+        &data,
+        &root,
+        &["shell", "begin"],
+        format!("cargo test -- {secret}").as_bytes(),
+    );
+    assert!(begin.status.success());
+    let id = String::from_utf8(begin.stdout).unwrap().trim().to_owned();
+    assert_eq!(id.len(), 48);
+    let pending = fs::read(data.join("pending").join(&id)).unwrap();
+    assert!(
+        !pending
+            .windows(secret.len())
+            .any(|part| part == secret.as_bytes())
+    );
+    assert!(
+        invoke(&data, &root, &["shell", "finish", &id, "37"])
+            .status
+            .success()
+    );
+    let status = invoke(&data, &root, &["status", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["latest"]["execution"]["exit_code"], 37);
+    let db = fs::read(data.join("whychanged.sqlite3")).unwrap();
+    assert!(!db.windows(secret.len()).any(|x| x == secret.as_bytes()));
+    assert!(!data.join("pending").join(id).exists());
+}
+
+#[test]
+fn shell_pending_ids_are_session_safe_and_stale_records_are_discarded() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let (a, b) = std::thread::scope(|scope| {
+        let left =
+            scope.spawn(|| invoke_input(&data, &root, &["shell", "begin"], b"cargo test alpha"));
+        let right =
+            scope.spawn(|| invoke_input(&data, &root, &["shell", "begin"], b"cargo test beta"));
+        (left.join().unwrap(), right.join().unwrap())
+    });
+    let a = String::from_utf8(a.stdout).unwrap().trim().to_owned();
+    let b = String::from_utf8(b.stdout).unwrap().trim().to_owned();
+    assert_ne!(a, b, "simultaneous sessions received the same pending ID");
+
+    let pending = data.join("pending");
+    let stale = pending.join("a".repeat(48));
+    fs::write(&stale, b"incomplete").unwrap();
+    assert!(
+        Command::new("touch")
+            .args(["-t", "202001010000"])
+            .arg(&stale)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let next = invoke_input(&data, &root, &["shell", "begin"], b"cargo test cleanup");
+    assert!(next.status.success());
+    assert!(!stale.exists(), "stale incomplete record was not removed");
+    let c = String::from_utf8(next.stdout).unwrap().trim().to_owned();
+    for id in [&a, &b, &c] {
+        assert!(
+            invoke(&data, &root, &["shell", "finish", id, "130"])
+                .status
+                .success()
+        );
+    }
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 3);
+    assert!(
+        timeline
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["execution"]["execution"]["exit_code"] == 130)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicates() {
+    if Command::new("zsh").arg("--version").output().is_err() {
+        eprintln!("skipping interactive Zsh regression: zsh is unavailable");
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let fake_bin = temp.path().join("bin");
+    let hook_log = temp.path().join("existing-hook.log");
+    let diff_file = temp.path().join("diff.json");
+    let status_file = temp.path().join("previous-status.txt");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/bin/sh\n[ \"$NODE_ENV\" = changed ] && exit 19\nexit 0\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+
+    fn quote(s: &str) -> String {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "function precmd {{ print -r -- called >> {}; return 0 }}\n\
+         eval \"$({} shell init zsh)\"\n\
+         eval \"$({} shell init zsh)\"\n\
+         cd {}\n\
+         cargo test\n\
+         export NODE_ENV=changed\n\
+         cargo test\n\
+         print -r -- $? > {}\n\
+         whychanged diff --json > {}\n\
+         whychanged run -- cargo test\n\
+         exit\n",
+        quote(&hook_log.display().to_string()),
+        quote(binary),
+        quote(binary),
+        quote(&root.display().to_string()),
+        quote(&status_file.display().to_string()),
+        quote(&diff_file.display().to_string())
+    );
+    let mut path = fake_bin.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
+    path.push(":/usr/bin:/bin");
+    let mut zsh = Command::new("zsh")
+        .args(["-f", "-i"])
+        .current_dir(&root)
+        .env("PATH", path)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    zsh.stdin
+        .take()
+        .unwrap()
+        .write_all(commands.as_bytes())
+        .unwrap();
+    let output = zsh.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(19),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(status_file).unwrap().trim(),
+        "19",
+        "precmd changed original status"
+    );
+    let diff: serde_json::Value = serde_json::from_slice(&fs::read(&diff_file).unwrap()).unwrap();
+    assert!(diff["baseline"].is_object());
+    assert_eq!(diff["latest"]["execution"]["exit_code"], 19);
+    assert!(
+        diff["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["category"] == "environment" && c["item"] == "NODE_ENV")
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(
+        timeline.as_array().unwrap().len(),
+        3,
+        "repeated init or explicit wrapper caused duplicate tracking"
+    );
+    assert!(
+        fs::read_to_string(hook_log).unwrap().lines().count() >= 5,
+        "existing precmd hook was not preserved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_failure() {
+    if Command::new("zsh").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let bin_dir = temp.path().join("bin");
+    let marker = temp.path().join("commands-ran");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    let fake = bin_dir.join("cargo");
+    fs::write(
+        &fake,
+        format!("#!/bin/sh\necho ran >> {}\nexit 0\n", marker.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "eval \"$({} shell init zsh)\"\ncd {}\ncargo test | cat\nwhychanged disable\ncargo test\nexit\n",
+        binary,
+        root.display()
+    );
+    let mut path = bin_dir.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
+    path.push(":/usr/bin:/bin");
+    let output = Command::new("zsh")
+        .args(["-f", "-i"])
+        .env("PATH", &path)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut output = output;
+    output
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(commands.as_bytes())
+        .unwrap();
+    assert!(output.wait().unwrap().success());
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let records: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert_eq!(records.as_array().unwrap().len(), 0);
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().lines().count(),
+        2,
+        "unsupported and disabled shell commands should still execute"
+    );
+
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let invalid_data = temp.path().join("not-a-directory");
+    fs::write(&invalid_data, b"file").unwrap();
+    let commands = format!(
+        "eval \"$({} shell init zsh)\"\ncd {}\ncargo test\nexit\n",
+        binary,
+        root.display()
+    );
+    let mut output = Command::new("zsh")
+        .args(["-f", "-i"])
+        .env("PATH", &path)
+        .env("WHICHANGED_DATA_DIR", &invalid_data)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    output
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(commands.as_bytes())
+        .unwrap();
+    assert!(
+        output.wait().unwrap().success(),
+        "storage failure changed shell command outcome"
+    );
+    assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 3);
+
+    fs::write(&fake, "#!/bin/sh\nkill -INT $$\n").unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    let interrupted_status = temp.path().join("interrupted-status");
+    let commands = format!(
+        "eval \"$({} shell init zsh)\"\ncd {}\ncargo test\nprint -r -- $? > {}\nexit\n",
+        binary,
+        root.display(),
+        interrupted_status.display()
+    );
+    let mut output = Command::new("zsh")
+        .args(["-f", "-i"])
+        .env("PATH", &path)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    output
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(commands.as_bytes())
+        .unwrap();
+    assert!(output.wait().unwrap().success());
+    assert_eq!(
+        fs::read_to_string(interrupted_status).unwrap().trim(),
+        "130"
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 130);
 }
 
 #[cfg(unix)]

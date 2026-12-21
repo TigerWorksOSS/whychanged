@@ -26,6 +26,12 @@ pub struct Cli {
 enum Commands {
     /// Initialize project tracking.
     Init,
+    Enable,
+    Disable,
+    Shell {
+        #[command(subcommand)]
+        command: ShellCommands,
+    },
     /// Run and record a command without capturing its output.
     Run {
         #[arg(trailing_var_arg = true, required = true)]
@@ -55,6 +61,20 @@ enum Commands {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum ShellCommands {
+    Init {
+        shell: String,
+    },
+    #[command(hide = true)]
+    Begin,
+    #[command(hide = true)]
+    Finish {
+        id: String,
+        exit: i32,
+    },
+}
+
 #[derive(Serialize)]
 struct StatusReport {
     project_id: String,
@@ -62,6 +82,7 @@ struct StatusReport {
     current_directory: String,
     latest: Option<StoredExecution>,
     successful_baseline_available: bool,
+    automatic_tracking: bool,
 }
 
 #[derive(Serialize)]
@@ -83,12 +104,38 @@ struct DoctorReport {
     storage_directory: PathBuf,
     project_initialized: bool,
     project_root: Option<String>,
+    automatic_tracking: bool,
     relevant_runtimes: std::collections::BTreeMap<String, snapshot::Runtime>,
 }
 
 pub fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Init => init(),
+        Commands::Enable => automatic(true),
+        Commands::Disable => automatic(false),
+        Commands::Shell {
+            command: ShellCommands::Init { shell },
+        } => {
+            if shell != "zsh" {
+                return Err(crate::WhyChangedError::Message(
+                    "only zsh is supported".into(),
+                ));
+            }
+            print!("{ZSH_INIT}");
+            Ok(0)
+        }
+        Commands::Shell {
+            command: ShellCommands::Begin,
+        } => {
+            println!("{}", crate::shell::begin()?);
+            Ok(0)
+        }
+        Commands::Shell {
+            command: ShellCommands::Finish { id, exit },
+        } => {
+            crate::shell::finish(&id, exit)?;
+            Ok(0)
+        }
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
         Commands::Diff { json } => diff(json),
@@ -96,6 +143,44 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Doctor { json } => doctor(json),
     }
 }
+
+fn automatic(enabled: bool) -> Result<i32> {
+    let p = current_project()?;
+    project::set_automatic(&p.root, enabled)?;
+    println!(
+        "Automatic tracking {} for this project.",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    Ok(0)
+}
+
+const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychanged_preexec]} )); then
+  typeset -g __whychanged_pending=''
+  function __whychanged_preexec {
+    __whychanged_pending=''
+    local cmd="$1" word=${1%%[ $'\t\n']*}
+    [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
+    case ${word:t} in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
+    local dir=$PWD
+    while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
+    [[ -f "$dir/.whychanged/automatic" ]] || return
+    local token
+    token=$(print -rn -- "$cmd" | command whychanged shell begin 2>/dev/null) || return
+    [[ -n "$token" ]] || return
+    __whychanged_pending=$token
+  }
+  function __whychanged_precmd {
+    local saved_status=$? token=$__whychanged_pending
+    __whychanged_pending=''
+    [[ -n "$token" ]] || return $saved_status
+    command whychanged shell finish "$token" "$saved_status" >/dev/null 2>&1
+    return $saved_status
+  }
+  autoload -Uz add-zsh-hook
+  add-zsh-hook preexec __whychanged_preexec
+  add-zsh-hook precmd __whychanged_precmd
+fi
+"#;
 
 fn init() -> Result<i32> {
     let cwd = std::env::current_dir()?;
@@ -136,6 +221,7 @@ fn status(json: bool) -> Result<i32> {
         current_directory: project.relative_cwd.to_string_lossy().into_owned(),
         latest,
         successful_baseline_available: baseline,
+        automatic_tracking: project::automatic_enabled(&project.root),
     };
     if json {
         print_json(&report)?;
@@ -146,6 +232,14 @@ fn status(json: bool) -> Result<i32> {
             diagnostics::shorten(&report.project_root, 72)
         );
         println!("Tracking: enabled");
+        println!(
+            "Automatic Zsh tracking: {}",
+            if report.automatic_tracking {
+                "enabled"
+            } else {
+                "disabled"
+            }
+        );
         if let Some(latest) = &report.latest {
             println!(
                 "Latest: {} ({}) — {} (exit {})",
@@ -305,7 +399,12 @@ fn doctor(json: bool) -> Result<i32> {
         .into(),
         storage_directory: data_dir,
         project_initialized: project.is_some(),
-        project_root: project.map(|project| project.root.to_string_lossy().into_owned()),
+        project_root: project
+            .as_ref()
+            .map(|project| project.root.to_string_lossy().into_owned()),
+        automatic_tracking: project
+            .as_ref()
+            .is_some_and(|p| project::automatic_enabled(&p.root)),
         relevant_runtimes: runtimes,
     };
     if json {
@@ -323,6 +422,14 @@ fn doctor(json: bool) -> Result<i32> {
                 report.project_root.as_deref().unwrap_or("not initialized"),
                 72
             )
+        );
+        println!(
+            "Automatic Zsh tracking: {}",
+            if report.automatic_tracking {
+                "enabled"
+            } else {
+                "disabled"
+            }
         );
         if report.relevant_runtimes.is_empty() {
             println!("Relevant runtimes: none detected");
