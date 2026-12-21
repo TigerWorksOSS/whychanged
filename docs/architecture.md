@@ -10,7 +10,7 @@ The snapshot is intentionally shallow and bounded. It records platform identifie
 
 The nearest ancestor containing a regular `.git` file or directory is the Git project root; `.git` symlinks are ignored. A worktree's canonical checkout path gives it its own project identity, including linked Git worktrees. In a non-Git folder, `init` creates `.whychanged/project` without following marker-directory or marker-file symlinks; nested directories find the nearest valid marker. Project IDs are deterministic hashes of canonical root paths, while command and working-directory identities are keyed fingerprints.
 
-Command identity hashes the argv bytes with an installation-local key. Only the executable basename is shown and stored. Arguments are not stored. The working directory is represented by a keyed fingerprint of its path relative to the project root, so a successful run in a sibling directory cannot become the baseline for a failure.
+Explicit wrapper command identity hashes the argv bytes with an installation-local key. Automatic shell command identity hashes the accepted command-line bytes. Only the executable basename is shown and stored. Arguments are not stored. The working directory is represented by a keyed fingerprint of its path relative to the project root, so a successful run in a sibling directory cannot become the baseline for a failure.
 
 ## Storage schema
 
@@ -40,6 +40,14 @@ The local measurement example records startup, collection, comparison, SQLite wo
 
 `preexec` sends command text to the CLI over stdin. The CLI checks a conservative command allowlist, fingerprints the text using the existing local key, captures the existing environment snapshot, and writes a random-ID pending record with private permissions. `precmd` submits that ID and Zsh's original `$?`; the CLI loads the record and finalizes it through `Storage::save_execution`. Each shell keeps its own pending ID, so concurrent sessions do not share mutable shell state. Raw command text is not written to disk or put in process arguments/environment. Interrupted shells may leave an unfinalized private record; it is not treated as an execution.
 
-Shell command identity is the textual command line, not argv. The helper rejects pipelines, compound syntax, and multiline input; aliases and shell functions are outside the supported command identity model.
+Zsh command identity is the accepted textual command line, not argv. The helper rejects pipelines, compound syntax, and multiline input.
 
-Shell integration is out of scope. A future opt-in hook can call this explicit CLI while keeping the same storage and comparison interfaces. It must not start a daemon, intercept output by default, or silently capture command arguments containing secrets.
+## Fish integration
+
+`fish_preexec` provides the full interactive command line as its first event argument. The Fish handler sends that text to `shell begin --fish` over stdin. The Fish-specific validator accepts only literal simple command lines with a leading allowlisted executable; it rejects control characters, shell operators, quoting, escapes, variables, command substitutions, and glob syntax. The hook also skips a command name shadowed by a Fish function. Unsupported command lines therefore cannot create a baseline under the identity of a supported simple command.
+
+Fish keeps the returned random pending ID in a global variable scoped to that Fish process. `fish_postexec` receives the command line and starts with the command's original `$status`; the handler saves it before invoking WhyChanged and returns it afterward. Existing event handlers remain registered, repeated sourcing does not register duplicate handlers, and separate shells do not share pending IDs. If Fish is interrupted while a tracked command is still running, its resulting status (including the usual interrupt status) is finalized by the postexec handler. A shell killed before finalization leaves only a private pending record, which is discarded after seven days on a later eligible begin.
+
+## Explicit wrapper
+
+`whychanged run -- <command> [args...]` is independent of automatic shell integration. It passes argv directly to the child and uses the same snapshot, pending execution, and storage/finalization model. Automatic integration is currently supported in Zsh and Fish.

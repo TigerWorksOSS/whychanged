@@ -553,18 +553,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn git_probe_does_not_treat_stderr_warnings_as_working_tree_changes() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("git-fixture");
-        fs::write(
-            &program,
-            "#!/bin/sh\nprintf '# branch.oid abc\\n# branch.head main\\n'\nprintf 'warning on stderr\\n' >&2\n",
+        let output = run_git_bounded(
+            Path::new("/bin/sh"),
+            &[
+                "-c",
+                "printf '# branch.oid abc\\n# branch.head main\\n'; printf 'warning on stderr\\n' >&2",
+            ],
+            Duration::from_secs(5),
         )
         .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-
-        let output = run_git_bounded(&program, &[], Duration::from_secs(1)).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             "# branch.oid abc\n# branch.head main\n"
