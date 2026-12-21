@@ -759,6 +759,14 @@ mod tests {
             dirty.working_tree_fingerprint,
             dirtier.working_tree_fingerprint
         );
+        std::fs::remove_file(root.join("tracked.txt")).unwrap();
+        let deleted = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys)
+            .expect("a deleted tracked file must retain Git state");
+        assert!(!deleted.clean);
+        assert_ne!(
+            dirtier.working_tree_fingerprint,
+            deleted.working_tree_fingerprint
+        );
     }
 
     #[cfg(unix)]
