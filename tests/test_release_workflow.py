@@ -1,0 +1,126 @@
+#!/usr/bin/env python3
+"""Regression tests for tag validation and release publication gates."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+VALIDATOR = ROOT / "scripts" / "validate_release_tag.py"
+CHECKOUT_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+
+class ReleaseTagValidationTests(unittest.TestCase):
+    def validate(self, tag: str, version: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            manifest = Path(directory) / "Cargo.toml"
+            manifest.write_text(
+                f'[package]\nname = "whychanged"\nversion = "{version}"\n',
+                encoding="utf-8",
+            )
+            return subprocess.run(
+                [sys.executable, str(VALIDATOR), tag, "--manifest", str(manifest)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_matching_tag_and_package_version_pass(self) -> None:
+        result = self.validate("v0.1.0", "0.1.0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mismatched_tag_and_package_version_fail(self) -> None:
+        result = self.validate("v0.2.0", "0.1.0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match Cargo.toml", result.stderr)
+
+
+class ReleaseWorkflowGateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.workflow = WORKFLOW.read_text(encoding="utf-8")
+        cls.validate_job = cls.workflow.split("  validate-tag:\n", 1)[1].split(
+            "\n  build:\n", 1
+        )[0]
+        cls.publish_job = cls.workflow.split("  publish:\n", 1)[1]
+        verify_step = cls.publish_job.split(
+            "- name: Verify release artifacts and SHA-256 checksums\n", 1
+        )[1]
+        verify_step = verify_step.split(
+            "\n      - name: Create release and upload assets\n", 1
+        )[0]
+        cls.verify_script = textwrap.dedent(verify_step.split("run: |\n", 1)[1])
+
+    def run_verify_step(
+        self, verifier_contents: str | None
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            output = workspace / "github-output"
+            output.touch()
+            if verifier_contents is not None:
+                scripts = workspace / "scripts"
+                scripts.mkdir()
+                (scripts / "verify_release_artifacts.py").write_text(
+                    verifier_contents, encoding="utf-8"
+                )
+            result = subprocess.run(
+                ["bash", "-e", "-o", "pipefail", "-c", self.verify_script],
+                cwd=workspace,
+                env={**os.environ, "GITHUB_OUTPUT": str(output)},
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            return result, output.read_text(encoding="utf-8")
+
+    def test_tag_job_checks_out_the_tag_before_reading_cargo_toml(self) -> None:
+        checkout = self.validate_job.index(f"actions/checkout@{CHECKOUT_SHA}")
+        validation = self.validate_job.index("scripts/validate_release_tag.py")
+        self.assertLess(checkout, validation)
+        self.assertIn("ref: ${{ github.ref }}", self.validate_job)
+        self.assertIn("persist-credentials: false", self.validate_job)
+
+    def test_publish_checks_out_source_and_fails_if_verifier_is_missing(self) -> None:
+        checkout = self.publish_job.index(f"actions/checkout@{CHECKOUT_SHA}")
+        missing_script_check = self.publish_job.index("test -f scripts/verify_release_artifacts.py")
+        verifier = self.publish_job.index("python3 scripts/verify_release_artifacts.py dist")
+        self.assertLess(checkout, missing_script_check)
+        self.assertLess(missing_script_check, verifier)
+        self.assertIn("persist-credentials: false", self.publish_job)
+
+    def test_missing_verifier_script_fails_before_verification_output(self) -> None:
+        result, output = self.run_verify_step(None)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
+
+    def test_release_creation_requires_successful_verification(self) -> None:
+        verifier = self.publish_job.index("python3 scripts/verify_release_artifacts.py dist")
+        verified_output = self.publish_job.index('echo "verified=true" >> "$GITHUB_OUTPUT"')
+        release_step = self.publish_job.index("gh release create")
+        self.assertLess(verifier, verified_output)
+        self.assertLess(verified_output, release_step)
+        self.assertIn("if: success() && steps.verify.outputs.verified == 'true'", self.publish_job)
+
+    def test_write_permission_is_limited_to_publish_job(self) -> None:
+        build_job = self.workflow.split("  build:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("permissions:\n  contents: read", self.workflow)
+        self.assertNotIn("contents: write", build_job)
+        self.assertIn("permissions:\n      contents: write", self.publish_job)
+
+    def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
+        result, output = self.run_verify_step("raise SystemExit(1)\n")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(output, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

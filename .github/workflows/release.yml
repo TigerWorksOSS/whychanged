@@ -17,15 +17,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require a vMAJOR.MINOR.PATCH tag
-        shell: bash
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Validate release tag and package version
         env:
           TAG: ${{ github.ref_name }}
-        run: |
-          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Invalid release tag: expected vMAJOR.MINOR.PATCH" >&2
-            exit 1
-          fi
+        run: python3 scripts/validate_release_tag.py "$TAG"
 
   build:
     name: Build ${{ matrix.artifact }}
@@ -114,6 +115,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out tagged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -121,9 +128,16 @@ jobs:
           merge-multiple: true
 
       - name: Verify release artifacts and SHA-256 checksums
-        run: python3 scripts/verify_release_artifacts.py dist
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f scripts/verify_release_artifacts.py
+          python3 scripts/verify_release_artifacts.py dist
+          echo "verified=true" >> "$GITHUB_OUTPUT"
 
       - name: Create release and upload assets
+        if: success() && steps.verify.outputs.verified == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

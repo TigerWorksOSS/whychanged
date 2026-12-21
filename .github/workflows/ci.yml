@@ -92,4 +92,4 @@ jobs:
 
       - name: Test release artifact validation
         if: steps.scope.outputs.run_checks == 'true'
-        run: python3 tests/test_release_artifacts.py
+        run: python3 tests/test_release_artifacts.py && python3 tests/test_release_workflow.py

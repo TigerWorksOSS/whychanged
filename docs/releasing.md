@@ -1,7 +1,8 @@
 # Releasing
 
-Push a `vMAJOR.MINOR.PATCH` tag to run `.github/workflows/release.yml`. The
-workflow rejects tags with nonnumeric or zero-padded version components. Each
+Push a `vMAJOR.MINOR.PATCH` tag matching the package version to run
+`.github/workflows/release.yml`. The workflow rejects tags with nonnumeric or
+zero-padded version components and tags that differ from `Cargo.toml`. Each
 supported target builds with Rust 1.85.0 and `Cargo.lock`, then publishes a
 platform archive and adjacent SHA-256 file on a GitHub Release. Before
 publishing, the workflow checks every checksum and confirms each archive has
@@ -37,8 +38,8 @@ The workflow only runs for version-shaped tags, uses a read-only token for
 build jobs, grants `contents: write` only to the final release job, and uses
 the built-in `GITHUB_TOKEN`. It has no third-party release service or stored
 secrets. Actions are pinned to full commit SHAs. Release builds are not part
-of pull request or routine CI runs. The build job removes checkout credentials
-before running Cargo. Archives contain the executable, README, and license
+of pull request or routine CI runs. All checkouts disable credential
+persistence. Archives contain the executable, README, and license
 only; checksums are published beside them and verified before publication.
 The checksums are not signed release attestations; they detect asset
 corruption and provide the static hashes Homebrew needs, but are distributed
