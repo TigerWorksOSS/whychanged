@@ -64,6 +64,7 @@ fn interactive_fish(
         .env("XDG_CONFIG_HOME", fish_home.path().join("config"))
         .env("XDG_DATA_HOME", fish_home.path().join("data"))
         .env("XDG_CACHE_HOME", fish_home.path().join("cache"))
+        .env_remove("NODE_ENV")
         .env("PATH", path)
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -124,6 +125,24 @@ fn fish_path(fake_bin: &std::path::Path, binary: &str) -> std::ffi::OsString {
 #[cfg(unix)]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+#[cfg(unix)]
+fn sh_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(unix)]
+#[test]
+fn posix_shell_quote_round_trips_spaces_and_apostrophes() {
+    let value = "path with spaces and 'apostrophes'";
+    let command = format!("printf '%s' {}", sh_quote(value));
+    let output = Command::new("/bin/sh")
+        .args(["-c", &command])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, value.as_bytes());
 }
 
 fn invoke_input(
@@ -314,6 +333,7 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
         .current_dir(&root)
         .env("PATH", path)
         .env("WHICHANGED_DATA_DIR", &data)
+        .env_remove("NODE_ENV")
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -375,7 +395,10 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let fake = bin_dir.join("cargo");
     fs::write(
         &fake,
-        format!("#!/bin/sh\necho ran >> {}\nexit 0\n", marker.display()),
+        format!(
+            "#!/bin/sh\necho ran >> {}\nexit 0\n",
+            sh_quote(&marker.display().to_string())
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -385,8 +408,8 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
         "eval \"$({} shell init zsh)\"\ncd {}\ncargo test | cat\nwhychanged disable\ncargo test\nexit\n",
-        binary,
-        root.display()
+        sh_quote(binary),
+        sh_quote(&root.display().to_string())
     );
     let mut path = bin_dir.as_os_str().to_owned();
     path.push(":");
@@ -423,8 +446,8 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     fs::write(&invalid_data, b"file").unwrap();
     let commands = format!(
         "eval \"$({} shell init zsh)\"\ncd {}\ncargo test\nexit\n",
-        binary,
-        root.display()
+        sh_quote(binary),
+        sh_quote(&root.display().to_string())
     );
     let mut output = Command::new("zsh")
         .args(["-f", "-i"])
@@ -452,9 +475,9 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let interrupted_status = temp.path().join("interrupted-status");
     let commands = format!(
         "eval \"$({} shell init zsh)\"\ncd {}\ncargo test\nprint -r -- $? > {}\nexit\n",
-        binary,
-        root.display(),
-        interrupted_status.display()
+        sh_quote(binary),
+        sh_quote(&root.display().to_string()),
+        sh_quote(&interrupted_status.display().to_string())
     );
     let mut output = Command::new("zsh")
         .args(["-f", "-i"])
@@ -648,7 +671,10 @@ fn interactive_fish_is_opt_in_fails_open_and_skips_explicit_wrapper_double_track
     let fake_cargo = fake_bin.join("cargo");
     fs::write(
         &fake_cargo,
-        format!("#!/bin/sh\necho ran >> {}\nexit 23\n", marker.display()),
+        format!(
+            "#!/bin/sh\necho ran >> {}\nexit 23\n",
+            sh_quote(&marker.display().to_string())
+        ),
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
@@ -728,8 +754,8 @@ fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text
     let fake_cargo = fake_bin.join("cargo");
     let fake_cargo_script = format!(
         "#!/bin/sh\ntouch {}/\"$2\"\nwhile [ ! -e {} ]; do sleep 0.01; done\nexit 0\n",
-        shell_quote(&ready_dir.display().to_string()),
-        shell_quote(&release_file.display().to_string()),
+        sh_quote(&ready_dir.display().to_string()),
+        sh_quote(&release_file.display().to_string()),
     );
     fs::write(&fake_cargo, fake_cargo_script).unwrap();
     use std::os::unix::fs::PermissionsExt;
