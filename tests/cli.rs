@@ -68,6 +68,8 @@ fn interactive_fish(
         });
     }
     let mut child = fish.spawn().expect("could not start interactive Fish");
+    // Release the parent-side slave handles before waiting for the PTY reader to see EOF.
+    drop(fish);
     let reader = thread::spawn(move || {
         let mut output = Vec::new();
         let mut reader = master_reader;
