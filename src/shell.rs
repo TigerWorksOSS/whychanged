@@ -3,7 +3,7 @@ use crate::{
     storage::{NewExecution, Storage},
 };
 use serde::{Deserialize, Serialize};
-use std::io::Read;
+use std::{fmt::Write as _, io::Read};
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
@@ -122,7 +122,11 @@ fn begin_with_validation(validate: fn(&str) -> Option<String>) -> Result<String>
     }
     let mut id = [0u8; 24];
     getrandom::fill(&mut id).map_err(|e| WhyChangedError::Message(e.to_string()))?;
-    let id = id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let mut encoded_id = String::with_capacity(id.len() * 2);
+    for byte in id {
+        write!(&mut encoded_id, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    let id = encoded_id;
     let started_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

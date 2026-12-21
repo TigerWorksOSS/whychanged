@@ -1,10 +1,14 @@
 # Releasing
 
-Push a `vMAJOR.MINOR.PATCH` tag to run `.github/workflows/release.yml`. Each
+Push a `vMAJOR.MINOR.PATCH` tag to run `.github/workflows/release.yml`. The
+workflow rejects tags with nonnumeric or zero-padded version components. Each
 supported target builds with Rust 1.85.0 and `Cargo.lock`, then publishes a
-platform archive and adjacent SHA-256 file on a GitHub Release. The publish job
-creates the release only after all five builds succeed. Re-running a tag that
-already has a release will fail rather than overwrite release assets.
+platform archive and adjacent SHA-256 file on a GitHub Release. Before
+publishing, the workflow checks every checksum and confirms each archive has
+the expected root-level executable, README, and license. The publish job
+creates the release only after all five builds and artifact checks succeed.
+Re-running a tag that already has a release will fail rather than overwrite
+release assets.
 
 Supported artifacts:
 
@@ -33,14 +37,18 @@ The workflow only runs for version-shaped tags, uses a read-only token for
 build jobs, grants `contents: write` only to the final release job, and uses
 the built-in `GITHUB_TOKEN`. It has no third-party release service or stored
 secrets. Actions are pinned to full commit SHAs. Release builds are not part
-of pull request or routine CI runs. Archives contain the executable, README,
-and license only; checksums are published beside them.
+of pull request or routine CI runs. The build job removes checkout credentials
+before running Cargo. Archives contain the executable, README, and license
+only; checksums are published beside them and verified before publication.
+The checksums are not signed release attestations; they detect asset
+corruption and provide the static hashes Homebrew needs, but are distributed
+with the same GitHub Release.
 
-All five builds run concurrently. A release consumes approximately 2.5–5
-GitHub-hosted runner hours depending on cache state and platform build times
-(five jobs with a 30-minute timeout, plus a short publish job). This estimate
-is operational planning, not a measured bill. Standard GitHub-hosted runner
-usage and public repository allowances apply; no paid service is introduced.
+All five builds run concurrently with 30-minute timeouts. The tag validation
+and publish jobs have 5- and 10-minute timeouts. These limits are not a
+measured build-time or billing estimate; GitHub billing rates vary by runner
+type. Standard GitHub-hosted runner usage and public repository allowances
+apply; no paid service is introduced.
 
 Linux artifacts use the runner's glibc baseline and are not musl/static
 builds. Windows behavior, including `.cmd`/`.bat` child invocation, remains

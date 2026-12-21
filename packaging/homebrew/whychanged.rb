@@ -1,3 +1,6 @@
+# frozen_string_literal: true
+
+# Formula template: replace the version and all checksum placeholders in the tap before publishing.
 class Whychanged < Formula
   desc "Local-first CLI that explains what changed since a successful command"
   homepage "https://github.com/TigerWorksOSS/whychanged"
