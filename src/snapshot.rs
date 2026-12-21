@@ -467,6 +467,55 @@ fn git_state_with_config(
         .join("\n");
     let mut hasher = blake3::Hasher::new_keyed(key);
     hasher.update(working_tree.as_bytes());
+    // Hash tracked dirty file contents as well as status metadata. Porcelain
+    // can stay identical across edits to a file that was already modified.
+    // --no-ext-diff and the filter config check above avoid invoking user code.
+    if !working_tree.is_empty() {
+        let paths = run_git_bounded(
+            git,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-C",
+                root.to_str()?,
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--name-only",
+                "-z",
+                "HEAD",
+            ],
+            PROBE_TIMEOUT,
+        )?;
+        for path in paths
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            hasher.update(path);
+            hasher.update(&[0]);
+            #[cfg(unix)]
+            let relative = {
+                use std::os::unix::ffi::OsStrExt;
+                std::ffi::OsStr::from_bytes(path)
+            };
+            #[cfg(not(unix))]
+            let relative = std::ffi::OsStr::new(&String::from_utf8_lossy(path));
+            let file_path = root.join(relative);
+            let metadata = fs::symlink_metadata(&file_path).ok()?;
+            if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
+                hasher.update(b"unreadable-or-large");
+                continue;
+            }
+            let file = open_without_following_symlink(&file_path).ok()?;
+            let mut bytes = Vec::new();
+            file.take(MAX_CONFIG_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+            hasher.update(&bytes);
+        }
+    }
     Some(GitState {
         commit,
         branch,
@@ -676,6 +725,12 @@ mod tests {
         assert_ne!(
             clean.working_tree_fingerprint,
             dirty.working_tree_fingerprint
+        );
+        std::fs::write(root.join("tracked.txt"), "after again\n").unwrap();
+        let dirtier = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
+        assert_ne!(
+            dirty.working_tree_fingerprint,
+            dirtier.working_tree_fingerprint
         );
     }
 
