@@ -94,18 +94,28 @@ The implementation targets Rust 1.85 or newer and uses the local macOS Apple Sil
 
 ### Homebrew (macOS and Linux)
 
-After the `TigerWorksOSS/homebrew-tap` repository and formula are published:
+The tap formula is being prepared with checksum placeholders. Homebrew
+installation will be available after the first release publishes its archives
+and the tap formula is updated with their real SHA-256 checksums. Install the
+precompiled binary using its fully qualified tap name; this adds the tap and
+trusts only the WhyChanged formula:
 
 ```sh
-brew tap TigerWorksOSS/tap
-brew install whychanged
-brew upgrade whychanged
-brew uninstall whychanged
+brew install TigerWorksOSS/tap/whychanged
 ```
 
-Homebrew installs a precompiled release archive. It does not compile Rust on
-the user's machine. To enable automatic shell tracking, initialize the current
-session or add the relevant command to your own shell startup file:
+To upgrade WhyChanged after a newer tap formula is published, run
+`brew update && brew upgrade whychanged`. To remove the binary, run
+`brew uninstall whychanged`. If you no longer use the tap, remove it with
+`brew untap TigerWorksOSS/tap`.
+
+Homebrew supports macOS Apple Silicon (`arm64`) and Intel (`x86_64`), plus
+Linux ARM64 and x86_64 on glibc-based distributions. Linux musl systems and
+other CPU architectures are not covered by the formula. Homebrew installs a
+precompiled release archive and does not compile Rust on the user's machine.
+
+To enable automatic shell tracking, initialize the current session or add the
+relevant command to your own shell startup file:
 
 ```zsh
 eval "$(whychanged shell init zsh)"
