@@ -1287,6 +1287,9 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         panic!("tracked child did not start");
     }
 
+    // The shell creates the marker immediately before replacing itself with
+    // sleep. Give exec and process-group setup time to complete before SIGINT.
+    std::thread::sleep(Duration::from_millis(50));
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let exit_deadline = Instant::now() + Duration::from_secs(3);
     loop {
