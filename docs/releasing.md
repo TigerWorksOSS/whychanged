@@ -17,8 +17,8 @@ Supported artifacts:
 | --- | --- |
 | macOS ARM64 | `whychanged-aarch64-apple-darwin.tar.gz` |
 | macOS x86_64 | `whychanged-x86_64-apple-darwin.tar.gz` |
-| Linux x86_64 (glibc) | `whychanged-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 (glibc) | `whychanged-aarch64-unknown-linux-gnu.tar.gz` |
+| Linux x86_64 (glibc 2.39+) | `whychanged-x86_64-unknown-linux-gnu.tar.gz` |
+| Linux ARM64 (glibc 2.39+) | `whychanged-aarch64-unknown-linux-gnu.tar.gz` |
 | Windows x86_64 (MSVC) | `whychanged-x86_64-pc-windows-msvc.zip` |
 
 For a Homebrew release, update `packaging/homebrew/whychanged.rb` in

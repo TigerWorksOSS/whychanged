@@ -110,9 +110,10 @@ To upgrade WhyChanged after a newer tap formula is published, run
 `brew untap TigerWorksOSS/tap`.
 
 Homebrew supports macOS Apple Silicon (`arm64`) and Intel (`x86_64`), plus
-Linux ARM64 and x86_64 on glibc-based distributions. Linux musl systems and
-other CPU architectures are not covered by the formula. Homebrew installs a
-precompiled release archive and does not compile Rust on the user's machine.
+Linux ARM64 and x86_64 with glibc 2.39 or newer, matching the Ubuntu 24.04
+release runners. Older glibc versions, Linux musl systems, and other CPU
+architectures are not supported by the formula. Homebrew installs a precompiled
+release archive and does not compile Rust on the user's machine.
 
 To enable automatic shell tracking, initialize the current session or add the
 relevant command to your own shell startup file:
