@@ -125,6 +125,7 @@ impl Storage {
         project: &Project,
         execution: NewExecution<'_>,
     ) -> Result<i64> {
+        let duration_ms = encode_duration_ms(execution.duration_ms)?;
         self.register_project(project)?;
         let payload = serde_json::to_string(execution.state)?;
         let snapshot_fingerprint = privacy::fingerprint(&self.key, payload.as_bytes());
@@ -149,7 +150,7 @@ impl Storage {
                 execution.command_label,
                 execution.cwd_key,
                 execution.started_at,
-                execution.duration_ms,
+                duration_ms,
                 execution.exit_code
             ],
         )?;
@@ -259,7 +260,7 @@ fn decode_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredExecution> {
         command_label: row.get(3)?,
         cwd_key: row.get(4)?,
         started_at: row.get(5)?,
-        duration_ms: row.get(6)?,
+        duration_ms: decode_duration_ms(row, 6)?,
         exit_code: row.get(7)?,
     };
     let captured_at: i64 = row.get(8)?;
@@ -274,6 +275,22 @@ fn decode_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredExecution> {
             state,
         },
         execution,
+    })
+}
+
+fn encode_duration_ms(duration_ms: u64) -> rusqlite::Result<i64> {
+    i64::try_from(duration_ms)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))
+}
+
+fn decode_duration_ms(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    let duration_ms: i64 = row.get(column)?;
+    u64::try_from(duration_ms).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            rusqlite::types::Type::Integer,
+            Box::new(error),
+        )
     })
 }
 
@@ -395,6 +412,23 @@ fn prune_with_limits(
 mod tests {
     use super::*;
 
+    fn duration_fixture() -> (tempfile::TempDir, Storage, Project, SnapshotState) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = crate::project::initialize(dir.path()).unwrap();
+        let state = SnapshotState {
+            os: "test".into(),
+            architecture: "test".into(),
+            project_root: project.root.display().to_string(),
+            working_directory: String::new(),
+            runtimes: Default::default(),
+            environment: Default::default(),
+            files: Default::default(),
+            git: None,
+        };
+        let storage = Storage::open(dir.path()).unwrap();
+        (dir, storage, project, state)
+    }
+
     #[test]
     fn schema_is_versioned_and_round_trips_runs() {
         let dir = tempfile::tempdir().unwrap();
@@ -436,6 +470,103 @@ mod tests {
         assert_eq!(latest.execution.id, id);
         assert_eq!(latest.snapshot.state, state);
         assert!(latest.execution.succeeded());
+    }
+
+    #[test]
+    fn duration_ms_round_trips_zero_normal_and_maximum_sqlite_integer_values() {
+        let (_dir, mut storage, project, state) = duration_fixture();
+        let now = now_epoch_seconds();
+
+        for (index, duration_ms) in [0, 42, i64::MAX as u64].into_iter().enumerate() {
+            storage
+                .save_execution(
+                    &project,
+                    NewExecution {
+                        command_key: &format!("duration-{index}"),
+                        command_label: "cmd",
+                        cwd_key: "cwd",
+                        state: &state,
+                        duration_ms,
+                        exit_code: Some(0),
+                        started_at: now + index as i64,
+                    },
+                )
+                .unwrap();
+        }
+
+        let durations = storage
+            .timeline(&project.id, 3)
+            .unwrap()
+            .into_iter()
+            .map(|stored| stored.execution.duration_ms)
+            .collect::<Vec<_>>();
+        assert_eq!(durations, [i64::MAX as u64, 42, 0]);
+    }
+
+    #[test]
+    fn duration_ms_overflow_is_rejected_before_writing() {
+        let (_dir, mut storage, project, state) = duration_fixture();
+        let error = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "overflow",
+                    command_label: "cmd",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: u64::MAX,
+                    exit_code: Some(0),
+                    started_at: now_epoch_seconds(),
+                },
+            )
+            .unwrap_err();
+
+        assert!(matches!(
+            error,
+            WhyChangedError::Database(rusqlite::Error::ToSqlConversionFailure(_))
+        ));
+        assert_eq!(storage.timeline(&project.id, 1).unwrap().len(), 0);
+        let project_count: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(project_count, 0);
+    }
+
+    #[test]
+    fn negative_database_duration_is_rejected_during_decode() {
+        let (_dir, mut storage, project, state) = duration_fixture();
+        let id = storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "negative",
+                    command_label: "cmd",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 12,
+                    exit_code: Some(0),
+                    started_at: now_epoch_seconds(),
+                },
+            )
+            .unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE executions SET duration_ms=-1 WHERE id=?1",
+                params![id],
+            )
+            .unwrap();
+
+        let error = storage.latest(&project.id, Some("cwd")).unwrap_err();
+        assert!(matches!(
+            error,
+            WhyChangedError::Database(rusqlite::Error::FromSqlConversionFailure(
+                6,
+                rusqlite::types::Type::Integer,
+                _
+            ))
+        ));
     }
 
     #[cfg(unix)]
