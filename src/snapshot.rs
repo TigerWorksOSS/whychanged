@@ -529,6 +529,7 @@ fn git_state_with_config(
             let mut file = file;
             let mut buffer = [0u8; 64 * 1024];
             let mut total = 0u64;
+            let read_limit = MAX_PROBE_OUTPUT_BYTES as u64 * 1024;
             loop {
                 let Ok(count) = file.read(&mut buffer) else {
                     hasher.update(b"unavailable");
@@ -537,11 +538,22 @@ fn git_state_with_config(
                 if count == 0 {
                     break;
                 }
-                total = total.saturating_add(count as u64);
-                if total > MAX_PROBE_OUTPUT_BYTES as u64 * 1024 {
-                    hasher.update(b"large-file-read-limit");
+                let new_total = total.saturating_add(count as u64);
+                if new_total > read_limit {
+                    let retained = read_limit.saturating_sub(total) as usize;
+                    hasher.update(&buffer[..retained]);
+                    total = new_total;
+                    hasher.update(b"incomplete-content");
+                    hasher.update(&metadata.len().to_le_bytes());
+                    if let Ok(modified) = metadata.modified() {
+                        if let Ok(since_epoch) = modified.duration_since(UNIX_EPOCH) {
+                            hasher.update(&since_epoch.as_secs().to_le_bytes());
+                            hasher.update(&since_epoch.subsec_nanos().to_le_bytes());
+                        }
+                    }
                     break;
                 }
+                total = new_total;
                 hasher.update(&buffer[..count]);
             }
             if total == 0 && metadata.len() != 0 {
