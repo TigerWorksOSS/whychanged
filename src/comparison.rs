@@ -92,7 +92,16 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
             old.branch.clone(),
             new.branch.clone(),
         );
-        if old.clean != new.clean || old.working_tree_fingerprint != new.working_tree_fingerprint {
+        if old.clean != new.clean
+            || old.working_tree_fingerprint != new.working_tree_fingerprint
+            || matches!(
+                (
+                    old.working_tree_content_complete,
+                    new.working_tree_content_complete
+                ),
+                (Some(old), Some(new)) if old != new
+            )
+        {
             changes.push(Change {
                 category: "git".into(),
                 item: "working tree".into(),
@@ -111,6 +120,7 @@ fn compare_map<T, F>(
     changes: &mut Vec<Change>,
     mut changed_value: F,
 ) where
+    T: PartialEq,
     F: FnMut(&T, &T) -> Option<String>,
 {
     let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
@@ -129,7 +139,9 @@ fn compare_map<T, F>(
                 after: None,
             }),
             (Some(old), Some(new)) => {
-                if let Some(detail) = changed_value(old, new) {
+                if old != new
+                    && let Some(detail) = changed_value(old, new)
+                {
                     changes.push(Change {
                         category: category.into(),
                         item: key.clone(),
@@ -198,6 +210,7 @@ mod tests {
             branch: Some("main".into()),
             clean: true,
             working_tree_fingerprint: "1".into(),
+            working_tree_content_complete: Some(true),
         });
         let mut new = old.clone();
         new.runtimes.insert(
@@ -249,5 +262,51 @@ mod tests {
         );
         let json = serde_json::to_string(&changes).unwrap();
         assert!(!json.contains("secret-value"));
+    }
+
+    #[test]
+    fn identical_environment_and_configuration_fingerprints_are_not_changes() {
+        let mut before = empty();
+        before
+            .environment
+            .insert("LANG".into(), "same-environment-fingerprint".into());
+        before
+            .environment
+            .insert("PATH".into(), "same-path-fingerprint".into());
+        before
+            .files
+            .insert("Cargo.toml".into(), "same-manifest-fingerprint".into());
+        before
+            .files
+            .insert("Cargo.lock".into(), "same-lock-fingerprint".into());
+
+        assert!(compare(&before, &before.clone()).is_empty());
+    }
+
+    #[test]
+    fn changed_git_content_coverage_is_reported_and_legacy_snapshots_remain_compatible() {
+        let mut before = empty();
+        before.git = Some(GitState {
+            commit: Some("commit".into()),
+            branch: Some("main".into()),
+            clean: false,
+            working_tree_fingerprint: "same".into(),
+            working_tree_content_complete: Some(false),
+        });
+        let mut after = before.clone();
+        after.git.as_mut().unwrap().working_tree_content_complete = Some(true);
+        let changes = compare(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].category, "git");
+        assert_eq!(changes[0].item, "working tree");
+
+        let legacy_git: GitState = serde_json::from_str(
+            r#"{"commit":"commit","branch":"main","clean":false,"working_tree_fingerprint":"same"}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_git.working_tree_content_complete, None);
+        let mut legacy = after;
+        legacy.git = Some(legacy_git);
+        assert!(compare(&before, &legacy).is_empty());
     }
 }

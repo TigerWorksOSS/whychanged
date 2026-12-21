@@ -1061,6 +1061,171 @@ fn first_failed_execution_reports_missing_baseline() {
 
 #[cfg(unix)]
 #[test]
+fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let marker = root.join("untracked-failure-marker");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"snapshot-comparison-test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"snapshot-comparison-test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let command = format!(
+        "test ! -f {} && exit 0 || exit 1",
+        sh_quote(marker.to_str().unwrap())
+    );
+    let run = |language: Option<&str>| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"));
+        child
+            .args(["run", "--", "sh", "-c", &command])
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data);
+        if let Some(language) = language {
+            child.env("LANG", language);
+        }
+        child.output().unwrap()
+    };
+    let diff_changes = || {
+        let output = invoke(&data, &root, &["diff", "--json"]);
+        assert!(output.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        value["changes"].as_array().unwrap().clone()
+    };
+
+    assert!(run(None).status.success());
+    assert!(!marker.exists());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let unchanged_failure = run(None);
+    assert_eq!(unchanged_failure.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&unchanged_failure.stdout)
+            .contains("No environment changes were detected between these executions.")
+    );
+    assert!(diff_changes().is_empty());
+    fs::remove_file(&marker).unwrap();
+
+    assert!(run(None).status.success());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let language = std::env::var("LANG").unwrap_or_default();
+    let changed_language = if language == "WhyChanged-positive-control" {
+        "WhyChanged-positive-control-2"
+    } else {
+        "WhyChanged-positive-control"
+    };
+    let changed_environment = run(Some(changed_language));
+    assert_eq!(changed_environment.status.code(), Some(1));
+    let changes = diff_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "environment");
+    assert_eq!(changes[0]["item"], "LANG");
+    fs::remove_file(&marker).unwrap();
+
+    assert!(run(None).status.success());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let mut lockfile = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("Cargo.lock"))
+        .unwrap();
+    lockfile
+        .write_all(b"# intentional content change\n")
+        .unwrap();
+    let changed_file = run(None);
+    assert_eq!(changed_file.status.code(), Some(1));
+    let changes = diff_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "dependency/configuration");
+    assert_eq!(changes[0]["item"], "Cargo.lock");
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let global = temp.path().join("git-global-config");
+    let template = temp.path().join("git-template");
+    let marker = temp.path().join("untracked-failure-marker");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir(&template).unwrap();
+    fs::write(&global, "").unwrap();
+    fs::write(root.join("tracked.txt"), "original\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-C", root.to_str().unwrap()])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let template_arg = format!("--template={}", template.display());
+    git(&["init", "-q", &template_arg]);
+    git(&["config", "user.name", "WhyChanged Test"]);
+    git(&["config", "user.email", "whychanged-test@example.invalid"]);
+    git(&["add", "tracked.txt"]);
+    git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let command = format!(
+        "test ! -f {} && exit 0 || exit 1",
+        sh_quote(marker.to_str().unwrap())
+    );
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["run", "--", "sh", "-c", &command])
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .output()
+            .unwrap()
+    };
+
+    fs::write(root.join("tracked.txt"), "edit aa\n").unwrap();
+    assert!(run().status.success());
+    fs::write(root.join("tracked.txt"), "edit bb\n").unwrap();
+    fs::write(&marker, "force the second command to fail\n").unwrap();
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(1));
+    let diff = invoke(&data, &root, &["diff", "--json"]);
+    assert!(diff.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = value["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "git");
+    assert_eq!(changes[0]["item"], "working tree");
+    for suffix in ["", "-wal"] {
+        let path = data.join(format!("whychanged.sqlite3{suffix}"));
+        if let Ok(bytes) = fs::read(path) {
+            for contents in [b"edit aa".as_slice(), b"edit bb".as_slice()] {
+                assert!(
+                    !bytes
+                        .windows(contents.len())
+                        .any(|window| window == contents),
+                    "raw tracked file contents must not be persisted"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn child_signal_status_is_returned_as_128_plus_signal() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
