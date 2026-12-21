@@ -8,8 +8,9 @@ Thanks for helping improve WhyChanged. Please keep changes focused, local-first,
 - Install Git and a C compiler supported by `rusqlite`'s bundled SQLite build.
 - Clone the repository, then create a focused branch from `main` (for example,
   `feat/short-description` or `fix/short-description`).
-- No database service or network access is needed by the test suite. Zsh is
-  needed for shell integration tests; routine Linux CI installs it when absent.
+- No database service or network access is needed by the test suite. Zsh and
+  Fish are needed for shell integration tests; routine Linux CI installs them
+  when absent.
 
 ## Validation
 

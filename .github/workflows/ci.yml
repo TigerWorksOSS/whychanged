@@ -78,9 +78,13 @@ jobs:
         if: steps.scope.outputs.run_checks == 'true'
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Ensure Zsh is available for shell integration tests
+      - name: Ensure Zsh and Fish are available for shell integration tests
         if: steps.scope.outputs.run_checks == 'true'
-        run: command -v zsh || (sudo apt-get update -qq && sudo apt-get install -y zsh)
+        run: |
+          if ! command -v zsh >/dev/null || ! command -v fish >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y fish zsh
+          fi
 
       - name: Run tests
         if: steps.scope.outputs.run_checks == 'true'

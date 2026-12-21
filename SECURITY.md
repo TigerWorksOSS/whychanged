@@ -10,7 +10,9 @@ No versioned release or support window exists yet. Security fixes will be docume
 
 ## Local data
 
-Automatic Zsh tracking is disabled by default and enabled per project. It fingerprints eligible command text in memory; it does not store command text, arguments, output, or shell history. Pending snapshot records are stored in the private local data directory with unique random identifiers and restrictive file permissions. A process killed before `precmd` can leave an incomplete record, which is not added to execution history.
+Automatic Zsh and Fish tracking are disabled by default and enabled per project. They fingerprint eligible command text in memory; they do not store command text, arguments, output, or shell history. Fish accepts only literal simple command lines and rejects shell expansions and compound syntax before recording. Command text is sent to the helper through stdin, not in process arguments or environment variables, and is not evaluated by WhyChanged. Pending snapshot records are stored in the private local data directory with unique random identifiers and restrictive file permissions. A process killed before the post-execution hook can leave an incomplete record, which is not added to execution history.
+
+`whychanged run -- <command> [args...]` is an explicit wrapper available from any shell. It passes argv directly to the child and stores command identity as a keyed fingerprint. This wrapper is separate from automatic Zsh and Fish integration.
 
 WhyChanged has no telemetry, accounts, cloud storage, or snapshot network client. It stores data in the operating system's application data directory, not in the project database. On Unix, the final data directory is set to mode `0700`, and the fingerprint key and database are set to `0600`; SQLite journal files are protected by the directory. Other platforms rely on their application-data directory permissions. The local fingerprint key is stored beside the database, so a same-user process or anyone who can read both files can test guesses against low-entropy fingerprinted values.
 

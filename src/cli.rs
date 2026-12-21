@@ -67,7 +67,10 @@ enum ShellCommands {
         shell: String,
     },
     #[command(hide = true)]
-    Begin,
+    Begin {
+        #[arg(long)]
+        fish: bool,
+    },
     #[command(hide = true)]
     Finish {
         id: String,
@@ -116,18 +119,26 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Shell {
             command: ShellCommands::Init { shell },
         } => {
-            if shell != "zsh" {
-                return Err(crate::WhyChangedError::Message(
-                    "only zsh is supported".into(),
-                ));
+            match shell.as_str() {
+                "zsh" => print!("{ZSH_INIT}"),
+                "fish" => print!("{FISH_INIT}"),
+                _ => {
+                    return Err(crate::WhyChangedError::Message(
+                        "supported shells are zsh and fish".into(),
+                    ));
+                }
             }
-            print!("{ZSH_INIT}");
             Ok(0)
         }
         Commands::Shell {
-            command: ShellCommands::Begin,
+            command: ShellCommands::Begin { fish },
         } => {
-            println!("{}", crate::shell::begin()?);
+            let id = if fish {
+                crate::shell::begin_fish()?
+            } else {
+                crate::shell::begin()?
+            };
+            println!("{id}");
             Ok(0)
         }
         Commands::Shell {
@@ -182,6 +193,55 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
 fi
 "#;
 
+const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whychanged_fish_preexec
+  set -g __whychanged_fish_pending ''
+  function __whychanged_fish_preexec --on-event fish_preexec
+    set -g __whychanged_fish_pending ''
+    set -l __whychanged_command "$argv[1]"
+    set -l __whychanged_words (string match -r '^[[:space:]]*([^[:space:]]+)' -- "$__whychanged_command")
+    test (count $__whychanged_words) -gt 1; or return 0
+    set -l __whychanged_word "$__whychanged_words[2]"
+    set -l __whychanged_name "$__whychanged_word"
+    if not contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just
+      if not string match -q '*/*' -- "$__whychanged_word"
+        return 0
+      end
+      set __whychanged_name (path basename -- "$__whychanged_word")
+      contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just; or return 0
+    end
+    if string match -rq '[^A-Za-z0-9_./:=+, \t-]' -- "$__whychanged_command"
+      return 0
+    end
+    if functions -q "$__whychanged_name"
+      return 0
+    end
+    set -l __whychanged_directory "$PWD"
+    set -l __whychanged_enabled 0
+    while true
+      if test -f "$__whychanged_directory/.whychanged/automatic"
+        set __whychanged_enabled 1
+        break
+      end
+      set -l __whychanged_parent (path dirname -- "$__whychanged_directory")
+      test "$__whychanged_parent" = "$__whychanged_directory"; and break
+      set __whychanged_directory "$__whychanged_parent"
+    end
+    test $__whychanged_enabled -eq 1; or return 0
+    set -l __whychanged_token (builtin printf '%s' "$__whychanged_command" | command whychanged shell begin --fish 2>/dev/null)
+    or return 0
+    set -g __whychanged_fish_pending "$__whychanged_token[1]"
+  end
+  function __whychanged_fish_postexec --on-event fish_postexec
+    set -l __whychanged_status $status
+    set -l __whychanged_token $__whychanged_fish_pending
+    set -g __whychanged_fish_pending ''
+    test -n "$__whychanged_token"; or return $__whychanged_status
+    command whychanged shell finish "$__whychanged_token" "$__whychanged_status" >/dev/null 2>&1
+    return $__whychanged_status
+  end
+end
+"#;
+
 fn init() -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let project = project::initialize(&cwd)?;
@@ -233,7 +293,7 @@ fn status(json: bool) -> Result<i32> {
         );
         println!("Tracking: enabled");
         println!(
-            "Automatic Zsh tracking: {}",
+            "Automatic shell tracking: {}",
             if report.automatic_tracking {
                 "enabled"
             } else {
@@ -424,7 +484,7 @@ fn doctor(json: bool) -> Result<i32> {
             )
         );
         println!(
-            "Automatic Zsh tracking: {}",
+            "Automatic shell tracking: {}",
             if report.automatic_tracking {
                 "enabled"
             } else {

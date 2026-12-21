@@ -31,26 +31,12 @@ Environment changes
 These changes may be relevant to the failure.
 ```
 
-WhyChanged passes the executable and argument vector to Rust's process API with inherited terminal streams; it does not construct a shell command string. Rust may route Windows `.cmd` and `.bat` files through `cmd.exe`, which has different argument parsing and has not been verified by WhyChanged. The CLI does not capture output, install hooks, or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
+WhyChanged passes the executable and argument vector to Rust's process API with inherited terminal streams; it does not construct a shell command string. Rust may route Windows `.cmd` and `.bat` files through `cmd.exe`, which has different argument parsing and has not been verified by WhyChanged. The CLI does not capture output or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
 
 ## Implemented
 
 - `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
-- Zsh integration via `whychanged shell init zsh`, with per-project opt-in through `whychanged enable` and removal through `whychanged disable`.
-
-### Automatic Zsh tracking
-
-After installing the CLI, add this line to an interactive Zsh session or your own Zsh configuration file (WhyChanged never edits shell configuration):
-
-```zsh
-eval "$(whychanged shell init zsh)"
-```
-
-In each project, run `whychanged init` and then `whychanged enable`. Normal allowlisted development commands (Cargo, npm, pnpm, yarn, Git, Python, Go, and common build tools) are tracked. `whychanged status` and `whychanged doctor` report the project setting. Run `whychanged disable` to turn it off.
-
-Hooks use Zsh `preexec` and `precmd` via `add-zsh-hook` and preserve registered hooks. Command text goes to a helper through stdin and is immediately reduced to a keyed fingerprint; it is never stored. The helper stores a private pre-execution snapshot under local WhyChanged data and finalizes it with the original shell status. No output or shell history is collected.
-
-Tracking recognizes only simple one-line commands whose first word is allowlisted. Aliases, leading assignments, functions, pipelines, compound commands, and multiline commands are skipped. Explicit `whychanged run` is excluded from automatic tracking. Failures in hook helpers do not alter command status or output. Incomplete records left by a killed shell remain private and are ignored; remove stale files from WhyChanged's local `pending` data directory if needed.
+- Automatic Zsh and Fish integrations via `whychanged shell init <shell>`, with per-project opt-in through `whychanged enable` and removal through `whychanged disable`.
 - Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
 - Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
 - Project-aware probes for Rust/Cargo, Node.js and package managers, Python, Go, Java, and Git. Each runtime probe has a 1.2-second deadline and retains at most 4 MiB from each output stream. A tool's descendants are not reliably terminated when the direct probe times out.
@@ -60,7 +46,33 @@ Tracking recognizes only simple one-line commands whose first word is allowliste
 - Targeted root-level file checks for common manifests, lockfiles, and tool-version files. File contents and raw environment values are not stored.
 - Fail-open command execution: if tracking is unavailable, WhyChanged reports the issue and still launches the requested command.
 
-This is an early MVP. Automatic shell integration, deep workspace discovery, shell-specific command identity, and historical comparison beyond the retained window are not implemented.
+### Automatic shell tracking
+
+WhyChanged supports automatic integration in interactive Zsh and Fish shells. Initialize the shell in the current session or add the matching line to your own shell configuration. WhyChanged never edits shell configuration files.
+
+For Zsh:
+
+```zsh
+eval "$(whychanged shell init zsh)"
+```
+
+For Fish:
+
+```fish
+whychanged shell init fish | source
+```
+
+In each project, run `whychanged init` and then `whychanged enable`. Normal allowlisted development commands (Cargo, npm, pnpm, yarn, Git, Python, Go, and common build tools) are tracked. `whychanged status` and `whychanged doctor` report the project setting. Run `whychanged disable` to turn it off.
+
+Zsh uses `preexec` and `precmd` through `add-zsh-hook`; Fish uses its native `fish_preexec` and `fish_postexec` events. Both add separate handlers and leave existing handlers installed. Automatic tracking is limited to simple command lines whose leading executable is on the allowlist; pipelines, compound commands, and multiline input are skipped. Fish also rejects shell expansion syntax and skips commands shadowed by a Fish function. Explicit wrapper support is described below.
+
+The shell sends command text to a helper through stdin. The helper immediately reduces it to a keyed fingerprint and stores a private pre-execution snapshot under local WhyChanged data; the raw command text is not stored. The post-execution hook finalizes the snapshot with the original shell status. No command output or shell history is collected. Helper failures leave the command running with its normal output and exit status. An interrupted shell may leave a private pending record that is ignored and removed on a later eligible command after it becomes seven days old.
+
+### Explicit command wrapper
+
+`whychanged run -- <command> [args...]` is an explicit wrapper available from any shell. It can track commands and argument vectors that automatic shell integration skips. It passes arguments directly to the executable, does not capture output, and stores only keyed command identity plus snapshot metadata. This explicit wrapper is separate from automatic shell integration.
+
+This is an early MVP. Deep workspace discovery and historical comparison beyond the retained window are not implemented.
 
 ## Privacy
 

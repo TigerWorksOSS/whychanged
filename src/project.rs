@@ -29,7 +29,7 @@ pub fn set_automatic(root: &Path, enabled: bool) -> Result<()> {
             use std::os::unix::fs::OpenOptionsExt;
             o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
-        o.open(path)?.write_all(b"zsh\n")?;
+        o.open(path)?.write_all(b"enabled\n")?;
     } else {
         match std::fs::remove_file(path) {
             Ok(()) => (),

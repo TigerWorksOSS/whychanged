@@ -1,8 +1,116 @@
 use std::{
     fs,
     io::Write,
-    process::{Command, Output},
+    process::{Command, ExitStatus, Output, Stdio},
 };
+
+#[cfg(unix)]
+fn interactive_fish(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    path: &std::ffi::OsStr,
+    commands: &str,
+) -> (ExitStatus, Vec<u8>) {
+    use std::{
+        ffi::CStr,
+        io::Read,
+        os::fd::FromRawFd,
+        os::unix::process::CommandExt,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let master_fd = unsafe { libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY) };
+    assert!(master_fd >= 0, "could not open a Fish test pseudo-terminal");
+    assert_eq!(unsafe { libc::grantpt(master_fd) }, 0);
+    assert_eq!(unsafe { libc::unlockpt(master_fd) }, 0);
+    let slave_name_ptr = unsafe { libc::ptsname(master_fd) };
+    assert!(!slave_name_ptr.is_null());
+    let slave_name = unsafe { CStr::from_ptr(slave_name_ptr) }.to_owned();
+    let slave_fd = unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
+    assert!(
+        slave_fd >= 0,
+        "could not open a Fish test pseudo-terminal slave"
+    );
+
+    let master_reader = unsafe { std::fs::File::from_raw_fd(master_fd) };
+    let master_writer_fd = unsafe { libc::dup(master_fd) };
+    assert!(master_writer_fd >= 0);
+    let mut master_writer = unsafe { std::fs::File::from_raw_fd(master_writer_fd) };
+    let slave = unsafe { std::fs::File::from_raw_fd(slave_fd) };
+    let window = libc::winsize {
+        ws_row: 24,
+        ws_col: 100,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    unsafe {
+        libc::ioctl(slave_fd, libc::TIOCSWINSZ as libc::c_ulong, &window);
+    }
+
+    let mut fish = Command::new("fish");
+    fish.args(["-f", "-i"])
+        .current_dir(cwd)
+        .env("WHICHANGED_DATA_DIR", data_dir)
+        .env("PATH", path)
+        .stdin(Stdio::from(slave.try_clone().unwrap()))
+        .stdout(Stdio::from(slave.try_clone().unwrap()))
+        .stderr(Stdio::from(slave));
+    unsafe {
+        fish.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = fish.spawn().expect("could not start interactive Fish");
+    let reader = thread::spawn(move || {
+        let mut output = Vec::new();
+        let mut reader = master_reader;
+        let _ = reader.read_to_end(&mut output);
+        output
+    });
+    master_writer.write_all(commands.as_bytes()).unwrap();
+    drop(master_writer);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("interactive Fish regression did not finish within 20 seconds");
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let output = reader.join().unwrap();
+    (status, output)
+}
+
+#[cfg(unix)]
+fn fish_path(fake_bin: &std::path::Path, binary: &str) -> std::ffi::OsString {
+    let mut path = fake_bin.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
+    if let Some(existing) = std::env::var_os("PATH") {
+        path.push(":");
+        path.push(existing);
+    }
+    path
+}
+
+#[cfg(unix)]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+}
 
 fn invoke_input(
     data_dir: &std::path::Path,
@@ -357,6 +465,378 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let timeline: serde_json::Value =
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 130);
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_fish_tracks_command_diff_preserves_handlers_status_and_is_idempotent() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let fake_bin = temp.path().join("bin");
+    let hook_log = temp.path().join("fish-hooks.log");
+    let diff_file = temp.path().join("diff.json");
+    let status_file = temp.path().join("status.txt");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/bin/sh\n[ \"$NODE_ENV\" = changed ] && exit 19\nexit 0\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "function existing_pre --on-event fish_preexec\n    builtin printf 'pre\\n' >> {}\nend\n\
+         function existing_post --on-event fish_postexec\n    builtin printf 'post\\n' >> {}\nend\n\
+         {} shell init fish | source\n\
+         {} shell init fish | source\n\
+         cd {}\n\
+         cargo test\n\
+         set -gx NODE_ENV changed\n\
+         cargo test\n\
+         builtin printf '%s\\n' $status > {}\n\
+         {} diff --json > {}\n\
+         exit\n",
+        shell_quote(&hook_log.display().to_string()),
+        shell_quote(&hook_log.display().to_string()),
+        shell_quote(binary),
+        shell_quote(binary),
+        shell_quote(&root.display().to_string()),
+        shell_quote(&status_file.display().to_string()),
+        shell_quote(binary),
+        shell_quote(&diff_file.display().to_string()),
+    );
+    let (status, output) = interactive_fish(&data, &root, &fish_path(&fake_bin, binary), &commands);
+    assert!(
+        status.success(),
+        "interactive Fish failed: {}",
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(fs::read_to_string(status_file).unwrap().trim(), "19");
+    let diff: serde_json::Value = serde_json::from_slice(&fs::read(diff_file).unwrap()).unwrap();
+    assert_eq!(diff["latest"]["execution"]["exit_code"], 19);
+    assert!(diff["baseline"].is_object());
+    assert!(
+        diff["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| { change["category"] == "environment" && change["item"] == "NODE_ENV" })
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(
+        timeline.as_array().unwrap().len(),
+        2,
+        "Fish init tracked twice"
+    );
+    let existing_events = fs::read_to_string(hook_log).unwrap();
+    assert!(
+        existing_events.lines().any(|line| line == "pre"),
+        "existing Fish preexec handler was not preserved"
+    );
+    assert!(
+        existing_events
+            .lines()
+            .filter(|line| *line == "post")
+            .count()
+            >= 5,
+        "existing Fish postexec handler was not preserved"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_fish_skips_unsupported_identity_and_preserves_simple_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let fake_bin = temp.path().join("bin");
+    let diff_file = temp.path().join("diff.json");
+    let status_file = temp.path().join("status.txt");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(
+        &fake_cargo,
+        "#!/bin/sh\n[ \"$NODE_ENV\" = changed ] && exit 19\nexit 0\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "{} shell init fish | source\n\
+         cargo test\n\
+         cargo test | cat\n\
+         cargo test; false\n\
+         function cargo\n    set -gx NODE_ENV function\n    return 0\nend\n\
+         cargo test\n\
+         functions -e cargo\n\
+         cargo test \\\\\n    -- --nocapture\n\
+         set -gx NODE_ENV changed\n\
+         cargo test\n\
+         builtin printf '%s\\n' $status > {}\n\
+         {} diff --json > {}\n\
+         exit\n",
+        shell_quote(binary),
+        shell_quote(&status_file.display().to_string()),
+        shell_quote(binary),
+        shell_quote(&diff_file.display().to_string()),
+    );
+    let (status, output) = interactive_fish(&data, &root, &fish_path(&fake_bin, binary), &commands);
+    assert!(
+        status.success(),
+        "interactive Fish failed: {}",
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(fs::read_to_string(status_file).unwrap().trim(), "19");
+    let diff: serde_json::Value = serde_json::from_slice(&fs::read(diff_file).unwrap()).unwrap();
+    assert_eq!(diff["latest"]["execution"]["exit_code"], 19);
+    assert!(diff["baseline"].is_object());
+    let changes = diff["changes"].as_array().unwrap();
+    assert!(
+        changes
+            .iter()
+            .any(|change| { change["category"] == "environment" && change["item"] == "NODE_ENV" })
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(
+        timeline.as_array().unwrap().len(),
+        2,
+        "pipeline, compound, function, or multiline command entered history"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_fish_is_opt_in_fails_open_and_skips_explicit_wrapper_double_tracking() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let invalid_data = temp.path().join("storage-is-a-file");
+    let fake_bin = temp.path().join("bin");
+    let marker = temp.path().join("commands.log");
+    let status_file = temp.path().join("status.txt");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(
+        &fake_cargo,
+        format!("#!/bin/sh\necho ran >> {}\nexit 23\n", marker.display()),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let path = fish_path(&fake_bin, binary);
+
+    let uninitialized = format!(
+        "{} shell init fish | source\ncargo test\nexit\n",
+        shell_quote(binary)
+    );
+    interactive_fish(&data, &root, &path, &uninitialized);
+    assert!(!data.join("pending").exists());
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+
+    let disabled = format!(
+        "{} shell init fish | source\n{} disable\ncargo test\nexit\n",
+        shell_quote(binary),
+        shell_quote(binary)
+    );
+    interactive_fish(&data, &root, &path, &disabled);
+    let no_records: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(no_records.as_array().unwrap().len(), 0);
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+
+    fs::write(&invalid_data, b"not a directory").unwrap();
+    let storage_failure = format!(
+        "{} shell init fish | source\ncargo test\nbuiltin printf '%s\\n' $status > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&status_file.display().to_string())
+    );
+    let (status, output) = interactive_fish(&invalid_data, &root, &path, &storage_failure);
+    assert!(
+        status.success(),
+        "storage failure changed Fish session: {}",
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(fs::read_to_string(&status_file).unwrap().trim(), "23");
+    assert_eq!(fs::read_to_string(marker).unwrap().lines().count(), 3);
+
+    fs::write(&fake_cargo, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    let wrapper = format!(
+        "{} shell init fish | source\ncargo test\nwhychanged run -- cargo test\nexit\n",
+        shell_quote(binary)
+    );
+    interactive_fish(&data, &root, &path, &wrapper);
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(
+        timeline.as_array().unwrap().len(),
+        2,
+        "explicit wrapper was also automatically tracked"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text() {
+    use std::{
+        sync::{Arc, Barrier},
+        thread,
+        time::Duration,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let fake_bin = temp.path().join("bin");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(&fake_cargo, "#!/bin/sh\nsleep 1\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let path = fish_path(&fake_bin, binary);
+    let commands = format!(
+        "{} shell init fish | source\ncargo test private-sensitive-value\nexit\n",
+        shell_quote(binary)
+    );
+    let barrier = Arc::new(Barrier::new(3));
+    let (first, second) = thread::scope(|scope| {
+        let first_barrier = barrier.clone();
+        let first_path = path.clone();
+        let first_commands = commands.clone();
+        let first_data = data.clone();
+        let first_root = root.clone();
+        let first = scope.spawn(move || {
+            first_barrier.wait();
+            interactive_fish(&first_data, &first_root, &first_path, &first_commands)
+        });
+        let second_barrier = barrier.clone();
+        let second_path = path.clone();
+        let second_commands = commands.clone();
+        let second_data = data.clone();
+        let second_root = root.clone();
+        let second = scope.spawn(move || {
+            second_barrier.wait();
+            interactive_fish(&second_data, &second_root, &second_path, &second_commands)
+        });
+        barrier.wait();
+        thread::sleep(Duration::from_millis(200));
+        let pending_files = fs::read_dir(data.join("pending"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        let pending_count = pending_files.len();
+        for pending_file in pending_files {
+            let bytes = fs::read(&pending_file).unwrap();
+            assert!(
+                !bytes
+                    .windows(b"private-sensitive-value".len())
+                    .any(|window| { window == b"private-sensitive-value" })
+            );
+            assert_eq!(
+                fs::metadata(pending_file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        assert_eq!(
+            pending_count, 2,
+            "sessions did not retain separate pending IDs"
+        );
+        (first, second)
+    });
+    assert!(first.0.success(), "first Fish session failed");
+    assert!(second.0.success(), "second Fish session failed");
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 2);
+    let secret = b"private-sensitive-value";
+    let database = fs::read(data.join("whychanged.sqlite3")).unwrap();
+    assert!(
+        !database
+            .windows(secret.len())
+            .any(|window| window == secret)
+    );
+    assert!(fs::read_dir(data.join("pending")).unwrap().next().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_fish_records_interrupt_status_and_discards_stale_pending_records() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let fake_bin = temp.path().join("bin");
+    let status_file = temp.path().join("status.txt");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&fake_bin).unwrap();
+    let fake_cargo = fake_bin.join("cargo");
+    fs::write(&fake_cargo, "#!/bin/sh\nkill -INT $$\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "{} shell init fish | source\ncargo test\nbuiltin printf '%s\\n' $status > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&status_file.display().to_string())
+    );
+    let (status, output) = interactive_fish(&data, &root, &fish_path(&fake_bin, binary), &commands);
+    assert!(
+        status.success(),
+        "interrupted Fish session failed: {}",
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(fs::read_to_string(status_file).unwrap().trim(), "130");
+
+    let pending = data.join("pending");
+    let stale = pending.join("a".repeat(48));
+    fs::write(&stale, b"interrupted").unwrap();
+    assert!(
+        Command::new("touch")
+            .args(["-t", "202001010000"])
+            .arg(&stale)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::write(&fake_cargo, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    let next = format!(
+        "{} shell init fish | source\ncargo test\nexit\n",
+        shell_quote(binary)
+    );
+    interactive_fish(&data, &root, &fish_path(&fake_bin, binary), &next);
+    assert!(
+        !stale.exists(),
+        "Fish tracking did not discard stale pending data"
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 2);
+    assert_eq!(timeline[1]["execution"]["execution"]["exit_code"], 130);
 }
 
 #[cfg(unix)]

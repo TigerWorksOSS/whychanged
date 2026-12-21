@@ -32,14 +32,57 @@ fn label(text: &str) -> Option<String> {
         .next()?;
     let first = first.rsplit('/').next()?.trim_matches(['\'', '"']);
     let name = first.strip_prefix("command ").unwrap_or(first);
-    let allowed = [
-        "cargo", "npm", "pnpm", "yarn", "git", "python", "python3", "go", "make", "cmake",
-        "gradle", "mvn", "pytest", "uv", "bun", "just",
-    ];
-    allowed.contains(&name).then(|| name.to_owned())
+    allowed_command(name).then(|| name.to_owned())
 }
 
 pub fn begin() -> Result<String> {
+    begin_with_validation(label)
+}
+
+pub fn begin_fish() -> Result<String> {
+    begin_with_validation(fish_label)
+}
+
+fn allowed_command(name: &str) -> bool {
+    matches!(
+        name,
+        "cargo"
+            | "npm"
+            | "pnpm"
+            | "yarn"
+            | "git"
+            | "python"
+            | "python3"
+            | "go"
+            | "make"
+            | "cmake"
+            | "gradle"
+            | "mvn"
+            | "pytest"
+            | "uv"
+            | "bun"
+            | "just"
+    )
+}
+
+fn fish_label(text: &str) -> Option<String> {
+    if text.is_empty()
+        || !text.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric()
+                || matches!(
+                    byte,
+                    b'_' | b'.' | b'/' | b':' | b'=' | b'+' | b',' | b'-' | b' ' | b'\t'
+                )
+        })
+    {
+        return None;
+    }
+    let word = text.split_ascii_whitespace().next()?;
+    let name = word.rsplit('/').next()?;
+    allowed_command(name).then(|| name.to_owned())
+}
+
+fn begin_with_validation(validate: fn(&str) -> Option<String>) -> Result<String> {
     let mut text = String::new();
     std::io::stdin().take(65_537).read_to_string(&mut text)?;
     if text.len() > 65_536 {
@@ -47,8 +90,8 @@ pub fn begin() -> Result<String> {
             "shell command exceeds tracking limit".into(),
         ));
     }
-    let label =
-        label(&text).ok_or_else(|| WhyChangedError::Message("command is not eligible".into()))?;
+    let label = validate(&text)
+        .ok_or_else(|| WhyChangedError::Message("command is not eligible".into()))?;
     let cwd = std::env::current_dir()?;
     let p = project::discover(&cwd)?;
     if !project::automatic_enabled(&p.root) {
@@ -155,5 +198,31 @@ mod tests {
         assert_eq!(label("git status | cat"), None);
         assert_eq!(label("echo hi; cargo test"), None);
         assert_eq!(label("curl https://example.test"), None);
+    }
+
+    #[test]
+    fn fish_identity_accepts_only_literal_simple_command_lines() {
+        assert_eq!(
+            fish_label("cargo test -- --nocapture"),
+            Some("cargo".into())
+        );
+        assert_eq!(fish_label("/usr/bin/cargo test"), Some("cargo".into()));
+        for unsupported in [
+            "cargo test | cat",
+            "cargo test; false",
+            "cargo test && false",
+            "cargo test\n-- --nocapture",
+            "cargo test $(echo unsafe)",
+            "cargo test (echo unsafe)",
+            "cargo test $TARGET",
+            "cargo test *.rs",
+            "cargo 'test suite'",
+            "cargo test > output.log",
+            "cargo\\ test",
+            "cargo test &",
+            "function cargo",
+        ] {
+            assert_eq!(fish_label(unsupported), None, "accepted {unsupported:?}");
+        }
     }
 }
