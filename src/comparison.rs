@@ -92,15 +92,14 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
             old.branch.clone(),
             new.branch.clone(),
         );
+        // Legacy fingerprints contain only porcelain status, and incomplete
+        // content probes can produce different fallback inputs. Compare content
+        // fingerprints only when both snapshots have complete coverage.
+        let fingerprints_comparable = old.working_tree_content_complete == Some(true)
+            && new.working_tree_content_complete == Some(true);
         if old.clean != new.clean
-            || old.working_tree_fingerprint != new.working_tree_fingerprint
-            || matches!(
-                (
-                    old.working_tree_content_complete,
-                    new.working_tree_content_complete
-                ),
-                (Some(old), Some(new)) if old != new
-            )
+            || (fingerprints_comparable
+                && old.working_tree_fingerprint != new.working_tree_fingerprint)
         {
             changes.push(Change {
                 category: "git".into(),
@@ -296,9 +295,7 @@ mod tests {
         let mut after = before.clone();
         after.git.as_mut().unwrap().working_tree_content_complete = Some(true);
         let changes = compare(&before, &after);
-        assert_eq!(changes.len(), 1);
-        assert_eq!(changes[0].category, "git");
-        assert_eq!(changes[0].item, "working tree");
+        assert!(changes.is_empty());
 
         let legacy_git: GitState = serde_json::from_str(
             r#"{"commit":"commit","branch":"main","clean":false,"working_tree_fingerprint":"same"}"#,
