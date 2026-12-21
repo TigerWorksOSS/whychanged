@@ -398,7 +398,7 @@ fn open_without_following_symlink(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     options.open(path)
 }
@@ -485,7 +485,9 @@ fn git_state_with_config(
                 "--no-textconv",
                 "--name-only",
                 "-z",
+                "--ignore-submodules=all",
                 "HEAD",
+                "--",
             ],
             PROBE_TIMEOUT,
         )?;
@@ -501,18 +503,43 @@ fn git_state_with_config(
                 std::ffi::OsStr::from_bytes(path)
             };
             #[cfg(not(unix))]
-            let relative = std::ffi::OsStr::new(&String::from_utf8_lossy(path));
+            let decoded = String::from_utf8_lossy(path);
+            #[cfg(not(unix))]
+            let relative = std::ffi::OsStr::new(decoded.as_ref());
             let file_path = root.join(relative);
-            let metadata = fs::symlink_metadata(&file_path).ok()?;
-            if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
+            let Ok(metadata) = fs::symlink_metadata(&file_path) else {
+                hasher.update(b"unavailable");
+                continue;
+            };
+            if !metadata.file_type().is_file() {
                 hasher.update(b"unreadable-or-large");
                 continue;
             }
-            let file = open_without_following_symlink(&file_path).ok()?;
+            if metadata.len() > MAX_CONFIG_BYTES {
+                hasher.update(b"unreadable-or-large");
+                continue;
+            }
+            let Ok(file) = open_without_following_symlink(&file_path) else {
+                hasher.update(b"unavailable");
+                continue;
+            };
+            let Ok(opened_metadata) = file.metadata() else {
+                hasher.update(b"unavailable");
+                continue;
+            };
+            if !opened_metadata.file_type().is_file() {
+                hasher.update(b"unreadable-or-large");
+                continue;
+            }
             let mut bytes = Vec::new();
-            file.take(MAX_CONFIG_BYTES + 1)
+            if file
+                .take(MAX_CONFIG_BYTES + 1)
                 .read_to_end(&mut bytes)
-                .ok()?;
+                .is_err()
+            {
+                hasher.update(b"unavailable");
+                continue;
+            }
             hasher.update(&bytes);
         }
     }
