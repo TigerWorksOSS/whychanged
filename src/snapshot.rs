@@ -486,7 +486,6 @@ fn git_state_with_config(
                 "--name-only",
                 "-z",
                 "--ignore-submodules=all",
-                "HEAD",
                 "--",
             ],
             PROBE_TIMEOUT,
@@ -515,10 +514,6 @@ fn git_state_with_config(
                 hasher.update(b"unreadable-or-large");
                 continue;
             }
-            if metadata.len() > MAX_CONFIG_BYTES {
-                hasher.update(b"unreadable-or-large");
-                continue;
-            }
             let Ok(file) = open_without_following_symlink(&file_path) else {
                 hasher.update(b"unavailable");
                 continue;
@@ -531,16 +526,27 @@ fn git_state_with_config(
                 hasher.update(b"unreadable-or-large");
                 continue;
             }
-            let mut bytes = Vec::new();
-            if file
-                .take(MAX_CONFIG_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .is_err()
-            {
-                hasher.update(b"unavailable");
-                continue;
+            let mut file = file;
+            let mut buffer = [0u8; 64 * 1024];
+            let mut total = 0u64;
+            loop {
+                let Ok(count) = file.read(&mut buffer) else {
+                    hasher.update(b"unavailable");
+                    break;
+                };
+                if count == 0 {
+                    break;
+                }
+                total = total.saturating_add(count as u64);
+                if total > MAX_PROBE_OUTPUT_BYTES as u64 * 1024 {
+                    hasher.update(b"large-file-read-limit");
+                    break;
+                }
+                hasher.update(&buffer[..count]);
             }
-            hasher.update(&bytes);
+            if total == 0 && metadata.len() != 0 {
+                hasher.update(b"unavailable");
+            }
         }
     }
     Some(GitState {
@@ -766,6 +772,76 @@ mod tests {
         assert_ne!(
             dirtier.working_tree_fingerprint,
             deleted.working_tree_fingerprint
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unborn_head_and_head_named_file_keep_git_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let global = dir.path().join("global");
+        fs::create_dir(&root).unwrap();
+        fs::write(&global, "").unwrap();
+        Command::new("git")
+            .args(["-C", root.to_str().unwrap(), "init", "-q"])
+            .status()
+            .unwrap();
+        fs::write(root.join("HEAD"), "dirty contents\n").unwrap();
+        let git = find_executable("git").unwrap();
+        let keys = config_keys(&git, &root, &global);
+        let state = git_state_with_config(&root, &[8; 32], &git, &keys).unwrap();
+        assert!(state.commit.is_none());
+        assert!(!state.clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_tracked_file_changes_fingerprint_on_second_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let global = dir.path().join("global");
+        fs::write(&global, "").unwrap();
+        let git = find_executable("git").unwrap();
+        let run = |args: &[&str]| {
+            assert!(
+                Command::new(&git)
+                    .args(["-C", root.to_str().unwrap()])
+                    .args(args)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", &global)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(
+            root.join("big.bin"),
+            vec![b'a'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        run(&["add", "big.bin"]);
+        run(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+        let keys = config_keys(&git, &root, &global);
+        fs::write(
+            root.join("big.bin"),
+            vec![b'b'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        let first = git_state_with_config(&root, &[9; 32], &git, &keys).unwrap();
+        fs::write(
+            root.join("big.bin"),
+            vec![b'c'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        let second = git_state_with_config(&root, &[9; 32], &git, &keys).unwrap();
+        assert_ne!(
+            first.working_tree_fingerprint,
+            second.working_tree_fingerprint
         );
     }
 
