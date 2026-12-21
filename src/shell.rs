@@ -78,6 +78,9 @@ fn fish_label(text: &str) -> Option<String> {
         return None;
     }
     let word = text.split_ascii_whitespace().next()?;
+    if word.contains('=') {
+        return None;
+    }
     let name = word.rsplit('/').next()?;
     allowed_command(name).then(|| name.to_owned())
 }
@@ -207,7 +210,9 @@ mod tests {
             Some("cargo".into())
         );
         assert_eq!(fish_label("/usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(fish_label("cargo --config FOO=bar"), Some("cargo".into()));
         for unsupported in [
+            "FOO=/usr/bin/git status",
             "cargo test | cat",
             "cargo test; false",
             "cargo test && false",

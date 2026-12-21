@@ -5,6 +5,9 @@ use std::{
 };
 
 #[cfg(unix)]
+static PTY_NAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(unix)]
 fn interactive_fish(
     data_dir: &std::path::Path,
     cwd: &std::path::Path,
@@ -24,9 +27,13 @@ fn interactive_fish(
     assert!(master_fd >= 0, "could not open a Fish test pseudo-terminal");
     assert_eq!(unsafe { libc::grantpt(master_fd) }, 0);
     assert_eq!(unsafe { libc::unlockpt(master_fd) }, 0);
+    let _pty_name_guard = PTY_NAME_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let slave_name_ptr = unsafe { libc::ptsname(master_fd) };
     assert!(!slave_name_ptr.is_null());
     let slave_name = unsafe { CStr::from_ptr(slave_name_ptr) }.to_owned();
+    drop(_pty_name_guard);
     let slave_fd = unsafe { libc::open(slave_name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) };
     assert!(
         slave_fd >= 0,
@@ -48,10 +55,15 @@ fn interactive_fish(
         libc::ioctl(slave_fd, libc::TIOCSWINSZ as libc::c_ulong, &window);
     }
 
+    let fish_home = tempfile::tempdir().unwrap();
     let mut fish = Command::new("fish");
-    fish.args(["-f", "-i"])
+    fish.args(["--no-config", "--private", "-i"])
         .current_dir(cwd)
         .env("WHICHANGED_DATA_DIR", data_dir)
+        .env("HOME", fish_home.path())
+        .env("XDG_CONFIG_HOME", fish_home.path().join("config"))
+        .env("XDG_DATA_HOME", fish_home.path().join("data"))
+        .env("XDG_CACHE_HOME", fish_home.path().join("cache"))
         .env("PATH", path)
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
@@ -579,6 +591,7 @@ fn interactive_fish_skips_unsupported_identity_and_preserves_simple_baseline() {
     let commands = format!(
         "{} shell init fish | source\n\
          cargo test\n\
+         FOO=/usr/bin/git cargo test\n\
          cargo test | cat\n\
          cargo test; false\n\
          function cargo\n    set -gx NODE_ENV function\n    return 0\nend\n\
@@ -700,32 +713,52 @@ fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text
     use std::{
         sync::{Arc, Barrier},
         thread,
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let data = temp.path().join("data");
     let fake_bin = temp.path().join("bin");
+    let ready_dir = temp.path().join("ready");
+    let release_file = temp.path().join("release");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&fake_bin).unwrap();
+    fs::create_dir_all(&ready_dir).unwrap();
     let fake_cargo = fake_bin.join("cargo");
-    fs::write(&fake_cargo, "#!/bin/sh\nsleep 1\nexit 0\n").unwrap();
+    let fake_cargo_script = format!(
+        "#!/bin/sh\ntouch {}/\"$2\"\nwhile [ ! -e {} ]; do sleep 0.01; done\nexit 0\n",
+        shell_quote(&ready_dir.display().to_string()),
+        shell_quote(&release_file.display().to_string()),
+    );
+    fs::write(&fake_cargo, fake_cargo_script).unwrap();
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     assert!(invoke(&data, &root, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let path = fish_path(&fake_bin, binary);
-    let commands = format!(
-        "{} shell init fish | source\ncargo test private-sensitive-value\nexit\n",
+    let first_commands = format!(
+        "{} shell init fish | source\ncargo test private-sensitive-value-first\nexit\n",
+        shell_quote(binary)
+    );
+    let second_commands = format!(
+        "{} shell init fish | source\ncargo test private-sensitive-value-second\nexit\n",
         shell_quote(binary)
     );
     let barrier = Arc::new(Barrier::new(3));
     let (first, second) = thread::scope(|scope| {
+        struct ReleaseGate(std::path::PathBuf);
+        impl Drop for ReleaseGate {
+            fn drop(&mut self) {
+                let _ = fs::write(&self.0, b"release");
+            }
+        }
+
+        let release_gate = ReleaseGate(release_file.clone());
         let first_barrier = barrier.clone();
         let first_path = path.clone();
-        let first_commands = commands.clone();
+        let first_commands = first_commands.clone();
         let first_data = data.clone();
         let first_root = root.clone();
         let first = scope.spawn(move || {
@@ -734,7 +767,7 @@ fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text
         });
         let second_barrier = barrier.clone();
         let second_path = path.clone();
-        let second_commands = commands.clone();
+        let second_commands = second_commands.clone();
         let second_data = data.clone();
         let second_root = root.clone();
         let second = scope.spawn(move || {
@@ -742,7 +775,16 @@ fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text
             interactive_fish(&second_data, &second_root, &second_path, &second_commands)
         });
         barrier.wait();
-        thread::sleep(Duration::from_millis(200));
+        let ready_first = ready_dir.join("private-sensitive-value-first");
+        let ready_second = ready_dir.join("private-sensitive-value-second");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !(ready_first.exists() && ready_second.exists()) {
+            assert!(
+                Instant::now() < deadline,
+                "both Fish commands did not reach the readiness gate"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
         let pending_files = fs::read_dir(data.join("pending"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -760,6 +802,7 @@ fn interactive_fish_sessions_are_concurrent_private_and_never_store_command_text
                 0o600
             );
         }
+        drop(release_gate);
         let first = first.join().unwrap();
         let second = second.join().unwrap();
         assert_eq!(
