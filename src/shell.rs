@@ -23,15 +23,16 @@ fn label(text: &str) -> Option<String> {
         || text.contains("$(")
         || text.contains('>')
         || text.contains('<')
+        || text.contains('&')
     {
         return None;
     }
-    let first = text
-        .trim_start()
-        .split(|c: char| c.is_whitespace() || c == ';' || c == '|')
-        .next()?;
-    let first = first.rsplit('/').next()?.trim_matches(['\'', '"']);
-    let name = first.strip_prefix("command ").unwrap_or(first);
+    let mut words = text.split_whitespace();
+    let mut first = words.next()?;
+    if first == "command" {
+        first = words.next()?;
+    }
+    let name = first.rsplit('/').next()?.trim_matches(['\'', '"']);
     allowed_command(name).then(|| name.to_owned())
 }
 
@@ -202,6 +203,13 @@ mod tests {
     #[test]
     fn allowlist_uses_only_the_leading_simple_command() {
         assert_eq!(label("cargo test -- --nocapture"), Some("cargo".into()));
+        assert_eq!(label("/usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(label("../tools/cargo test"), Some("cargo".into()));
+        assert_eq!(label("command /usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(label("command  /usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(label("/usr/bin/'cargo' test"), Some("cargo".into()));
+        assert_eq!(label("command cargo & echo x"), None);
+        assert_eq!(label("/usr/bin/curl https://example.test"), None);
         assert_eq!(label("git status | cat"), None);
         assert_eq!(label("echo hi; cargo test"), None);
         assert_eq!(label("curl https://example.test"), None);
