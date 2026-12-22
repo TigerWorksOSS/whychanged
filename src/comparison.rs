@@ -94,7 +94,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         );
         // Legacy fingerprints contain only porcelain status, and incomplete
         // probes can produce different fallback inputs. Compare available
-        // content evidence, and report lost coverage when a prior path vanishes.
+        // content evidence and report incomplete coverage separately.
         let old_status = old
             .working_tree_status_fingerprint
             .as_ref()
@@ -111,16 +111,11 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                     Some(new_hash) => new_hash != hash,
                     // Missing evidence indicates a file change only when the
                     // later snapshot has complete coverage. Failed probes are
-                    // represented by the coverage transition below.
+                    // reported separately.
                     None => new.working_tree_content_complete == Some(true),
                 },
             );
-        let coverage_lost = new.working_tree_content_complete == Some(false)
-            && old
-                .working_tree_content_fingerprints
-                .keys()
-                .any(|path| !new.working_tree_content_fingerprints.contains_key(path));
-        if old.clean != new.clean || old_status != new_status || content_changed || coverage_lost {
+        if old.clean != new.clean || old_status != new_status || content_changed {
             changes.push(Change {
                 category: "git".into(),
                 item: "working tree".into(),
@@ -133,7 +128,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
 }
 
 pub fn git_content_coverage_incomplete(before: &SnapshotState, after: &SnapshotState) -> bool {
-    [before, after].iter().all(|snapshot| {
+    [before, after].iter().any(|snapshot| {
         snapshot
             .git
             .as_ref()
@@ -404,18 +399,11 @@ mod tests {
                 .any(|change| change.item == "working tree")
         );
         after.git.as_mut().unwrap().working_tree_content_complete = Some(false);
-        assert!(
-            compare(&before, &after)
-                .iter()
-                .any(|change| change.item == "working tree")
-        );
-        // Even when prior coverage was already incomplete, losing a recorded path
-        // still reports a working-tree change.
+        assert!(compare(&before, &after).is_empty());
+        assert!(git_content_coverage_incomplete(&before, &after));
+        assert!(git_content_coverage_incomplete(&after, &before));
         before.git.as_mut().unwrap().working_tree_content_complete = Some(false);
-        assert!(
-            compare(&before, &after)
-                .iter()
-                .any(|change| change.item == "working tree")
-        );
+        assert!(compare(&before, &after).is_empty());
+        assert!(git_content_coverage_incomplete(&before, &after));
     }
 }

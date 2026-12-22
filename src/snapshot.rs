@@ -683,11 +683,18 @@ fn git_state_with_config(
             let decoded = String::from_utf8_lossy(&path);
             #[cfg(not(unix))]
             let relative = std::ffi::OsStr::new(decoded.as_ref());
-            let Ok(file) = open_project_file_without_following_symlinks(root, Path::new(relative))
-            else {
-                content_complete = false;
-                hasher.update(b"unavailable");
-                continue;
+            let file = match open_project_file_without_following_symlinks(root, Path::new(relative))
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    hasher.update(b"missing\0");
+                    continue;
+                }
+                Err(_) => {
+                    content_complete = false;
+                    hasher.update(b"unavailable");
+                    continue;
+                }
             };
             let Ok(metadata) = file.metadata() else {
                 content_complete = false;
