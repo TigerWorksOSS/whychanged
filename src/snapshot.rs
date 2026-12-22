@@ -507,6 +507,18 @@ fn open_project_file_without_following_symlinks(
                 "project file is a link",
             ));
         }
+        // Revalidate the opened handle after the final open. This detects a
+        // parent directory replaced by a symlink or junction between the
+        // component checks above and opening the file.
+        let canonical_root = fs::canonicalize(root)?;
+        let expected_path = canonical_root.join(relative);
+        let opened_path = fs::canonicalize(&path)?;
+        if opened_path != expected_path {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "project file resolved through a link",
+            ));
+        }
         Ok(file)
     }
 }
