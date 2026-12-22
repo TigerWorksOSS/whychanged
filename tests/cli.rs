@@ -596,6 +596,27 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
 
 #[cfg(unix)]
 #[test]
+fn background_resume_keeps_terminal_with_shell_after_child_exits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("shell-input");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "{} run -- /bin/sh -c 'kill -STOP $$; exit 0'\nbg\nsleep 1\nread -l value\nterminal-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&result.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+}
+
+#[cfg(unix)]
+#[test]
 fn background_tracked_job_reads_terminal_after_foregrounding() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");

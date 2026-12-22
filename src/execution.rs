@@ -156,6 +156,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     unsafe {
                         libc::raise(libc::SIGSTOP);
                     }
+                    terminal_owned = false;
                     if tty_fd >= 0 {
                         unsafe {
                             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -184,7 +185,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     libc::sigemptyset(&mut set);
                     libc::sigaddset(&mut set, libc::SIGTTOU);
                     libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
-                    libc::tcsetpgrp(tty_fd, libc::getpgrp());
+                    if libc::tcgetpgrp(tty_fd) == child.id() as libc::pid_t {
+                        libc::tcsetpgrp(tty_fd, libc::getpgrp());
+                    }
                     libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
                 }
             }
