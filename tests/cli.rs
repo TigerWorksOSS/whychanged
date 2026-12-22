@@ -1287,8 +1287,36 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         panic!("tracked child did not start");
     }
 
-    // The shell creates the marker immediately before replacing itself with
-    // sleep. Give exec and process-group setup time to complete before SIGINT.
+    // Wait for the wrapper to install its SIGINT handler before signaling.
+    #[cfg(target_os = "linux")]
+    {
+        let sigint_bit = 1u64 << (libc::SIGINT - 1);
+        let status_path = format!("/proc/{}/status", child.id());
+        let handler_deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            let ready_sig = fs::read_to_string(&status_path)
+                .ok()
+                .and_then(|status| {
+                    status
+                        .lines()
+                        .find_map(|line| line.strip_prefix("SigCgt:"))
+                        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
+                })
+                .is_some_and(|mask| (mask & sigint_bit) != 0);
+            if ready_sig {
+                break;
+            }
+            if Instant::now() >= handler_deadline {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                panic!("WhyChanged did not install SIGINT handler in time");
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let exit_deadline = Instant::now() + Duration::from_secs(3);
