@@ -642,6 +642,34 @@ fn background_tracked_job_reads_terminal_after_foregrounding() {
 
 #[cfg(unix)]
 #[test]
+fn running_background_job_can_be_foregrounded_before_terminal_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("result");
+    let shell_result = temp.path().join("shell-result");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "sleep 2; read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {} &\nsleep 1\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script),
+        shell_quote(&shell_result.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+    assert_eq!(fs::read_to_string(shell_result).unwrap(), "shell-input");
+}
+
+#[cfg(unix)]
+#[test]
 fn tracked_stopped_job_can_be_resumed_in_foreground() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
