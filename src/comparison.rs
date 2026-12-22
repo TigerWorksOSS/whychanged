@@ -109,7 +109,9 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
             .any(
                 |(path, hash)| match new.working_tree_content_fingerprints.get(path) {
                     Some(new_hash) => new_hash != hash,
-                    None => new.working_tree_content_complete == Some(true),
+                    // A previously observed file whose later content probe
+                    // failed is still evidence that the working tree changed.
+                    None => true,
                 },
             );
         let coverage_lost = old.working_tree_content_complete == Some(true)
