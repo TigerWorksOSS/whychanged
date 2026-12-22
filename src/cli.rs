@@ -93,12 +93,14 @@ struct DiffReport {
     latest: Option<StoredExecution>,
     baseline: Option<StoredExecution>,
     changes: Vec<Change>,
+    git_content_coverage_incomplete: bool,
 }
 
 #[derive(Serialize)]
 struct TimelineItem {
     execution: StoredExecution,
     changes_from_successful_baseline: Vec<Change>,
+    git_content_coverage_incomplete: bool,
 }
 
 #[derive(Serialize)]
@@ -343,7 +345,18 @@ fn diff(json: bool) -> Result<i32> {
         }
         _ => Vec::new(),
     };
+    let git_content_coverage_incomplete =
+        baseline
+            .as_ref()
+            .zip(latest.as_ref())
+            .is_some_and(|(baseline, latest)| {
+                comparison::git_content_coverage_incomplete(
+                    &baseline.snapshot.state,
+                    &latest.snapshot.state,
+                )
+            });
     let report = DiffReport {
+        git_content_coverage_incomplete,
         latest,
         baseline,
         changes,
@@ -390,6 +403,7 @@ fn diff(json: bool) -> Result<i32> {
                     latest.execution.exit_code.unwrap_or(1)
                 );
                 diagnostics::print_changes(&report.changes);
+                diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
             }
         }
     }
@@ -402,19 +416,25 @@ fn timeline(json: bool, limit: usize) -> Result<i32> {
     let executions = storage.timeline(&project.id, limit)?;
     let mut items = Vec::with_capacity(executions.len());
     for execution in executions {
-        let changes_from_successful_baseline = if execution.execution.succeeded() {
-            Vec::new()
+        let baseline = if execution.execution.succeeded() {
+            None
         } else {
-            storage
-                .baseline_for(&execution.execution, &project.id)?
-                .map(|baseline| {
-                    comparison::compare(&baseline.snapshot.state, &execution.snapshot.state)
-                })
-                .unwrap_or_default()
+            storage.baseline_for(&execution.execution, &project.id)?
         };
+        let (changes_from_successful_baseline, git_content_coverage_incomplete) = baseline
+            .map(|baseline| {
+                let before = &baseline.snapshot.state;
+                let after = &execution.snapshot.state;
+                (
+                    comparison::compare(before, after),
+                    comparison::git_content_coverage_incomplete(before, after),
+                )
+            })
+            .unwrap_or_default();
         items.push(TimelineItem {
             execution,
             changes_from_successful_baseline,
+            git_content_coverage_incomplete,
         });
     }
     if json {
@@ -425,6 +445,7 @@ fn timeline(json: bool, limit: usize) -> Result<i32> {
         println!("WhyChanged timeline");
         for item in items {
             diagnostics::print_execution(&item.execution);
+            diagnostics::print_git_coverage_warning(item.git_content_coverage_incomplete);
             if !item.changes_from_successful_baseline.is_empty() {
                 println!(
                     "  {} environment change{} from successful baseline",

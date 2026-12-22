@@ -329,7 +329,7 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
     path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
     path.push(":/usr/bin:/bin");
     let mut zsh = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .current_dir(&root)
         .env("PATH", path)
         .env("WHICHANGED_DATA_DIR", &data)
@@ -416,7 +416,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
     path.push(":/usr/bin:/bin");
     let output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
@@ -450,7 +450,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
         sh_quote(&root.display().to_string())
     );
     let mut output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &invalid_data)
         .stdin(std::process::Stdio::piped())
@@ -480,7 +480,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
         sh_quote(&interrupted_status.display().to_string())
     );
     let mut output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
@@ -1061,6 +1061,229 @@ fn first_failed_execution_reports_missing_baseline() {
 
 #[cfg(unix)]
 #[test]
+fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let marker = root.join("untracked-failure-marker");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"snapshot-comparison-test\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"snapshot-comparison-test\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let command = format!(
+        "test ! -f {} && exit 0 || exit 1",
+        sh_quote(marker.to_str().unwrap())
+    );
+    let run = |language: Option<&str>| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"));
+        child
+            .args(["run", "--", "sh", "-c", &command])
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data);
+        if let Some(language) = language {
+            child.env("LANG", language);
+        }
+        child.output().unwrap()
+    };
+    let diff_changes = || {
+        let output = invoke(&data, &root, &["diff", "--json"]);
+        assert!(output.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        value["changes"].as_array().unwrap().clone()
+    };
+
+    assert!(run(None).status.success());
+    assert!(!marker.exists());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let unchanged_failure = run(None);
+    assert_eq!(unchanged_failure.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&unchanged_failure.stdout)
+            .contains("No environment changes were detected between these executions.")
+    );
+    assert!(diff_changes().is_empty());
+    fs::remove_file(&marker).unwrap();
+
+    assert!(run(None).status.success());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let language = std::env::var("LANG").unwrap_or_default();
+    let changed_language = if language == "WhyChanged-positive-control" {
+        "WhyChanged-positive-control-2"
+    } else {
+        "WhyChanged-positive-control"
+    };
+    let changed_environment = run(Some(changed_language));
+    assert_eq!(changed_environment.status.code(), Some(1));
+    let changes = diff_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "environment");
+    assert_eq!(changes[0]["item"], "LANG");
+    fs::remove_file(&marker).unwrap();
+
+    assert!(run(None).status.success());
+    fs::write(&marker, "temporary failure marker\n").unwrap();
+    let mut lockfile = fs::OpenOptions::new()
+        .append(true)
+        .open(root.join("Cargo.lock"))
+        .unwrap();
+    lockfile
+        .write_all(b"# intentional content change\n")
+        .unwrap();
+    let changed_file = run(None);
+    assert_eq!(changed_file.status.code(), Some(1));
+    let changes = diff_changes();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "dependency/configuration");
+    assert_eq!(changes[0]["item"], "Cargo.lock");
+}
+
+#[cfg(unix)]
+#[test]
+fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
+    check_repeated_dirty_edits(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_content_probe_reports_changed_metadata_as_possible_change() {
+    check_repeated_dirty_edits(true);
+}
+
+#[cfg(unix)]
+fn check_repeated_dirty_edits(fail_hash: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let global = temp.path().join("git-global-config");
+    let template = temp.path().join("git-template");
+    let marker = temp.path().join("untracked-failure-marker");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir(&template).unwrap();
+    fs::write(&global, "").unwrap();
+    fs::write(root.join("tracked.txt"), "original\n").unwrap();
+
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(["-C", root.to_str().unwrap()])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let template_arg = format!("--template={}", template.display());
+    git(&["init", "-q", &template_arg]);
+    git(&["config", "user.name", "WhyChanged Test"]);
+    git(&["config", "user.email", "whychanged-test@example.invalid"]);
+    git(&["add", "tracked.txt"]);
+    git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let command = format!(
+        "test ! -f {} && exit 0 || exit 1",
+        sh_quote(marker.to_str().unwrap())
+    );
+    let mut search_path: Vec<_> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    if fail_hash {
+        use std::os::unix::fs::PermissionsExt;
+        let real_git = search_path
+            .iter()
+            .map(|dir| dir.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let wrapper = temp.path().join("git");
+        fs::write(&wrapper, format!(
+            "#!/bin/sh\nfor arg do\n  [ \"$arg\" != hash-object ] || exit 1\ndone\nexec {} \"$@\"\n",
+            sh_quote(real_git.to_str().unwrap())
+        )).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        search_path.insert(0, temp.path().to_owned());
+    }
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["run", "--", "sh", "-c", &command])
+            .env("PATH", std::env::join_paths(&search_path).unwrap())
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .output()
+            .unwrap()
+    };
+
+    fs::write(root.join("tracked.txt"), "edit aa\n").unwrap();
+    assert!(run().status.success());
+    fs::write(root.join("tracked.txt"), "edit bb\n").unwrap();
+    if fail_hash {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("tracked.txt"))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+    }
+    fs::write(&marker, "force the second command to fail\n").unwrap();
+    let failed = run();
+    assert_eq!(failed.status.code(), Some(1));
+    let diff = invoke(&data, &root, &["diff", "--json"]);
+    assert!(diff.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = value["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["category"], "git");
+    let expected = if fail_hash {
+        "possible working tree change"
+    } else {
+        "working tree"
+    };
+    assert_eq!(changes[0]["item"], expected);
+    for suffix in ["", "-wal"] {
+        let path = data.join(format!("whychanged.sqlite3{suffix}"));
+        if let Ok(bytes) = fs::read(path) {
+            for contents in [b"edit aa".as_slice(), b"edit bb".as_slice()] {
+                assert!(
+                    !bytes
+                        .windows(contents.len())
+                        .any(|window| window == contents),
+                    "raw tracked file contents must not be persisted"
+                );
+            }
+        }
+    }
+
+    if !fail_hash {
+        fs::remove_file(&marker).unwrap();
+        git(&["rm", "-f", "tracked.txt"]);
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "/tracked.txt\n").unwrap();
+        fs::write(root.join("tracked.txt"), "ignored first edit\n").unwrap();
+        assert!(run().status.success());
+        fs::write(root.join("tracked.txt"), "ignored second edit\n").unwrap();
+        fs::write(&marker, "fail\n").unwrap();
+        assert_eq!(run().status.code(), Some(1));
+        let diff = invoke(&data, &root, &["diff", "--json"]);
+        assert!(diff.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+        assert!(report["changes"].as_array().unwrap().is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn child_signal_status_is_returned_as_128_plus_signal() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
@@ -1084,6 +1307,7 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
     let root = temp.path().join("project");
     let data = temp.path().join("data");
     let ready = temp.path().join("child-ready");
+    let wrapper_ready = temp.path().join("wrapper-ready");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
 
@@ -1106,6 +1330,7 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         .current_dir(&root)
         .env("WHICHANGED_DATA_DIR", &data)
         .env("WHICHANGED_TEST_READY", &ready)
+        .env("WHICHANGED_TEST_SIGNAL_READY", &wrapper_ready)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -1122,6 +1347,21 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         panic!("tracked child did not start");
     }
 
+    if cfg!(debug_assertions) {
+        let handler_deadline = Instant::now() + Duration::from_secs(3);
+        while !wrapper_ready.exists() && Instant::now() < handler_deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if !wrapper_ready.exists() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("WhyChanged did not install SIGINT handler in time");
+        }
+    } else {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let exit_deadline = Instant::now() + Duration::from_secs(3);
     loop {

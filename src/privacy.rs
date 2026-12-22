@@ -221,6 +221,16 @@ mod tests {
     }
 
     #[test]
+    fn selected_environment_fingerprints_are_repeatable_for_unchanged_environment() {
+        let key = [11u8; 32];
+
+        let first = selected_env_fingerprints(&key);
+        let second = selected_env_fingerprints(&key);
+
+        assert_eq!(first, second);
+    }
+
+    #[test]
     fn tracked_environment_names_are_canonicalized_case_insensitively() {
         assert_eq!(tracked_env_name_with_case("Path", true), Some("PATH"));
         assert_eq!(

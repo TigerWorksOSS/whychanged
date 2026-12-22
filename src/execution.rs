@@ -49,7 +49,16 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         .spawn()
         .and_then(|mut child| {
             #[cfg(unix)]
-            let _signal_guard = ParentSignalGuard::install(child.id()).ok();
+            let signal_guard = ParentSignalGuard::install(child.id()).ok();
+            #[cfg(all(unix, debug_assertions))]
+            if signal_guard.is_some() {
+                if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
+                    // The test watches for creation. Never truncate an existing file.
+                    let _ = std::fs::File::create_new(path);
+                }
+            }
+            #[cfg(unix)]
+            let _signal_guard = signal_guard;
             child.wait()
         });
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
@@ -120,6 +129,12 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                             &baseline.snapshot.state,
                             &state,
                         ));
+                        diagnostics::print_git_coverage_warning(
+                            comparison::git_content_coverage_incomplete(
+                                &baseline.snapshot.state,
+                                &state,
+                            ),
+                        );
                     }
                     Ok(None) => {
                         eprintln!(

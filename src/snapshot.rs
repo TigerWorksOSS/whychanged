@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
@@ -51,6 +51,14 @@ pub struct GitState {
     pub branch: Option<String>,
     pub clean: bool,
     pub working_tree_fingerprint: String,
+    #[serde(default)]
+    pub working_tree_status_fingerprint: Option<String>,
+    #[serde(default)]
+    pub working_tree_content_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub working_tree_metadata_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
+    pub working_tree_content_complete: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,16 +107,15 @@ pub fn now_epoch_seconds() -> i64 {
 fn file_fingerprints(root: &Path, key: &[u8; 32]) -> BTreeMap<String, String> {
     let mut result = BTreeMap::new();
     for name in CONFIG_FILES {
-        let path = root.join(name);
-        let Ok(metadata) = fs::symlink_metadata(&path) else {
+        let Ok(file) = open_project_file_without_following_symlinks(root, Path::new(name)) else {
+            continue;
+        };
+        let Ok(metadata) = file.metadata() else {
             continue;
         };
         if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
             continue;
         }
-        let Ok(file) = open_without_following_symlink(&path) else {
-            continue;
-        };
         let mut bytes = Vec::with_capacity(metadata.len() as usize);
         if file
             .take(MAX_CONFIG_BYTES + 1)
@@ -273,10 +280,26 @@ fn run_bounded_with_git_lock_mode(
     timeout: Duration,
     disable_git_optional_locks: bool,
 ) -> Option<Vec<u8>> {
+    run_bounded_with_stdin(
+        program,
+        args,
+        timeout,
+        Stdio::null(),
+        disable_git_optional_locks,
+    )
+}
+
+fn run_bounded_with_stdin(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    stdin: Stdio,
+    disable_git_optional_locks: bool,
+) -> Option<Vec<u8>> {
     let mut command = Command::new(program);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(if disable_git_optional_locks {
             Stdio::null()
@@ -392,15 +415,223 @@ fn stop_probe(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
-fn open_without_following_symlink(path: &Path) -> std::io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
+fn open_project_file_without_following_symlinks(
+    root: &Path,
+    relative: &Path,
+) -> std::io::Result<File> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        use std::{
+            ffi::CString,
+            os::{
+                fd::{AsRawFd, FromRawFd},
+                unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+            },
+            path::Component,
+        };
+
+        let mut root_options = OpenOptions::new();
+        root_options.read(true).custom_flags(
+            libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        );
+        let mut directory = root_options.open(root)?;
+        let mut components = relative.components().peekable();
+        loop {
+            let Some(Component::Normal(name)) = components.next() else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "project file path is not relative",
+                ));
+            };
+            let name = CString::new(name.as_bytes()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+            })?;
+            let is_directory = components.peek().is_some();
+            let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+            if is_directory {
+                flags |= libc::O_DIRECTORY;
+            }
+            let descriptor = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
+            if descriptor < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let opened = unsafe { File::from_raw_fd(descriptor) };
+            if !is_directory {
+                return Ok(opened);
+            }
+            directory = opened;
+        }
     }
-    options.open(path)
+
+    #[cfg(windows)]
+    open_windows_project_file(
+        root,
+        relative,
+        &mut BTreeMap::new(),
+        Instant::now() + PROBE_TIMEOUT,
+    )
+}
+
+#[cfg(windows)]
+type WindowsDirectoryNames =
+    BTreeMap<PathBuf, Option<BTreeMap<std::ffi::OsString, Vec<std::ffi::OsString>>>>;
+
+#[cfg(windows)]
+fn open_windows_project_file(
+    root: &Path,
+    relative: &Path,
+    directory_names: &mut WindowsDirectoryNames,
+    deadline: Instant,
+) -> std::io::Result<File> {
+    use std::{os::windows::fs::MetadataExt, path::Component};
+
+    let components: Vec<_> = relative.components().collect();
+    if components.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "project file path is empty",
+        ));
+    }
+    let mut path = fs::canonicalize(root)?;
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "project file path is not relative",
+            ));
+        };
+        let entry_name = windows_entry_name(&path, name, directory_names, deadline)?;
+        // The requested spelling must also resolve on this filesystem.
+        if entry_name != *name {
+            fs::symlink_metadata(path.join(name))?;
+        }
+        path.push(entry_name);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_attributes() & 0x400 != 0
+            || (index + 1 < components.len() && !metadata.is_dir())
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "project file path contains a link or non-directory",
+            ));
+        }
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT prevents following a final Windows reparse point.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(&path)?;
+    if file.metadata()?.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project file is a link",
+        ));
+    }
+    // Revalidate the opened handle after the final open. This detects a
+    // parent directory replaced by a symlink or junction between the
+    // component checks above and opening the file.
+    if windows_final_path(&file)?.as_os_str() != path.as_os_str() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project file resolved through a link",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn windows_entry_name(
+    parent: &Path,
+    requested: &std::ffi::OsStr,
+    directory_names: &mut WindowsDirectoryNames,
+    deadline: Instant,
+) -> std::io::Result<std::ffi::OsString> {
+    use std::io::{Error, ErrorKind};
+
+    let check_deadline = || {
+        if Instant::now() >= deadline {
+            Err(Error::new(
+                ErrorKind::TimedOut,
+                "project file lookup timed out",
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    check_deadline()?;
+    let names = directory_names
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| {
+            let mut names = BTreeMap::<_, Vec<_>>::new();
+            for entry in fs::read_dir(parent).ok()? {
+                check_deadline().ok()?;
+                let name = entry.ok()?.file_name();
+                names
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(name);
+            }
+            Some(names)
+        });
+    check_deadline()?;
+
+    // A directory can permit opening a known name while denying listing.
+    // The retained handle must still match the exact path in that case.
+    let Some(names) = names else {
+        return Ok(requested.to_os_string());
+    };
+    match names
+        .get(&requested.to_ascii_lowercase())
+        .map(Vec::as_slice)
+    {
+        Some(names) if names.iter().any(|name| name == requested) => Ok(requested.to_os_string()),
+        Some([name]) => Ok(name.clone()),
+        Some(_) => Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "ambiguous project filename",
+        )),
+        None => Err(Error::new(
+            ErrorKind::NotFound,
+            "project filename not found",
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn windows_final_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            handle: *mut std::ffi::c_void,
+            path: *mut u16,
+            size: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle() as _,
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(OsString::from_wide(
+        &buffer[..length as usize],
+    )))
 }
 
 fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
@@ -467,12 +698,213 @@ fn git_state_with_config(
         .join("\n");
     let mut hasher = blake3::Hasher::new_keyed(key);
     hasher.update(working_tree.as_bytes());
+    let mut status_hasher = blake3::Hasher::new_keyed(key);
+    status_hasher.update(working_tree.as_bytes());
+    let mut content_fingerprints = BTreeMap::new();
+    let mut metadata_fingerprints = BTreeMap::new();
+    // Hash tracked dirty file contents as well as status metadata. Porcelain
+    // can stay identical across edits to a file that was already modified.
+    let mut content_complete = true;
+    if !working_tree.is_empty() {
+        // Porcelain status filters stat-only differences. With optional locks
+        // disabled, its refresh stays in memory.
+        let dirty_paths = run_git_bounded(
+            git,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-C",
+                root.to_str()?,
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--untracked-files=no",
+                "--ignore-submodules=all",
+            ],
+            PROBE_TIMEOUT,
+        );
+        let mut paths = BTreeSet::new();
+        if let Some(output) = dirty_paths {
+            let mut records = output.split(|byte| *byte == 0);
+            while let Some(record) = records.next() {
+                let field_count = match record.first() {
+                    Some(b'1') => 9,
+                    Some(b'2') => {
+                        // Rename records carry a second NUL-delimited source path.
+                        records.next();
+                        10
+                    }
+                    Some(b'u') => 11,
+                    _ => continue,
+                };
+                // Index changes are already represented by porcelain status.
+                if record
+                    .get(3)
+                    .is_none_or(|status| matches!(status, b'.' | b'D'))
+                {
+                    continue;
+                }
+                match record
+                    .splitn(field_count, |byte| *byte == b' ')
+                    .nth(field_count - 1)
+                {
+                    Some(path) if !path.is_empty() => {
+                        paths.insert(path.to_vec());
+                    }
+                    _ => content_complete = false,
+                }
+            }
+        } else {
+            content_complete = false;
+        }
+        let hash_deadline = Instant::now() + PROBE_TIMEOUT;
+        #[cfg(windows)]
+        let mut directory_names = BTreeMap::new();
+        for path in paths {
+            if Instant::now() >= hash_deadline {
+                content_complete = false;
+                break;
+            }
+            let mut file_hasher = blake3::Hasher::new_keyed(key);
+            hasher.update(&path);
+            hasher.update(&[0]);
+            #[cfg(unix)]
+            let relative = {
+                use std::os::unix::ffi::OsStrExt;
+                std::ffi::OsStr::from_bytes(&path)
+            };
+            #[cfg(not(unix))]
+            let decoded = String::from_utf8_lossy(&path);
+            #[cfg(not(unix))]
+            let relative = std::ffi::OsStr::new(decoded.as_ref());
+            #[cfg(unix)]
+            let opened = open_project_file_without_following_symlinks(root, Path::new(relative));
+            #[cfg(windows)]
+            let opened = open_windows_project_file(
+                root,
+                Path::new(relative),
+                &mut directory_names,
+                hash_deadline,
+            );
+            let file = match opened {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    hasher.update(b"missing\0");
+                    continue;
+                }
+                Err(_) => {
+                    content_complete = false;
+                    hasher.update(b"unavailable");
+                    continue;
+                }
+            };
+            let Ok(metadata) = file.metadata() else {
+                content_complete = false;
+                hasher.update(b"unavailable");
+                continue;
+            };
+            if !metadata.file_type().is_file() {
+                content_complete = false;
+                hasher.update(b"unreadable-or-nonregular");
+                update_file_metadata_fallback(&mut hasher, &metadata);
+                continue;
+            }
+            let remaining = hash_deadline.saturating_duration_since(Instant::now());
+            let content_hash = if remaining.is_zero() {
+                None
+            } else {
+                git_hash_open_file(git, root, file, remaining)
+            };
+            match content_hash {
+                Some(content_hash) => {
+                    hasher.update(b"git-blob-id\0");
+                    hasher.update(&content_hash);
+                    file_hasher.update(b"git-blob-id\0");
+                    file_hasher.update(&content_hash);
+                    let path_fingerprint = blake3::keyed_hash(key, &path).to_hex().to_string();
+                    content_fingerprints.insert(
+                        path_fingerprint,
+                        file_hasher.finalize().to_hex().to_string(),
+                    );
+                }
+                None => {
+                    content_complete = false;
+                    hasher.update(b"content-hash-unavailable\0");
+                    update_file_metadata_fallback(&mut hasher, &metadata);
+                    update_file_metadata_fallback(&mut file_hasher, &metadata);
+                    metadata_fingerprints.insert(
+                        blake3::keyed_hash(key, &path).to_hex().to_string(),
+                        file_hasher.finalize().to_hex().to_string(),
+                    );
+                }
+            }
+        }
+    }
+    if !content_complete {
+        hasher.update(b"content-coverage-incomplete\0");
+    }
     Some(GitState {
         commit,
         branch,
         clean: working_tree.is_empty(),
         working_tree_fingerprint: hasher.finalize().to_hex().to_string(),
+        working_tree_status_fingerprint: Some(status_hasher.finalize().to_hex().to_string()),
+        working_tree_content_fingerprints: content_fingerprints,
+        working_tree_metadata_fingerprints: metadata_fingerprints,
+        working_tree_content_complete: Some(content_complete),
     })
+}
+
+fn git_hash_open_file(git: &Path, root: &Path, file: File, timeout: Duration) -> Option<Vec<u8>> {
+    let output = run_bounded_with_stdin(
+        git,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-C",
+            root.to_str()?,
+            "hash-object",
+            "--no-filters",
+            "--stdin",
+        ],
+        timeout,
+        Stdio::from(file),
+        true,
+    )?;
+    let hash = output
+        .split(|byte| byte.is_ascii_whitespace())
+        .find(|part| !part.is_empty())?;
+    hash.iter()
+        .all(|byte| byte.is_ascii_hexdigit())
+        .then(|| hash.to_vec())
+}
+
+fn update_file_metadata_fallback(hasher: &mut blake3::Hasher, metadata: &fs::Metadata) {
+    hasher.update(b"file-metadata-fallback-v1\0");
+    hasher.update(&metadata.len().to_le_bytes());
+    if let Ok(modified) = metadata.modified() {
+        if let Ok(modified) = modified.duration_since(UNIX_EPOCH) {
+            hasher.update(&modified.as_secs().to_le_bytes());
+            hasher.update(&modified.subsec_nanos().to_le_bytes());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        hasher.update(&metadata.dev().to_le_bytes());
+        hasher.update(&metadata.ino().to_le_bytes());
+        hasher.update(&(metadata.ctime() as u64).to_le_bytes());
+        hasher.update(&(metadata.ctime_nsec() as u64).to_le_bytes());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        hasher.update(&metadata.last_write_time().to_le_bytes());
+    }
 }
 
 fn has_configured_filter_commands(config_keys: &[u8]) -> bool {
@@ -531,6 +963,30 @@ mod tests {
             ["Cargo.toml"]
         );
         assert!(!files.values().any(|value| value.contains("not-to-read")));
+    }
+
+    #[test]
+    fn config_file_fingerprints_are_repeatable_and_content_based() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = dir.path().join("Cargo.toml");
+        let lockfile = dir.path().join("Cargo.lock");
+        std::fs::write(&manifest, "[package]\nname='a'\n").unwrap();
+        std::fs::write(&lockfile, "version = 4\n").unwrap();
+        let key = [12u8; 32];
+
+        let first = file_fingerprints(dir.path(), &key);
+        let second = file_fingerprints(dir.path(), &key);
+        assert_eq!(first, second);
+
+        // Rewriting identical bytes does not change the fingerprint.
+        std::fs::write(&manifest, "[package]\nname='a'\n").unwrap();
+        assert_eq!(first, file_fingerprints(dir.path(), &key));
+
+        // A real content change must remain visible.
+        std::fs::write(&lockfile, "version = 5\n").unwrap();
+        let changed = file_fingerprints(dir.path(), &key);
+        assert_eq!(first["Cargo.toml"], changed["Cargo.toml"]);
+        assert_ne!(first["Cargo.lock"], changed["Cargo.lock"]);
     }
 
     #[test]
@@ -632,6 +1088,7 @@ mod tests {
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("tracked.txt"), "before\n").unwrap();
+        fs::write(root.join("unchanged.txt"), "same\n").unwrap();
         let template = dir.path().join("template");
         let global_config = dir.path().join("global-config");
         std::fs::create_dir(&template).unwrap();
@@ -654,7 +1111,7 @@ mod tests {
         git(&["init", "-q", &template_arg]);
         git(&["config", "user.name", "WhyChanged Test"]);
         git(&["config", "user.email", "whychanged-test@example.invalid"]);
-        git(&["add", "tracked.txt"]);
+        git(&["add", "tracked.txt", "unchanged.txt"]);
         git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
 
         let git_program = find_executable("git").unwrap();
@@ -665,10 +1122,13 @@ mod tests {
         assert!(clean.clean);
 
         std::fs::write(root.join("tracked.txt"), "after\n").unwrap();
+        fs::remove_file(root.join("unchanged.txt")).unwrap();
+        fs::write(root.join("unchanged.txt"), "same\n").unwrap();
         let index_path = root.join(".git/index");
         let index_modified = std::fs::metadata(&index_path).unwrap().modified().unwrap();
         let dirty = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
         assert!(!dirty.clean);
+        assert_eq!(dirty.working_tree_content_fingerprints.len(), 1);
         assert_eq!(
             std::fs::metadata(index_path).unwrap().modified().unwrap(),
             index_modified
@@ -676,6 +1136,274 @@ mod tests {
         assert_ne!(
             clean.working_tree_fingerprint,
             dirty.working_tree_fingerprint
+        );
+        std::fs::write(root.join("tracked.txt"), "after again\n").unwrap();
+        let dirtier = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
+        assert_ne!(
+            dirty.working_tree_fingerprint,
+            dirtier.working_tree_fingerprint
+        );
+        git(&["add", "tracked.txt"]);
+        let staged = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
+        std::fs::write(root.join("tracked.txt"), "staged edit one\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        let staged_first =
+            git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
+        assert_ne!(
+            staged.working_tree_fingerprint,
+            staged_first.working_tree_fingerprint
+        );
+        std::fs::write(root.join("tracked.txt"), "staged edit two\n").unwrap();
+        git(&["add", "tracked.txt"]);
+        let staged_second =
+            git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
+        assert_ne!(
+            staged_first.working_tree_fingerprint,
+            staged_second.working_tree_fingerprint
+        );
+        std::fs::remove_file(root.join("tracked.txt")).unwrap();
+        let deleted = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys)
+            .expect("a deleted tracked file must retain Git state");
+        assert!(!deleted.clean);
+        assert_ne!(
+            dirtier.working_tree_fingerprint,
+            deleted.working_tree_fingerprint
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unborn_head_and_head_named_file_keep_git_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let global = dir.path().join("global");
+        fs::create_dir(&root).unwrap();
+        fs::write(&global, "").unwrap();
+        Command::new("git")
+            .args(["-C", root.to_str().unwrap(), "init", "-q"])
+            .status()
+            .unwrap();
+        fs::write(root.join("HEAD"), "dirty contents\n").unwrap();
+        let git = find_executable("git").unwrap();
+        let keys = config_keys(&git, &root, &global);
+        let state = git_state_with_config(&root, &[8; 32], &git, &keys).unwrap();
+        assert!(state.commit.is_none());
+        assert!(!state.clean);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn oversized_tracked_file_changes_fingerprint_on_second_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let global = dir.path().join("global");
+        fs::write(&global, "").unwrap();
+        let git = find_executable("git").unwrap();
+        let run = |args: &[&str]| {
+            assert!(
+                Command::new(&git)
+                    .args(["-C", root.to_str().unwrap()])
+                    .args(args)
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_CONFIG_GLOBAL", &global)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(
+            root.join("big.bin"),
+            vec![b'a'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        run(&["add", "big.bin"]);
+        run(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+        let keys = config_keys(&git, &root, &global);
+        fs::write(
+            root.join("big.bin"),
+            vec![b'b'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        let first = git_state_with_config(&root, &[9; 32], &git, &keys).unwrap();
+        let same = git_state_with_config(&root, &[9; 32], &git, &keys).unwrap();
+        assert_eq!(
+            first.working_tree_fingerprint,
+            same.working_tree_fingerprint
+        );
+        fs::write(
+            root.join("big.bin"),
+            vec![b'c'; (MAX_CONFIG_BYTES + 8) as usize],
+        )
+        .unwrap();
+        let second = git_state_with_config(&root, &[9; 32], &git, &keys).unwrap();
+        assert_ne!(
+            first.working_tree_fingerprint,
+            second.working_tree_fingerprint
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dirty_file_paths_do_not_follow_symlinked_parent_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let outside = dir.path().join("outside");
+        let global = dir.path().join("global-config");
+        let template = dir.path().join("template");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::create_dir(&outside).unwrap();
+        fs::create_dir(&template).unwrap();
+        fs::write(&global, "").unwrap();
+        fs::write(root.join("nested/tracked.txt"), "inside\n").unwrap();
+
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-C", root.to_str().unwrap()])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let template_arg = format!("--template={}", template.display());
+        git(&["init", "-q", &template_arg]);
+        git(&["config", "user.name", "WhyChanged Test"]);
+        git(&["config", "user.email", "whychanged-test@example.invalid"]);
+        git(&["add", "nested/tracked.txt"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+        let git_program = find_executable("git").unwrap();
+        let config_keys = config_keys(&git_program, &root, &global);
+
+        fs::write(outside.join("tracked.txt"), "outside a\n").unwrap();
+        fs::rename(root.join("nested"), root.join("real-nested")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("nested")).unwrap();
+        assert!(
+            open_project_file_without_following_symlinks(&root, Path::new("nested/tracked.txt"))
+                .is_err()
+        );
+        let first = git_state_with_config(&root, &[10; 32], &git_program, &config_keys).unwrap();
+        fs::write(outside.join("tracked.txt"), "outside b\n").unwrap();
+        let second = git_state_with_config(&root, &[10; 32], &git_program, &config_keys).unwrap();
+        assert_eq!(
+            first.working_tree_fingerprint, second.working_tree_fingerprint,
+            "outside symlink target contents must not affect the snapshot"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dirty_fifo_is_rejected_without_blocking() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let global = dir.path().join("global-config");
+        let template = dir.path().join("template");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&template).unwrap();
+        fs::write(&global, "").unwrap();
+        fs::write(root.join("tracked.txt"), "before\n").unwrap();
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-C", root.to_str().unwrap()])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let template_arg = format!("--template={}", template.display());
+        git(&["init", "-q", &template_arg]);
+        git(&["config", "user.name", "WhyChanged Test"]);
+        git(&["config", "user.email", "whychanged-test@example.invalid"]);
+        git(&["add", "tracked.txt"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+        fs::remove_file(root.join("tracked.txt")).unwrap();
+        let fifo = root.join("tracked.txt");
+        let fifo_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) }, 0);
+
+        let git_program = find_executable("git").unwrap();
+        let config_keys = config_keys(&git_program, &root, &global);
+        let started = Instant::now();
+        let state = git_state_with_config(&root, &[11; 32], &git_program, &config_keys);
+        assert!(state.is_some());
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_dirty_path_probe_keeps_git_metadata_and_marks_content_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let global = dir.path().join("global-config");
+        let template = dir.path().join("template");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&template).unwrap();
+        fs::write(&global, "").unwrap();
+        fs::write(root.join("tracked.txt"), "before\n").unwrap();
+
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .args(["-C", root.to_str().unwrap()])
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let template_arg = format!("--template={}", template.display());
+        git(&["init", "-q", &template_arg]);
+        git(&["config", "user.name", "WhyChanged Test"]);
+        git(&["config", "user.email", "whychanged-test@example.invalid"]);
+        git(&["add", "tracked.txt"]);
+        git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
+        fs::write(root.join("tracked.txt"), "after!\n").unwrap();
+
+        let real_git = find_executable("git").unwrap();
+        let quoted_git = format!("'{}'", real_git.to_string_lossy().replace('\'', "'\\''"));
+        let wrapper = dir.path().join("git-wrapper");
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = -z ]; then exit 1; fi\ndone\nexec {quoted_git} \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        let config_keys = config_keys(&real_git, &root, &global);
+
+        let first = git_state_with_config(&root, &[13; 32], &wrapper, &config_keys).unwrap();
+        let second = git_state_with_config(&root, &[13; 32], &wrapper, &config_keys).unwrap();
+        assert!(first.commit.is_some());
+        assert_eq!(first.branch, second.branch);
+        assert!(!first.clean);
+        assert_eq!(first.working_tree_content_complete, Some(false));
+        assert_eq!(
+            first.working_tree_fingerprint, second.working_tree_fingerprint,
+            "repeated unavailable content probes must have a stable marker"
         );
     }
 
