@@ -53,22 +53,20 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         // grandchildren as well as the immediate shell/script process.
         command.process_group(0);
     }
-    let status = command
-        .spawn()
-        .and_then(|mut child| {
-            #[cfg(unix)]
-            let signal_guard = ParentSignalGuard::install(child.id()).ok();
-            #[cfg(all(unix, debug_assertions))]
-            if signal_guard.is_some() {
-                if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
-                    // The test watches for creation. Never truncate an existing file.
-                    let _ = std::fs::File::create_new(path);
-                }
+    let status = command.spawn().and_then(|mut child| {
+        #[cfg(unix)]
+        let signal_guard = ParentSignalGuard::install(child.id()).ok();
+        #[cfg(all(unix, debug_assertions))]
+        if signal_guard.is_some() {
+            if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
+                // The test watches for creation. Never truncate an existing file.
+                let _ = std::fs::File::create_new(path);
             }
-            #[cfg(unix)]
-            let _signal_guard = signal_guard;
-            child.wait()
-        });
+        }
+        #[cfg(unix)]
+        let _signal_guard = signal_guard;
+        child.wait()
+    });
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let exit_code = match status {
         Ok(status) => status.code().or_else(|| {
