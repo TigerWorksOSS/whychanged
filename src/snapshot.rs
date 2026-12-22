@@ -701,44 +701,53 @@ fn git_state_with_config(
     let mut content_fingerprints = BTreeMap::new();
     // Hash tracked dirty file contents as well as status metadata. Porcelain
     // can stay identical across edits to a file that was already modified.
-    // --no-ext-diff and the filter config check above avoid invoking user code.
     let mut content_complete = true;
     if !working_tree.is_empty() {
-        let diff_paths = |cached: bool| {
-            let mut args = vec![
+        // Porcelain status filters stat-only differences. With optional locks
+        // disabled, its refresh stays in memory.
+        let dirty_paths = run_git_bounded(
+            git,
+            &[
                 "-c",
                 "core.fsmonitor=false",
                 "-c",
                 "core.untrackedCache=false",
                 "-C",
                 root.to_str()?,
-                "diff",
-            ];
-            if cached {
-                args.push("--cached");
-            }
-            args.extend([
-                "--no-ext-diff",
-                "--no-textconv",
-                "--name-only",
+                "status",
+                "--porcelain=v2",
                 "-z",
+                "--untracked-files=no",
                 "--ignore-submodules=all",
-                "--relative",
-                "--",
-            ]);
-            run_git_bounded(git, &args, PROBE_TIMEOUT)
-        };
+            ],
+            PROBE_TIMEOUT,
+        );
         let mut paths = BTreeSet::new();
-        for output in [diff_paths(false), diff_paths(true)] {
-            match output {
-                Some(output) => paths.extend(
-                    output
-                        .split(|byte| *byte == 0)
-                        .filter(|path| !path.is_empty())
-                        .map(<[u8]>::to_vec),
-                ),
-                None => content_complete = false,
+        if let Some(output) = dirty_paths {
+            let mut records = output.split(|byte| *byte == 0);
+            while let Some(record) = records.next() {
+                let field_count = match record.first() {
+                    Some(b'1') => 9,
+                    Some(b'2') => {
+                        // Rename records carry a second NUL-delimited source path.
+                        records.next();
+                        10
+                    }
+                    Some(b'u') => 11,
+                    _ => continue,
+                };
+                match record
+                    .splitn(field_count, |byte| *byte == b' ')
+                    .nth(field_count - 1)
+                {
+                    Some(path) if !path.is_empty() => {
+                        paths.insert(path.to_vec());
+                    }
+                    _ => content_complete = false,
+                }
             }
+        } else {
+            content_complete = false;
         }
         let hash_deadline = Instant::now() + PROBE_TIMEOUT;
         #[cfg(windows)]
@@ -1063,6 +1072,7 @@ mod tests {
         let root = dir.path().join("repo");
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("tracked.txt"), "before\n").unwrap();
+        fs::write(root.join("unchanged.txt"), "same\n").unwrap();
         let template = dir.path().join("template");
         let global_config = dir.path().join("global-config");
         std::fs::create_dir(&template).unwrap();
@@ -1085,7 +1095,7 @@ mod tests {
         git(&["init", "-q", &template_arg]);
         git(&["config", "user.name", "WhyChanged Test"]);
         git(&["config", "user.email", "whychanged-test@example.invalid"]);
-        git(&["add", "tracked.txt"]);
+        git(&["add", "tracked.txt", "unchanged.txt"]);
         git(&["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]);
 
         let git_program = find_executable("git").unwrap();
@@ -1096,10 +1106,13 @@ mod tests {
         assert!(clean.clean);
 
         std::fs::write(root.join("tracked.txt"), "after\n").unwrap();
+        fs::remove_file(root.join("unchanged.txt")).unwrap();
+        fs::write(root.join("unchanged.txt"), "same\n").unwrap();
         let index_path = root.join(".git/index");
         let index_modified = std::fs::metadata(&index_path).unwrap().modified().unwrap();
         let dirty = git_state_with_config(&root, &[5u8; 32], &git_program, &config_keys).unwrap();
         assert!(!dirty.clean);
+        assert_eq!(dirty.working_tree_content_fingerprints.len(), 1);
         assert_eq!(
             std::fs::metadata(index_path).unwrap().modified().unwrap(),
             index_modified
@@ -1359,7 +1372,7 @@ mod tests {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = diff ]; then exit 1; fi\ndone\nexec {quoted_git} \"$@\"\n"
+                "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = -z ]; then exit 1; fi\ndone\nexec {quoted_git} \"$@\"\n"
             ),
         )
         .unwrap();
