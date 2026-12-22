@@ -596,6 +596,56 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
 
 #[cfg(unix)]
 #[test]
+fn tracked_stopped_job_can_be_resumed_in_foreground() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("resumed");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "kill -STOP $$; printf resumed > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\nfg\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "resumed");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_command_reads_controlling_terminal_with_redirected_stdin() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("result");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {} < /dev/null\nterminal-input\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+}
+
+#[cfg(unix)]
+#[test]
 fn tracked_command_reads_terminal_and_returns_foreground_to_shell() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
