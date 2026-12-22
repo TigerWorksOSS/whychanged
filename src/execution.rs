@@ -49,11 +49,15 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         .spawn()
         .and_then(|mut child| {
             #[cfg(unix)]
-            let _signal_guard = ParentSignalGuard::install(child.id()).ok();
-            #[cfg(unix)]
-            if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
-                let _ = std::fs::write(path, b"ready");
+            let signal_guard = ParentSignalGuard::install(child.id()).ok();
+            #[cfg(all(unix, debug_assertions))]
+            if signal_guard.is_some() {
+                if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
+                    let _ = std::fs::write(path, b"ready");
+                }
             }
+            #[cfg(unix)]
+            let _signal_guard = signal_guard;
             child.wait()
         });
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;

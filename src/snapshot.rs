@@ -511,7 +511,10 @@ fn open_project_file_without_following_symlinks(
         // parent directory replaced by a symlink or junction between the
         // component checks above and opening the file.
         let canonical_root = fs::canonicalize(root)?;
-        let expected_path = canonical_root.join(relative);
+        let normalized_relative = relative
+            .to_string_lossy()
+            .replace('/', std::path::MAIN_SEPARATOR_STR);
+        let expected_path = canonical_root.join(normalized_relative);
         let opened_path = fs::canonicalize(&path)?;
         if opened_path != expected_path {
             return Err(std::io::Error::new(
@@ -614,6 +617,7 @@ fn git_state_with_config(
                 "--name-only",
                 "-z",
                 "--ignore-submodules=all",
+                "--relative",
                 "--",
             ]);
             run_git_bounded(git, &args, PROBE_TIMEOUT)
