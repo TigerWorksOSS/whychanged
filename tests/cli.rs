@@ -311,7 +311,7 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
          eval \"$({} shell init zsh)\"\n\
          cd {}\n\
          cargo test\n\
-         command cargo test\n\
+         command  cargo test\n\
          export NODE_ENV=changed\n\
          cargo test\n\
          print -r -- $? > {}\n\

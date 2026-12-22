@@ -174,7 +174,10 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     local cmd="$1" word=${1%%[ $'\t\n']*}
     if [[ "$word" == command ]]; then
       local remainder=${cmd#command}
-      word=${remainder##[[:space:]]}
+      while [[ "$remainder" == [[:space:]]* ]]; do
+        remainder=${remainder#?}
+      done
+      word=$remainder
       word=${word%%[ $'\t\n']*}
     fi
     [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
