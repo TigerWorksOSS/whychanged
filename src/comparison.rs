@@ -128,6 +128,16 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                 after: Some(if new.clean { "clean" } else { "modified" }.into()),
             });
         }
+        if old.working_tree_content_complete == Some(false)
+            && new.working_tree_content_complete == Some(false)
+        {
+            changes.push(Change {
+                category: "git".into(),
+                item: "working-tree content coverage".into(),
+                before: Some("incomplete".into()),
+                after: Some("incomplete".into()),
+            });
+        }
     }
     changes
 }
@@ -316,6 +326,11 @@ mod tests {
             working_tree_content_fingerprints: Default::default(),
             working_tree_content_complete: Some(false),
         });
+        let changes = compare(&before, &before);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].item, "working-tree content coverage");
+        assert_eq!(changes[0].after.as_deref(), Some("incomplete"));
+
         let mut after = before.clone();
         after.git.as_mut().unwrap().working_tree_content_complete = Some(true);
         let changes = compare(&before, &after);
