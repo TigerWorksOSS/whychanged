@@ -461,100 +461,143 @@ fn open_project_file_without_following_symlinks(
         }
     }
 
-    #[cfg(not(unix))]
-    {
-        use std::{os::windows::fs::MetadataExt, path::Component};
+    #[cfg(windows)]
+    open_windows_project_file(
+        root,
+        relative,
+        &mut BTreeMap::new(),
+        Instant::now() + PROBE_TIMEOUT,
+    )
+}
 
-        let components: Vec<_> = relative.components().collect();
-        if components.is_empty() {
+#[cfg(windows)]
+type WindowsDirectoryNames =
+    BTreeMap<PathBuf, Option<BTreeMap<std::ffi::OsString, Vec<std::ffi::OsString>>>>;
+
+#[cfg(windows)]
+fn open_windows_project_file(
+    root: &Path,
+    relative: &Path,
+    directory_names: &mut WindowsDirectoryNames,
+    deadline: Instant,
+) -> std::io::Result<File> {
+    use std::{os::windows::fs::MetadataExt, path::Component};
+
+    let components: Vec<_> = relative.components().collect();
+    if components.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "project file path is empty",
+        ));
+    }
+    let mut path = fs::canonicalize(root)?;
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(name) = component else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                "project file path is empty",
+                "project file path is not relative",
             ));
+        };
+        let entry_name = windows_entry_name(&path, name, directory_names, deadline)?;
+        // The requested spelling must also resolve on this filesystem.
+        if entry_name != *name {
+            fs::symlink_metadata(path.join(name))?;
         }
-        let mut path = fs::canonicalize(root)?;
-        for (index, component) in components.iter().enumerate() {
-            let Component::Normal(name) = component else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "project file path is not relative",
-                ));
-            };
-            let entry_name = windows_entry_name(&path, name)?;
-            // The requested spelling must also resolve on this filesystem.
-            if entry_name != *name {
-                fs::symlink_metadata(path.join(name))?;
-            }
-            path.push(entry_name);
-            let metadata = fs::symlink_metadata(&path)?;
-            if metadata.file_attributes() & 0x400 != 0
-                || (index + 1 < components.len() && !metadata.is_dir())
-            {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "project file path contains a link or non-directory",
-                ));
-            }
-        }
-
-        let mut options = OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
+        path.push(entry_name);
+        let metadata = fs::symlink_metadata(&path)?;
+        if metadata.file_attributes() & 0x400 != 0
+            || (index + 1 < components.len() && !metadata.is_dir())
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            // FILE_FLAG_OPEN_REPARSE_POINT prevents following a final Windows reparse point.
-            options.custom_flags(0x0020_0000);
-        }
-        let file = options.open(&path)?;
-        if file.metadata()?.file_attributes() & 0x400 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
-                "project file is a link",
+                "project file path contains a link or non-directory",
             ));
         }
-        // Revalidate the opened handle after the final open. This detects a
-        // parent directory replaced by a symlink or junction between the
-        // component checks above and opening the file.
-        if windows_final_path(&file)?.as_os_str() != path.as_os_str() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "project file resolved through a link",
-            ));
-        }
-        Ok(file)
     }
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT prevents following a final Windows reparse point.
+        options.custom_flags(0x0020_0000);
+    }
+    let file = options.open(&path)?;
+    if file.metadata()?.file_attributes() & 0x400 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project file is a link",
+        ));
+    }
+    // Revalidate the opened handle after the final open. This detects a
+    // parent directory replaced by a symlink or junction between the
+    // component checks above and opening the file.
+    if windows_final_path(&file)?.as_os_str() != path.as_os_str() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "project file resolved through a link",
+        ));
+    }
+    Ok(file)
 }
 
 #[cfg(windows)]
 fn windows_entry_name(
     parent: &Path,
     requested: &std::ffi::OsStr,
+    directory_names: &mut WindowsDirectoryNames,
+    deadline: Instant,
 ) -> std::io::Result<std::ffi::OsString> {
-    let mut candidate = None;
-    let mut ambiguous = false;
-    for entry in fs::read_dir(parent)? {
-        let name = entry?.file_name();
-        if name == requested {
-            return Ok(name);
+    use std::io::{Error, ErrorKind};
+
+    let check_deadline = || {
+        if Instant::now() >= deadline {
+            Err(Error::new(
+                ErrorKind::TimedOut,
+                "project file lookup timed out",
+            ))
+        } else {
+            Ok(())
         }
-        if name.eq_ignore_ascii_case(requested) {
-            ambiguous |= candidate.replace(name).is_some();
-        }
-    }
-    if !ambiguous {
-        if let Some(name) = candidate {
-            return Ok(name);
-        }
-    }
-    let kind = if ambiguous {
-        std::io::ErrorKind::PermissionDenied
-    } else {
-        std::io::ErrorKind::NotFound
     };
-    Err(std::io::Error::new(
-        kind,
-        "project file has no unambiguous on-disk name",
-    ))
+    check_deadline()?;
+    let names = directory_names
+        .entry(parent.to_path_buf())
+        .or_insert_with(|| {
+            let mut names = BTreeMap::<_, Vec<_>>::new();
+            for entry in fs::read_dir(parent).ok()? {
+                check_deadline().ok()?;
+                let name = entry.ok()?.file_name();
+                names
+                    .entry(name.to_ascii_lowercase())
+                    .or_default()
+                    .push(name);
+            }
+            Some(names)
+        });
+    check_deadline()?;
+
+    // A directory can permit opening a known name while denying listing.
+    // The retained handle must still match the exact path in that case.
+    let Some(names) = names else {
+        return Ok(requested.to_os_string());
+    };
+    match names
+        .get(&requested.to_ascii_lowercase())
+        .map(Vec::as_slice)
+    {
+        Some(names) if names.iter().any(|name| name == requested) => Ok(requested.to_os_string()),
+        Some([name]) => Ok(name.clone()),
+        Some(_) => Err(Error::new(
+            ErrorKind::PermissionDenied,
+            "ambiguous project filename",
+        )),
+        None => Err(Error::new(
+            ErrorKind::NotFound,
+            "project filename not found",
+        )),
+    }
 }
 
 #[cfg(windows)]
@@ -698,7 +741,13 @@ fn git_state_with_config(
             }
         }
         let hash_deadline = Instant::now() + PROBE_TIMEOUT;
+        #[cfg(windows)]
+        let mut directory_names = BTreeMap::new();
         for path in paths {
+            if Instant::now() >= hash_deadline {
+                content_complete = false;
+                break;
+            }
             let mut file_hasher = blake3::Hasher::new_keyed(key);
             hasher.update(&path);
             hasher.update(&[0]);
@@ -711,8 +760,16 @@ fn git_state_with_config(
             let decoded = String::from_utf8_lossy(&path);
             #[cfg(not(unix))]
             let relative = std::ffi::OsStr::new(decoded.as_ref());
-            let file = match open_project_file_without_following_symlinks(root, Path::new(relative))
-            {
+            #[cfg(unix)]
+            let opened = open_project_file_without_following_symlinks(root, Path::new(relative));
+            #[cfg(windows)]
+            let opened = open_windows_project_file(
+                root,
+                Path::new(relative),
+                &mut directory_names,
+                hash_deadline,
+            );
+            let file = match opened {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     hasher.update(b"missing\0");
