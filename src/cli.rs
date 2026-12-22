@@ -173,7 +173,9 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     __whychanged_pending=''
     local cmd="$1" word=${1%%[ $'\t\n']*}
     [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
-    case ${word:t} in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
+    local name=${word:t}
+    (( ${+aliases[$name]} || ${+functions[$name]} )) && return
+    case $name in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
     local dir=$PWD
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return

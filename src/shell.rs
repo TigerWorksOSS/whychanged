@@ -204,6 +204,8 @@ mod tests {
         assert_eq!(label("cargo test -- --nocapture"), Some("cargo".into()));
         assert_eq!(label("git status | cat"), None);
         assert_eq!(label("echo hi; cargo test"), None);
+        assert_eq!(label("env cargo test"), None);
+        assert_eq!(label("FOO=bar cargo test"), None);
         assert_eq!(label("curl https://example.test"), None);
     }
 

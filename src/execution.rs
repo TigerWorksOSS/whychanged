@@ -44,8 +44,16 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
 
     let started_at = snapshot::now_epoch_seconds();
     let started = Instant::now();
-    let status = Command::new(executable)
-        .args(&argv[1..])
+    let mut command = Command::new(executable);
+    command.args(&argv[1..]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Give the tracked command its own process group so interrupts reach
+        // grandchildren as well as the immediate shell/script process.
+        command.process_group(0);
+    }
+    let status = command
         .spawn()
         .and_then(|mut child| {
             #[cfg(unix)]
@@ -171,7 +179,7 @@ extern "C" fn forward_signal_to_child(signal: libc::c_int) {
     let child_pid = TRACKED_CHILD_PID.load(std::sync::atomic::Ordering::Relaxed);
     if child_pid > 0 {
         unsafe {
-            libc::kill(child_pid, signal);
+            libc::kill(-child_pid, signal);
         }
     }
 }

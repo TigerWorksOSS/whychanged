@@ -177,6 +177,30 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         .unwrap()
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
+    let temp = tempfile::tempdir().unwrap();
+    for extension in ["cmd", "bat"] {
+        let script = temp.path().join(format!("batch.{extension}"));
+        fs::write(
+            &script,
+            "@echo off\r\necho %~1|%~2\r\nexit /b 23\r\n",
+        )
+        .unwrap();
+        let output = Command::new("cmd.exe")
+            .arg("/D")
+            .arg("/C")
+            .arg(&script)
+            .arg("space value")
+            .arg("caret^value")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(23));
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "space value|caret^value");
+    }
+}
+
 #[test]
 fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
     let temp = tempfile::tempdir().unwrap();
@@ -502,6 +526,50 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let timeline: serde_json::Value =
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 130);
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
+    if Command::new("zsh").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("cargo");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        sh_quote(binary), sh_quote(&root.display().to_string())
+    );
+    let mut path = bin.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
+    path.push(":/usr/bin:/bin");
+    let mut zsh = Command::new("zsh")
+        .args(["-f", "-i", "+Z"])
+        .current_dir(&root)
+        .env("PATH", path)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    zsh.stdin.take().unwrap().write_all(commands.as_bytes()).unwrap();
+    let output = zsh.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let timeline: serde_json::Value = serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 1, "only the final plain cargo command should be recorded");
 }
 
 #[cfg(unix)]
