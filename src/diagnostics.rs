@@ -128,6 +128,12 @@ pub fn print_execution(execution: &StoredExecution) {
     );
 }
 
+pub fn print_git_coverage_warning(incomplete: bool) {
+    if incomplete {
+        println!("Git working-tree content coverage is incomplete for at least one run.");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
