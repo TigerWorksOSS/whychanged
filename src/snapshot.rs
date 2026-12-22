@@ -463,7 +463,7 @@ fn open_project_file_without_following_symlinks(
 
     #[cfg(not(unix))]
     {
-        use std::path::Component;
+        use std::{os::windows::fs::MetadataExt, path::Component};
 
         let components: Vec<_> = relative.components().collect();
         if components.is_empty() {
@@ -472,7 +472,7 @@ fn open_project_file_without_following_symlinks(
                 "project file path is empty",
             ));
         }
-        let mut path = root.to_path_buf();
+        let mut path = fs::canonicalize(root)?;
         for (index, component) in components.iter().enumerate() {
             let Component::Normal(name) = component else {
                 return Err(std::io::Error::new(
@@ -480,9 +480,14 @@ fn open_project_file_without_following_symlinks(
                     "project file path is not relative",
                 ));
             };
-            path.push(name);
+            let entry_name = windows_entry_name(&path, name)?;
+            // The requested spelling must also resolve on this filesystem.
+            if entry_name != *name {
+                fs::symlink_metadata(path.join(name))?;
+            }
+            path.push(entry_name);
             let metadata = fs::symlink_metadata(&path)?;
-            if metadata.file_type().is_symlink()
+            if metadata.file_attributes() & 0x400 != 0
                 || (index + 1 < components.len() && !metadata.is_dir())
             {
                 return Err(std::io::Error::new(
@@ -501,7 +506,7 @@ fn open_project_file_without_following_symlinks(
             options.custom_flags(0x0020_0000);
         }
         let file = options.open(&path)?;
-        if file.metadata()?.file_type().is_symlink() {
+        if file.metadata()?.file_attributes() & 0x400 != 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "project file is a link",
@@ -510,16 +515,7 @@ fn open_project_file_without_following_symlinks(
         // Revalidate the opened handle after the final open. This detects a
         // parent directory replaced by a symlink or junction between the
         // component checks above and opening the file.
-        let canonical_root = fs::canonicalize(root)?;
-        let normalized_relative = relative
-            .to_string_lossy()
-            .replace('/', std::path::MAIN_SEPARATOR_STR);
-        let expected_path = canonical_root.join(normalized_relative);
-        let opened_path = windows_final_path(&file)?;
-        if !opened_path
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&expected_path.to_string_lossy())
-        {
+        if windows_final_path(&file)?.as_os_str() != path.as_os_str() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "project file resolved through a link",
@@ -527,6 +523,38 @@ fn open_project_file_without_following_symlinks(
         }
         Ok(file)
     }
+}
+
+#[cfg(windows)]
+fn windows_entry_name(
+    parent: &Path,
+    requested: &std::ffi::OsStr,
+) -> std::io::Result<std::ffi::OsString> {
+    let mut candidate = None;
+    let mut ambiguous = false;
+    for entry in fs::read_dir(parent)? {
+        let name = entry?.file_name();
+        if name == requested {
+            return Ok(name);
+        }
+        if name.eq_ignore_ascii_case(requested) {
+            ambiguous |= candidate.replace(name).is_some();
+        }
+    }
+    if !ambiguous {
+        if let Some(name) = candidate {
+            return Ok(name);
+        }
+    }
+    let kind = if ambiguous {
+        std::io::ErrorKind::PermissionDenied
+    } else {
+        std::io::ErrorKind::NotFound
+    };
+    Err(std::io::Error::new(
+        kind,
+        "project file has no unambiguous on-disk name",
+    ))
 }
 
 #[cfg(windows)]
