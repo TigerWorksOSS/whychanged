@@ -95,12 +95,23 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         // Legacy fingerprints contain only porcelain status, and incomplete
         // content probes can produce different fallback inputs. Compare content
         // fingerprints only when both snapshots have complete coverage.
-        let fingerprints_comparable = old.working_tree_content_complete == Some(true)
-            && new.working_tree_content_complete == Some(true);
-        if old.clean != new.clean
-            || (fingerprints_comparable
-                && old.working_tree_fingerprint != new.working_tree_fingerprint)
-        {
+        let old_status = old
+            .working_tree_status_fingerprint
+            .as_ref()
+            .unwrap_or(&old.working_tree_fingerprint);
+        let new_status = new
+            .working_tree_status_fingerprint
+            .as_ref()
+            .unwrap_or(&new.working_tree_fingerprint);
+        let content_changed = old
+            .working_tree_content_fingerprints
+            .iter()
+            .any(|(path, hash)| {
+                new.working_tree_content_fingerprints
+                    .get(path)
+                    .is_some_and(|new_hash| new_hash != hash)
+            });
+        if old.clean != new.clean || old_status != new_status || content_changed {
             changes.push(Change {
                 category: "git".into(),
                 item: "working tree".into(),
@@ -209,6 +220,8 @@ mod tests {
             branch: Some("main".into()),
             clean: true,
             working_tree_fingerprint: "1".into(),
+            working_tree_status_fingerprint: Some("status1".into()),
+            working_tree_content_fingerprints: Default::default(),
             working_tree_content_complete: Some(true),
         });
         let mut new = old.clone();
@@ -290,6 +303,8 @@ mod tests {
             branch: Some("main".into()),
             clean: false,
             working_tree_fingerprint: "same".into(),
+            working_tree_status_fingerprint: None,
+            working_tree_content_fingerprints: Default::default(),
             working_tree_content_complete: Some(false),
         });
         let mut after = before.clone();
@@ -305,5 +320,40 @@ mod tests {
         let mut legacy = after;
         legacy.git = Some(legacy_git);
         assert!(compare(&before, &legacy).is_empty());
+    }
+
+    #[test]
+    fn dirty_to_deleted_status_and_other_file_content_edits_are_compared() {
+        let mut before = empty();
+        before.git = Some(GitState {
+            commit: Some("c".into()),
+            branch: Some("main".into()),
+            clean: false,
+            working_tree_fingerprint: "combined-old".into(),
+            working_tree_status_fingerprint: Some("status-dirty-a".into()),
+            working_tree_content_fingerprints: [
+                ("a.txt".into(), "a1".into()),
+                ("b.txt".into(), "b1".into()),
+            ]
+            .into(),
+            working_tree_content_complete: Some(false),
+        });
+        let mut after = before.clone();
+        let git = after.git.as_mut().unwrap();
+        git.working_tree_status_fingerprint = Some("status-dirty-b-deletion".into());
+        git.working_tree_content_fingerprints
+            .insert("b.txt".into(), "b2".into());
+        let changes = compare(&before, &after);
+        assert_eq!(
+            changes
+                .iter()
+                .filter(|change| change.item == "working tree")
+                .count(),
+            1
+        );
+        // Coverage-only transitions remain quiet.
+        let mut coverage = before.clone();
+        coverage.git.as_mut().unwrap().working_tree_content_complete = Some(true);
+        assert!(compare(&before, &coverage).is_empty());
     }
 }

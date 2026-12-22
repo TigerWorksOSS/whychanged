@@ -52,6 +52,10 @@ pub struct GitState {
     pub clean: bool,
     pub working_tree_fingerprint: String,
     #[serde(default)]
+    pub working_tree_status_fingerprint: Option<String>,
+    #[serde(default)]
+    pub working_tree_content_fingerprints: BTreeMap<String, String>,
+    #[serde(default)]
     pub working_tree_content_complete: Option<bool>,
 }
 
@@ -571,6 +575,9 @@ fn git_state_with_config(
         .join("\n");
     let mut hasher = blake3::Hasher::new_keyed(key);
     hasher.update(working_tree.as_bytes());
+    let mut status_hasher = blake3::Hasher::new_keyed(key);
+    status_hasher.update(working_tree.as_bytes());
+    let mut content_fingerprints = BTreeMap::new();
     // Hash tracked dirty file contents as well as status metadata. Porcelain
     // can stay identical across edits to a file that was already modified.
     // --no-ext-diff and the filter config check above avoid invoking user code.
@@ -613,6 +620,7 @@ fn git_state_with_config(
         }
         let hash_deadline = Instant::now() + PROBE_TIMEOUT;
         for path in paths {
+            let mut file_hasher = blake3::Hasher::new_keyed(key);
             hasher.update(&path);
             hasher.update(&[0]);
             #[cfg(unix)]
@@ -651,6 +659,12 @@ fn git_state_with_config(
                 Some(content_hash) => {
                     hasher.update(b"git-blob-id\0");
                     hasher.update(&content_hash);
+                    file_hasher.update(b"git-blob-id\0");
+                    file_hasher.update(&content_hash);
+                    content_fingerprints.insert(
+                        String::from_utf8_lossy(&path).into_owned(),
+                        file_hasher.finalize().to_hex().to_string(),
+                    );
                 }
                 None => {
                     content_complete = false;
@@ -668,6 +682,8 @@ fn git_state_with_config(
         branch,
         clean: working_tree.is_empty(),
         working_tree_fingerprint: hasher.finalize().to_hex().to_string(),
+        working_tree_status_fingerprint: Some(status_hasher.finalize().to_hex().to_string()),
+        working_tree_content_fingerprints: content_fingerprints,
         working_tree_content_complete: Some(content_complete),
     })
 }
