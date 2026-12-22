@@ -115,6 +115,22 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                     None => new.working_tree_content_complete == Some(true),
                 },
             );
+        if old
+            .working_tree_metadata_fingerprints
+            .iter()
+            .any(|(path, fingerprint)| {
+                new.working_tree_metadata_fingerprints
+                    .get(path)
+                    .is_some_and(|current| current != fingerprint)
+            })
+        {
+            changes.push(Change {
+                category: "git".into(),
+                item: "possible working tree change".into(),
+                before: None,
+                after: Some("file metadata changed while content was unavailable".into()),
+            });
+        }
         if old.clean != new.clean || old_status != new_status || content_changed {
             changes.push(Change {
                 category: "git".into(),
@@ -236,6 +252,7 @@ mod tests {
             working_tree_fingerprint: "1".into(),
             working_tree_status_fingerprint: Some("status1".into()),
             working_tree_content_fingerprints: Default::default(),
+            working_tree_metadata_fingerprints: Default::default(),
             working_tree_content_complete: Some(true),
         });
         let mut new = old.clone();
@@ -319,6 +336,7 @@ mod tests {
             working_tree_fingerprint: "same".into(),
             working_tree_status_fingerprint: None,
             working_tree_content_fingerprints: Default::default(),
+            working_tree_metadata_fingerprints: Default::default(),
             working_tree_content_complete: Some(false),
         });
         assert!(compare(&before, &before).is_empty());
@@ -353,6 +371,7 @@ mod tests {
                 ("b.txt".into(), "b1".into()),
             ]
             .into(),
+            working_tree_metadata_fingerprints: Default::default(),
             working_tree_content_complete: Some(false),
         });
         let mut after = before.clone();
@@ -384,6 +403,7 @@ mod tests {
             working_tree_fingerprint: "combined".into(),
             working_tree_status_fingerprint: Some("status".into()),
             working_tree_content_fingerprints: [("path-hash".into(), "content-hash".into())].into(),
+            working_tree_metadata_fingerprints: Default::default(),
             working_tree_content_complete: Some(true),
         });
         let mut after = before.clone();

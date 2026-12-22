@@ -1148,6 +1148,17 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
 #[cfg(unix)]
 #[test]
 fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
+    check_repeated_dirty_edits(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_content_probe_reports_changed_metadata_as_possible_change() {
+    check_repeated_dirty_edits(true);
+}
+
+#[cfg(unix)]
+fn check_repeated_dirty_edits(fail_hash: bool) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let data = temp.path().join("data");
@@ -1185,9 +1196,27 @@ fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
         "test ! -f {} && exit 0 || exit 1",
         sh_quote(marker.to_str().unwrap())
     );
+    let mut search_path: Vec<_> =
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).collect();
+    if fail_hash {
+        use std::os::unix::fs::PermissionsExt;
+        let real_git = search_path
+            .iter()
+            .map(|dir| dir.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let wrapper = temp.path().join("git");
+        fs::write(&wrapper, format!(
+            "#!/bin/sh\nfor arg do\n  [ \"$arg\" != hash-object ] || exit 1\ndone\nexec {} \"$@\"\n",
+            sh_quote(real_git.to_str().unwrap())
+        )).unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+        search_path.insert(0, temp.path().to_owned());
+    }
     let run = || {
         Command::new(env!("CARGO_BIN_EXE_whychanged"))
             .args(["run", "--", "sh", "-c", &command])
+            .env("PATH", std::env::join_paths(&search_path).unwrap())
             .current_dir(&root)
             .env("WHICHANGED_DATA_DIR", &data)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1199,6 +1228,14 @@ fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
     fs::write(root.join("tracked.txt"), "edit aa\n").unwrap();
     assert!(run().status.success());
     fs::write(root.join("tracked.txt"), "edit bb\n").unwrap();
+    if fail_hash {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(root.join("tracked.txt"))
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::UNIX_EPOCH))
+            .unwrap();
+    }
     fs::write(&marker, "force the second command to fail\n").unwrap();
     let failed = run();
     assert_eq!(failed.status.code(), Some(1));
@@ -1208,7 +1245,12 @@ fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
     let changes = value["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["category"], "git");
-    assert_eq!(changes[0]["item"], "working tree");
+    let expected = if fail_hash {
+        "possible working tree change"
+    } else {
+        "working tree"
+    };
+    assert_eq!(changes[0]["item"], expected);
     for suffix in ["", "-wal"] {
         let path = data.join(format!("whychanged.sqlite3{suffix}"));
         if let Ok(bytes) = fs::read(path) {
@@ -1221,6 +1263,22 @@ fn repeated_edits_to_an_already_dirty_tracked_file_are_reported_end_to_end() {
                 );
             }
         }
+    }
+
+    if !fail_hash {
+        fs::remove_file(&marker).unwrap();
+        git(&["rm", "-f", "tracked.txt"]);
+        fs::create_dir_all(root.join(".git/info")).unwrap();
+        fs::write(root.join(".git/info/exclude"), "/tracked.txt\n").unwrap();
+        fs::write(root.join("tracked.txt"), "ignored first edit\n").unwrap();
+        assert!(run().status.success());
+        fs::write(root.join("tracked.txt"), "ignored second edit\n").unwrap();
+        fs::write(&marker, "fail\n").unwrap();
+        assert_eq!(run().status.code(), Some(1));
+        let diff = invoke(&data, &root, &["diff", "--json"]);
+        assert!(diff.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+        assert!(report["changes"].as_array().unwrap().is_empty());
     }
 }
 
