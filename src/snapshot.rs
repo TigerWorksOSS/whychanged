@@ -661,8 +661,9 @@ fn git_state_with_config(
                     hasher.update(&content_hash);
                     file_hasher.update(b"git-blob-id\0");
                     file_hasher.update(&content_hash);
+                    let path_fingerprint = blake3::keyed_hash(key, &path).to_hex().to_string();
                     content_fingerprints.insert(
-                        String::from_utf8_lossy(&path).into_owned(),
+                        path_fingerprint,
                         file_hasher.finalize().to_hex().to_string(),
                     );
                 }
