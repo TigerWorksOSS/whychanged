@@ -93,8 +93,8 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
             new.branch.clone(),
         );
         // Legacy fingerprints contain only porcelain status, and incomplete
-        // content probes can produce different fallback inputs. Compare content
-        // fingerprints only when both snapshots have complete coverage.
+        // probes can produce different fallback inputs. Compare available
+        // content evidence, and report lost coverage when a prior path vanishes.
         let old_status = old
             .working_tree_status_fingerprint
             .as_ref()
@@ -106,12 +106,19 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         let content_changed = old
             .working_tree_content_fingerprints
             .iter()
-            .any(|(path, hash)| {
-                new.working_tree_content_fingerprints
-                    .get(path)
-                    .is_some_and(|new_hash| new_hash != hash)
-            });
-        if old.clean != new.clean || old_status != new_status || content_changed {
+            .any(
+                |(path, hash)| match new.working_tree_content_fingerprints.get(path) {
+                    Some(new_hash) => new_hash != hash,
+                    None => new.working_tree_content_complete == Some(true),
+                },
+            );
+        let coverage_lost = old.working_tree_content_complete == Some(true)
+            && new.working_tree_content_complete == Some(false)
+            && old
+                .working_tree_content_fingerprints
+                .keys()
+                .any(|path| !new.working_tree_content_fingerprints.contains_key(path));
+        if old.clean != new.clean || old_status != new_status || content_changed || coverage_lost {
             changes.push(Change {
                 category: "git".into(),
                 item: "working tree".into(),
@@ -355,5 +362,37 @@ mod tests {
         let mut coverage = before.clone();
         coverage.git.as_mut().unwrap().working_tree_content_complete = Some(true);
         assert!(compare(&before, &coverage).is_empty());
+    }
+
+    #[test]
+    fn missing_prior_content_path_reports_change_or_coverage_loss() {
+        let mut before = empty();
+        before.git = Some(GitState {
+            commit: Some("c".into()),
+            branch: Some("main".into()),
+            clean: false,
+            working_tree_fingerprint: "combined".into(),
+            working_tree_status_fingerprint: Some("status".into()),
+            working_tree_content_fingerprints: [("path-hash".into(), "content-hash".into())].into(),
+            working_tree_content_complete: Some(true),
+        });
+        let mut after = before.clone();
+        after
+            .git
+            .as_mut()
+            .unwrap()
+            .working_tree_content_fingerprints
+            .clear();
+        assert!(
+            compare(&before, &after)
+                .iter()
+                .any(|change| change.item == "working tree")
+        );
+        after.git.as_mut().unwrap().working_tree_content_complete = Some(false);
+        assert!(
+            compare(&before, &after)
+                .iter()
+                .any(|change| change.item == "working tree")
+        );
     }
 }
