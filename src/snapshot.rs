@@ -515,7 +515,7 @@ fn open_project_file_without_following_symlinks(
             .to_string_lossy()
             .replace('/', std::path::MAIN_SEPARATOR_STR);
         let expected_path = canonical_root.join(normalized_relative);
-        let opened_path = fs::canonicalize(&path)?;
+        let opened_path = windows_final_path(&file)?;
         if opened_path != expected_path {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
@@ -524,6 +524,38 @@ fn open_project_file_without_following_symlinks(
         }
         Ok(file)
     }
+}
+
+#[cfg(windows)]
+fn windows_final_path(file: &File) -> std::io::Result<PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    };
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFinalPathNameByHandleW(
+            handle: *mut std::ffi::c_void,
+            path: *mut u16,
+            size: u32,
+            flags: u32,
+        ) -> u32;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle() as _,
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    };
+    if length == 0 || length as usize >= buffer.len() {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(PathBuf::from(OsString::from_wide(
+        &buffer[..length as usize],
+    )))
 }
 
 fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {

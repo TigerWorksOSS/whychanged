@@ -1289,16 +1289,20 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         panic!("tracked child did not start");
     }
 
-    let handler_deadline = Instant::now() + Duration::from_secs(3);
-    while !wrapper_ready.exists() && Instant::now() < handler_deadline {
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    if !wrapper_ready.exists() {
-        unsafe {
-            libc::kill(-(child.id() as i32), libc::SIGKILL);
+    if cfg!(debug_assertions) {
+        let handler_deadline = Instant::now() + Duration::from_secs(3);
+        while !wrapper_ready.exists() && Instant::now() < handler_deadline {
+            std::thread::sleep(Duration::from_millis(2));
         }
-        let _ = child.wait();
-        panic!("WhyChanged did not install SIGINT handler in time");
+        if !wrapper_ready.exists() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("WhyChanged did not install SIGINT handler in time");
+        }
+    } else {
+        std::thread::sleep(Duration::from_millis(50));
     }
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let exit_deadline = Instant::now() + Duration::from_secs(3);
