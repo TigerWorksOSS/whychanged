@@ -172,6 +172,11 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
   function __whychanged_preexec {
     __whychanged_pending=''
     local cmd="$1" word=${1%%[ $'\t\n']*}
+    if [[ "$word" == command ]]; then
+      local remainder=${cmd#command}
+      word=${remainder##[[:space:]]}
+      word=${word%%[ $'\t\n']*}
+    fi
     [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
     case ${word:t} in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
     local dir=$PWD

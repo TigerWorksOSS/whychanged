@@ -23,18 +23,16 @@ fn label(text: &str) -> Option<String> {
         || text.contains("$(")
         || text.contains('>')
         || text.contains('<')
+        || text.contains('&')
     {
         return None;
     }
-    let mut words = text
-        .trim_start()
-        .split(|c: char| c.is_whitespace() || c == ';' || c == '|');
+    let mut words = text.trim_start().split_whitespace();
     let mut first = words.next()?;
     if first == "command" {
         first = words.next()?;
     }
-    let first = first.trim_matches(['\'', '"']);
-    let name = first.rsplit('/').next()?;
+    let name = first.rsplit('/').next()?.trim_matches(['\'', '"']);
     allowed_command(name).then(|| name.to_owned())
 }
 
@@ -208,6 +206,9 @@ mod tests {
         assert_eq!(label("/usr/bin/cargo test"), Some("cargo".into()));
         assert_eq!(label("../tools/cargo test"), Some("cargo".into()));
         assert_eq!(label("command /usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(label("command  /usr/bin/cargo test"), Some("cargo".into()));
+        assert_eq!(label("/usr/bin/'cargo' test"), Some("cargo".into()));
+        assert_eq!(label("command cargo & echo x"), None);
         assert_eq!(label("/usr/bin/curl https://example.test"), None);
         assert_eq!(label("git status | cat"), None);
         assert_eq!(label("echo hi; cargo test"), None);
