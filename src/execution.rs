@@ -53,7 +53,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             #[cfg(all(unix, debug_assertions))]
             if signal_guard.is_some() {
                 if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
-                    let _ = std::fs::write(path, b"ready");
+                    // The test watches for creation. Never truncate an existing file.
+                    let _ = std::fs::File::create_new(path);
                 }
             }
             #[cfg(unix)]
