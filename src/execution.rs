@@ -47,26 +47,62 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     let mut command = Command::new(executable);
     command.args(&argv[1..]);
     #[cfg(unix)]
-    {
+    let status = {
         use std::os::unix::process::CommandExt;
+        let mut original_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let mut blocked_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::sigemptyset(&mut blocked_mask);
+            libc::sigaddset(&mut blocked_mask, libc::SIGINT);
+        }
+        let mask_result =
+            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked_mask, &mut original_mask) };
+        let blocked = mask_result == 0;
+        if blocked {
+            let child_mask = original_mask;
+            unsafe {
+                command.pre_exec(move || {
+                    let result =
+                        libc::pthread_sigmask(libc::SIG_SETMASK, &child_mask, std::ptr::null_mut());
+                    if result == 0 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::from_raw_os_error(result))
+                    }
+                });
+            }
+        } else {
+            eprintln!("whychanged: could not block SIGINT during child startup");
+        }
         // Give the tracked command its own process group so interrupts reach
         // grandchildren as well as the immediate shell/script process.
         command.process_group(0);
-    }
-    let status = command.spawn().and_then(|mut child| {
-        #[cfg(unix)]
-        let signal_guard = ParentSignalGuard::install(child.id()).ok();
-        #[cfg(all(unix, debug_assertions))]
-        if signal_guard.is_some() {
-            if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
-                // The test watches for creation. Never truncate an existing file.
-                let _ = std::fs::File::create_new(path);
+        let spawn_result = command.spawn();
+        let status = spawn_result.and_then(|mut child| {
+            let signal_guard = ParentSignalGuard::install(child.id()).ok();
+            #[cfg(all(unix, debug_assertions))]
+            if signal_guard.is_some() {
+                if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
+                    let _ = std::fs::File::create_new(path);
+                }
+            }
+            if blocked {
+                unsafe {
+                    libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
+                }
+            }
+            let _signal_guard = signal_guard;
+            child.wait()
+        });
+        if blocked {
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
             }
         }
-        #[cfg(unix)]
-        let _signal_guard = signal_guard;
-        child.wait()
-    });
+        status
+    };
+    #[cfg(not(unix))]
+    let status = command.spawn().and_then(|mut child| child.wait());
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let exit_code = match status {
         Ok(status) => status.code().or_else(|| {

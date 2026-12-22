@@ -181,21 +181,23 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
 #[test]
 fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
     let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
     for extension in ["cmd", "bat"] {
         let script = temp.path().join(format!("batch.{extension}"));
-        fs::write(&script, "@echo off\r\necho %~1|%~2\r\nexit /b 23\r\n").unwrap();
-        let output = Command::new("cmd.exe")
-            .arg("/D")
-            .arg("/C")
-            .arg(&script)
-            .arg("space value")
-            .arg("caret^value")
-            .output()
-            .unwrap();
+        fs::write(&script, "@echo off\r\necho(%~1^|%~2\r\nexit /b 23\r\n").unwrap();
+        let script = script.to_str().unwrap();
+        let output = invoke(
+            &data,
+            &root,
+            &["run", "--", script, "space value", "meta&value"],
+        );
         assert_eq!(output.status.code(), Some(23));
         assert_eq!(
             String::from_utf8_lossy(&output.stdout).trim(),
-            "space value|caret^value"
+            "space value|meta&value"
         );
     }
 }
