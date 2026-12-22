@@ -329,7 +329,7 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
     path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
     path.push(":/usr/bin:/bin");
     let mut zsh = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .current_dir(&root)
         .env("PATH", path)
         .env("WHICHANGED_DATA_DIR", &data)
@@ -416,7 +416,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
     path.push(":/usr/bin:/bin");
     let output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
@@ -450,7 +450,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
         sh_quote(&root.display().to_string())
     );
     let mut output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &invalid_data)
         .stdin(std::process::Stdio::piped())
@@ -480,7 +480,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
         sh_quote(&interrupted_status.display().to_string())
     );
     let mut output = Command::new("zsh")
-        .args(["-f", "-i"])
+        .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
