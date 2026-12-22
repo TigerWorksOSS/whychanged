@@ -159,7 +159,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     let status = command.spawn().and_then(|mut child| child.wait());
     let duration_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
     let exit_code = match status {
-        Ok(status) => status.code().or_else(|| {
+        Ok(status) => status.code().or({
             #[cfg(unix)]
             {
                 use std::os::unix::process::ExitStatusExt;

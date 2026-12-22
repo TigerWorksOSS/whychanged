@@ -954,9 +954,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Cargo.toml"), "[package]\nname='a'\n").unwrap();
         std::fs::write(dir.path().join(".env"), "TOKEN=not-to-read\n").unwrap();
-        let link = dir.path().join("Cargo.lock");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(".env", &link).unwrap();
+        std::os::unix::fs::symlink(".env", dir.path().join("Cargo.lock")).unwrap();
         let files = file_fingerprints(dir.path(), &[2u8; 32]);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
