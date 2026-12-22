@@ -516,7 +516,10 @@ fn open_project_file_without_following_symlinks(
             .replace('/', std::path::MAIN_SEPARATOR_STR);
         let expected_path = canonical_root.join(normalized_relative);
         let opened_path = windows_final_path(&file)?;
-        if opened_path != expected_path {
+        if !opened_path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&expected_path.to_string_lossy())
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "project file resolved through a link",
