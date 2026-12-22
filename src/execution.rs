@@ -125,6 +125,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             }
         }
         let status = spawn_result.and_then(|child| {
+            let mut terminal_owned = terminal;
             let signal_guard = ParentSignalGuard::install(child.id()).ok();
             #[cfg(all(unix, debug_assertions))]
             if signal_guard.is_some() {
@@ -155,7 +156,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     unsafe {
                         libc::raise(libc::SIGSTOP);
                     }
-                    if terminal {
+                    if tty_fd >= 0 {
                         unsafe {
                             let mut set: libc::sigset_t = std::mem::zeroed();
                             let mut old: libc::sigset_t = std::mem::zeroed();
@@ -163,7 +164,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                             libc::sigaddset(&mut set, libc::SIGTTOU);
                             libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
                             if libc::tcgetpgrp(tty_fd) == libc::getpgrp() {
-                                libc::tcsetpgrp(tty_fd, child.id() as libc::pid_t);
+                                terminal_owned =
+                                    libc::tcsetpgrp(tty_fd, child.id() as libc::pid_t) == 0;
                             }
                             libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
                         }
@@ -175,7 +177,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 }
                 break Ok(std::process::ExitStatus::from_raw(raw));
             };
-            if terminal {
+            if terminal_owned {
                 unsafe {
                     let mut set: libc::sigset_t = std::mem::zeroed();
                     let mut old: libc::sigset_t = std::mem::zeroed();
