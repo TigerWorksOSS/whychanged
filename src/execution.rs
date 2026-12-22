@@ -142,8 +142,27 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             use std::os::unix::process::ExitStatusExt;
             let result = loop {
                 let mut raw = 0;
-                let waited =
-                    unsafe { libc::waitpid(child.id() as libc::pid_t, &mut raw, libc::WUNTRACED) };
+                let waited = unsafe {
+                    libc::waitpid(child.id() as libc::pid_t, &mut raw, libc::WUNTRACED | libc::WNOHANG)
+                };
+                if waited == 0 {
+                    if tty_fd >= 0
+                        && !terminal_owned
+                        && unsafe { libc::tcgetpgrp(tty_fd) == libc::getpgrp() }
+                    {
+                        unsafe {
+                            let mut set: libc::sigset_t = std::mem::zeroed();
+                            let mut old: libc::sigset_t = std::mem::zeroed();
+                            libc::sigemptyset(&mut set);
+                            libc::sigaddset(&mut set, libc::SIGTTOU);
+                            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+                            terminal_owned = libc::tcsetpgrp(tty_fd, child.id() as libc::pid_t) == 0;
+                            libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
                 if waited < 0 {
                     let error = std::io::Error::last_os_error();
                     if error.kind() == std::io::ErrorKind::Interrupted {
