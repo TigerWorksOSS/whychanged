@@ -54,14 +54,43 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         unsafe {
             libc::sigemptyset(&mut blocked_mask);
             libc::sigaddset(&mut blocked_mask, libc::SIGINT);
+            libc::sigaddset(&mut blocked_mask, libc::SIGHUP);
+            libc::sigaddset(&mut blocked_mask, libc::SIGTERM);
         }
         let mask_result =
             unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked_mask, &mut original_mask) };
         let blocked = mask_result == 0;
+        let terminal = unsafe {
+            libc::isatty(libc::STDIN_FILENO) == 1
+                && libc::tcgetpgrp(libc::STDIN_FILENO) == libc::getpgrp()
+        };
         if blocked {
             let child_mask = original_mask;
             unsafe {
                 command.pre_exec(move || {
+                    if terminal {
+                        if libc::setpgid(0, 0) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        let mut set: libc::sigset_t = std::mem::zeroed();
+                        let mut old: libc::sigset_t = std::mem::zeroed();
+                        libc::sigemptyset(&mut set);
+                        libc::sigaddset(&mut set, libc::SIGTTOU);
+                        let result = libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+                        if result != 0 {
+                            return Err(std::io::Error::from_raw_os_error(result));
+                        }
+                        let result = libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
+                        let error = if result != 0 {
+                            Some(std::io::Error::last_os_error())
+                        } else {
+                            None
+                        };
+                        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                        if let Some(error) = error {
+                            return Err(error);
+                        }
+                    }
                     let result =
                         libc::pthread_sigmask(libc::SIG_SETMASK, &child_mask, std::ptr::null_mut());
                     if result == 0 {
@@ -72,12 +101,25 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 });
             }
         } else {
-            eprintln!("whychanged: could not block SIGINT during child startup");
+            return 1;
         }
         // Give the tracked command its own process group so interrupts reach
         // grandchildren as well as the immediate shell/script process.
-        command.process_group(0);
+        if !terminal {
+            command.process_group(0);
+        }
         let spawn_result = command.spawn();
+        if terminal && spawn_result.is_err() {
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                let mut old: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGTTOU);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+                libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
+                libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+            }
+        }
         let status = spawn_result.and_then(|mut child| {
             let signal_guard = ParentSignalGuard::install(child.id()).ok();
             #[cfg(all(unix, debug_assertions))]
@@ -92,7 +134,19 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 }
             }
             let _signal_guard = signal_guard;
-            child.wait()
+            let result = child.wait();
+            if terminal {
+                unsafe {
+                    let mut set: libc::sigset_t = std::mem::zeroed();
+                    let mut old: libc::sigset_t = std::mem::zeroed();
+                    libc::sigemptyset(&mut set);
+                    libc::sigaddset(&mut set, libc::SIGTTOU);
+                    libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+                    libc::tcsetpgrp(libc::STDIN_FILENO, libc::getpgrp());
+                    libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+                }
+            }
+            result
         });
         if blocked {
             unsafe {
@@ -203,6 +257,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
 struct ParentSignalGuard {
     old_interrupt: libc::sigaction,
     old_terminate: libc::sigaction,
+    old_hangup: libc::sigaction,
 }
 
 #[cfg(unix)]
@@ -243,9 +298,20 @@ impl ParentSignalGuard {
             TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
             return Err(error);
         }
+        let mut old_hangup: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(libc::SIGHUP, &forward, &mut old_hangup) } != 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe {
+                libc::sigaction(libc::SIGINT, &old_interrupt, std::ptr::null_mut());
+                libc::sigaction(libc::SIGTERM, &old_terminate, std::ptr::null_mut());
+            }
+            TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
+            return Err(error);
+        }
         Ok(Self {
             old_interrupt,
             old_terminate,
+            old_hangup,
         })
     }
 }
@@ -257,6 +323,7 @@ impl Drop for ParentSignalGuard {
         unsafe {
             libc::sigaction(libc::SIGINT, &self.old_interrupt, std::ptr::null_mut());
             libc::sigaction(libc::SIGTERM, &self.old_terminate, std::ptr::null_mut());
+            libc::sigaction(libc::SIGHUP, &self.old_hangup, std::ptr::null_mut());
         }
     }
 }

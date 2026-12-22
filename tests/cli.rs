@@ -187,7 +187,11 @@ fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
     assert!(invoke(&data, &root, &["init"]).status.success());
     for extension in ["cmd", "bat"] {
         let script = temp.path().join(format!("batch.{extension}"));
-        fs::write(&script, "@echo off\r\necho(%~1^|%~2\r\nexit /b 23\r\n").unwrap();
+        fs::write(
+            &script,
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"first=%~1\"\r\nset \"second=%~2\"\r\nsetlocal EnableDelayedExpansion\r\necho(!first!^|!second!\r\nexit /b 23\r\n",
+        )
+        .unwrap();
         let script = script.to_str().unwrap();
         let output = invoke(
             &data,
