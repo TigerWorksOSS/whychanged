@@ -1,8 +1,11 @@
 use std::{
     fs,
     io::Write,
-    process::{Command, ExitStatus, Output, Stdio},
+    process::{Command, Output},
 };
+
+#[cfg(unix)]
+use std::process::{ExitStatus, Stdio};
 
 #[cfg(unix)]
 static PTY_NAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
