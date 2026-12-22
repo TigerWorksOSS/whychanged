@@ -1249,6 +1249,7 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
     let root = temp.path().join("project");
     let data = temp.path().join("data");
     let ready = temp.path().join("child-ready");
+    let wrapper_ready = temp.path().join("wrapper-ready");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
 
@@ -1271,6 +1272,7 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         .current_dir(&root)
         .env("WHICHANGED_DATA_DIR", &data)
         .env("WHICHANGED_TEST_READY", &ready)
+        .env("WHICHANGED_TEST_SIGNAL_READY", &wrapper_ready)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0);
@@ -1287,37 +1289,17 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         panic!("tracked child did not start");
     }
 
-    // Wait for the wrapper to install its SIGINT handler before signaling.
-    #[cfg(target_os = "linux")]
-    {
-        let sigint_bit = 1u64 << (libc::SIGINT - 1);
-        let status_path = format!("/proc/{}/status", child.id());
-        let handler_deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            let ready_sig = fs::read_to_string(&status_path)
-                .ok()
-                .and_then(|status| {
-                    status
-                        .lines()
-                        .find_map(|line| line.strip_prefix("SigCgt:"))
-                        .and_then(|hex| u64::from_str_radix(hex.trim(), 16).ok())
-                })
-                .is_some_and(|mask| (mask & sigint_bit) != 0);
-            if ready_sig {
-                break;
-            }
-            if Instant::now() >= handler_deadline {
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
-                }
-                let _ = child.wait();
-                panic!("WhyChanged did not install SIGINT handler in time");
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
+    let handler_deadline = Instant::now() + Duration::from_secs(3);
+    while !wrapper_ready.exists() && Instant::now() < handler_deadline {
+        std::thread::sleep(Duration::from_millis(2));
     }
-    #[cfg(not(target_os = "linux"))]
-    std::thread::sleep(Duration::from_millis(50));
+    if !wrapper_ready.exists() {
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.wait();
+        panic!("WhyChanged did not install SIGINT handler in time");
+    }
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
     let exit_deadline = Instant::now() + Duration::from_secs(3);
     loop {
