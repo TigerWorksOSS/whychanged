@@ -27,7 +27,7 @@ fn label(text: &str) -> Option<String> {
     {
         return None;
     }
-    let mut words = text.trim_start().split_whitespace();
+    let mut words = text.split_whitespace();
     let mut first = words.next()?;
     if first == "command" {
         first = words.next()?;
