@@ -593,6 +593,34 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
 
 #[cfg(unix)]
 #[test]
+fn tracked_command_reads_terminal_and_returns_foreground_to_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("terminal-result");
+    let after = temp.path().join("shell-after");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "read value; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\nterminal-input\nbuiltin printf 'shell-ok' > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script),
+        shell_quote(&after.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+    assert_eq!(fs::read_to_string(after).unwrap(), "shell-ok");
+}
+
+#[cfg(unix)]
+#[test]
 fn interactive_fish_tracks_command_diff_preserves_handlers_status_and_is_idempotent() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
