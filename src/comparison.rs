@@ -115,8 +115,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                     None => new.working_tree_content_complete == Some(true),
                 },
             );
-        let coverage_lost = old.working_tree_content_complete == Some(true)
-            && new.working_tree_content_complete == Some(false)
+        let coverage_lost = new.working_tree_content_complete == Some(false)
             && old
                 .working_tree_content_fingerprints
                 .keys()
@@ -392,6 +391,14 @@ mod tests {
                 .any(|change| change.item == "working tree")
         );
         after.git.as_mut().unwrap().working_tree_content_complete = Some(false);
+        assert!(
+            compare(&before, &after)
+                .iter()
+                .any(|change| change.item == "working tree")
+        );
+        // Even when prior coverage was already incomplete, losing a recorded path
+        // still reports a working-tree change.
+        before.git.as_mut().unwrap().working_tree_content_complete = Some(false);
         assert!(
             compare(&before, &after)
                 .iter()
