@@ -112,7 +112,8 @@ pub fn print_execution(execution: &StoredExecution) {
         "failed"
     };
     println!(
-        "{} ({})  {}  {}  {} ms  exit {}",
+        "#{}  {} ({})  {}  {}  {} ms  exit {}",
+        execution.execution.id,
         format_time(execution.execution.started_at),
         format_age(
             execution.execution.started_at,

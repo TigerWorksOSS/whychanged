@@ -1062,6 +1062,67 @@ fn first_failed_execution_reports_missing_baseline() {
 
 #[cfg(unix)]
 #[test]
+fn diff_selects_an_earlier_success_and_rejects_unavailable_baselines() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let script = root.join("tracked.sh");
+    let run = ["run", "--", "sh", "tracked.sh"];
+    fs::write(&script, "exit 0").unwrap();
+    assert!(invoke(&data, &root, &run).status.success());
+    fs::write(root.join("Cargo.lock"), "changed").unwrap();
+    assert!(invoke(&data, &root, &run).status.success());
+    assert!(
+        invoke(&data, &root, &["run", "--", "sh", "-c", "exit 0"])
+            .status
+            .success()
+    );
+    fs::write(&script, "exit 4").unwrap();
+    assert_eq!(invoke(&data, &root, &run).status.code(), Some(4));
+
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let history: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    let id = |index: usize| {
+        history[index]["execution"]["execution"]["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let first = id(3).to_string();
+    let timeline = invoke(&data, &root, &["timeline"]);
+    assert!(String::from_utf8_lossy(&timeline.stdout).contains(&format!("#{first}  ")));
+
+    let default = invoke(&data, &root, &["diff", "--json"]);
+    assert!(default.status.success());
+    let default: serde_json::Value = serde_json::from_slice(&default.stdout).unwrap();
+    assert_eq!(default["baseline"]["execution"]["id"], id(2));
+
+    let selected = invoke(&data, &root, &["diff", "--json", "--baseline", &first]);
+    assert!(selected.status.success());
+    let selected: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
+    assert_eq!(selected["baseline"]["execution"]["id"], id(3));
+    assert!(selected["changes"].to_string().contains("Cargo.lock"));
+    assert!(!default["changes"].to_string().contains("Cargo.lock"));
+
+    for unavailable in [id(0), id(1), id(0) + 1] {
+        let output = invoke(
+            &data,
+            &root,
+            &["diff", "--json", "--baseline", &unavailable.to_string()],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("Baseline run #{unavailable} is unavailable"))
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
