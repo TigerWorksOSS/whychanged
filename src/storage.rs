@@ -266,6 +266,20 @@ impl Storage {
         Ok(row)
     }
 
+    pub(crate) fn executions_for_comparison(
+        &self,
+        before_id: i64,
+        after_id: i64,
+    ) -> Result<Vec<StoredExecution>> {
+        let mut statement = self.conn.prepare(
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.id IN (?1, ?2)",
+        )?;
+        let rows = statement.query_map(params![before_id, after_id], decode_stored)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn check(&self) -> Result<()> {
         self.conn.query_row("SELECT 1", [], |_| Ok(()))?;
         let integrity: String = self

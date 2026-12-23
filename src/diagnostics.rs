@@ -48,6 +48,13 @@ pub fn format_age(epoch_seconds: i64, now: i64) -> String {
 }
 
 pub fn print_changes(changes: &[Change]) {
+    print_comparison_changes(changes);
+    if !changes.is_empty() {
+        println!("These changes may be relevant to the failure.");
+    }
+}
+
+pub(crate) fn print_comparison_changes(changes: &[Change]) {
     if changes.is_empty() {
         println!("No environment changes were detected between these executions.");
         return;
@@ -93,7 +100,6 @@ pub fn print_changes(changes: &[Change]) {
         changes.len(),
         if changes.len() == 1 { "" } else { "s" }
     );
-    println!("These changes may be relevant to the failure.");
 }
 
 pub fn shorten(value: &str, max_chars: usize) -> String {
@@ -157,11 +163,7 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
         sanitize_text(&state.os),
         sanitize_text(&state.architecture)
     );
-    println!("Project root: {}", sanitize_text(&state.project_root));
-    println!(
-        "Working directory: {}",
-        sanitize_text(&state.working_directory)
-    );
+    print_snapshot_context(state);
     if let Some(git) = &state.git {
         println!(
             "Git: {} working tree",
@@ -201,6 +203,14 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
             }
         }
     }
+}
+
+pub(crate) fn print_snapshot_context(state: &snapshot::SnapshotState) {
+    println!("Project root: {}", sanitize_text(&state.project_root));
+    println!(
+        "Working directory: {}",
+        sanitize_text(&state.working_directory)
+    );
 }
 
 pub fn print_git_coverage_warning(incomplete: bool) {
