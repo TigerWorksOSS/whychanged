@@ -17,6 +17,17 @@ fn interactive_fish(
     path: &std::ffi::OsStr,
     commands: &str,
 ) -> (ExitStatus, Vec<u8>) {
+    interactive_fish_with_input_after(data_dir, cwd, path, commands, None)
+}
+
+#[cfg(unix)]
+fn interactive_fish_with_input_after(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    path: &std::ffi::OsStr,
+    commands: &str,
+    delayed_input: Option<(&std::path::Path, &str)>,
+) -> (ExitStatus, Vec<u8>) {
     use std::{
         ffi::CStr,
         io::Read,
@@ -92,10 +103,23 @@ fn interactive_fish(
         let _ = reader.read_to_end(&mut output);
         output
     });
+    let deadline = Instant::now() + Duration::from_secs(20);
     master_writer.write_all(commands.as_bytes()).unwrap();
+    if let Some((ready_path, input)) = delayed_input {
+        while !ready_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready_path.exists() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("interactive Fish terminal reader was not ready within 20 seconds");
+        }
+        master_writer.write_all(input.as_bytes()).unwrap();
+    }
     drop(master_writer);
 
-    let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -105,7 +129,11 @@ fn interactive_fish(
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.wait();
-            panic!("interactive Fish regression did not finish within 20 seconds");
+            let output = reader.join().unwrap();
+            panic!(
+                "interactive Fish regression did not finish within 20 seconds:\n{}",
+                String::from_utf8_lossy(&output)
+            );
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -728,17 +756,27 @@ fn tracked_pipeline_sibling_can_read_the_controlling_terminal() {
     let root = temp.path().join("project");
     let data = temp.path().join("data");
     let result = temp.path().join("pipeline-result");
+    let terminal_reader_ready = temp.path().join("terminal-reader-ready");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
+    let source = format!(
+        "sleep 1; touch {}; head -n 1",
+        sh_quote(&terminal_reader_ready.display().to_string())
+    );
     let commands = format!(
-        "/bin/sh -c {} | {} run -- /usr/bin/wc -c > {}\npipeline-input\nexit\n",
-        sh_quote("sleep 1; head -n 1"),
+        "/bin/sh -c {} | {} run -- /usr/bin/wc -c > {}\n",
+        sh_quote(&source),
         shell_quote(binary),
         shell_quote(&result.display().to_string())
     );
-    let (status, output) =
-        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    let (status, output) = interactive_fish_with_input_after(
+        &data,
+        &root,
+        &fish_path(temp.path(), binary),
+        &commands,
+        Some((&terminal_reader_ready, "pipeline-input\nexit\n")),
+    );
     assert!(status.success(), "{}", String::from_utf8_lossy(&output));
     assert_eq!(fs::read_to_string(result).unwrap().trim(), "15");
 }
@@ -1695,27 +1733,49 @@ fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
     let root = temp.path().join("project");
     let data = temp.path().join("data");
     let child_info = temp.path().join("child-info");
+    let grandchild_ready = temp.path().join("grandchild-ready");
+    let child_interrupted = temp.path().join("child-interrupted");
+    let grandchild_interrupted = temp.path().join("grandchild-interrupted");
+    let release_sibling = temp.path().join("release-sibling");
+    let sibling_survived = temp.path().join("sibling-survived");
     let wrapper_ready = temp.path().join("wrapper-ready");
     let status_file = temp.path().join("wrapper-status");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
+    let grandchild_script = format!(
+        "printf ready > {}; trap 'printf grandchild > {}; exit 143' TERM; sleep 30 & wait",
+        sh_quote(&grandchild_ready.display().to_string()),
+        sh_quote(&grandchild_interrupted.display().to_string())
+    );
     let child_script = format!(
-        "printf '%s %s' \"$$\" \"$PPID\" > {}; exec sleep 30",
-        sh_quote(&child_info.display().to_string())
+        "printf '%s %s' \"$$\" \"$PPID\" > {}; trap 'printf child > {}; exit 143' TERM; /bin/sh -c {} & wait",
+        sh_quote(&child_info.display().to_string()),
+        sh_quote(&child_interrupted.display().to_string()),
+        sh_quote(&grandchild_script)
     );
     let sender = format!(
-        "i=0; while {{ [ ! -s {} ] || [ ! -e {} ]; }} && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -s {} ] && [ -e {} ] || exit 12; set -- $(cat {}); [ \"$#\" -eq 2 ] || exit 13; kill -TERM \"$2\"",
+        "i=0; while {{ [ ! -s {} ] || [ ! -e {} ] || [ ! -e {} ]; }} && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -s {} ] && [ -e {} ] && [ -e {} ] || exit 12; set -- $(cat {}); [ \"$#\" -eq 2 ] || exit 13; kill -TERM \"$2\"; touch {}",
         sh_quote(&child_info.display().to_string()),
         sh_quote(&wrapper_ready.display().to_string()),
+        sh_quote(&grandchild_ready.display().to_string()),
         sh_quote(&child_info.display().to_string()),
         sh_quote(&wrapper_ready.display().to_string()),
-        sh_quote(&child_info.display().to_string())
+        sh_quote(&grandchild_ready.display().to_string()),
+        sh_quote(&child_info.display().to_string()),
+        sh_quote(&release_sibling.display().to_string())
+    );
+    let sibling_script = format!(
+        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; printf survived > {}",
+        sh_quote(&release_sibling.display().to_string()),
+        sh_quote(&release_sibling.display().to_string()),
+        sh_quote(&sibling_survived.display().to_string())
     );
     let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
     let commands = format!(
-        "/bin/sh -c {} &\nenv {} {} run -- /bin/sh -c {}\nbuiltin printf '%s' $status > {}\nexit\n",
+        "/bin/sh -c {} &\n/bin/sh -c {} | env {} {} run -- /bin/sh -c {}\nbuiltin printf '%s' $status > {}\nexit\n",
         sh_quote(&sender),
+        sh_quote(&sibling_script),
         shell_quote(&ready_assignment),
         shell_quote(binary),
         shell_quote(&child_script),
@@ -1725,6 +1785,12 @@ fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
         interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
     assert!(status.success(), "{}", String::from_utf8_lossy(&output));
     assert_eq!(fs::read_to_string(status_file).unwrap(), "143");
+    assert_eq!(fs::read_to_string(child_interrupted).unwrap(), "child");
+    assert_eq!(
+        fs::read_to_string(grandchild_interrupted).unwrap(),
+        "grandchild"
+    );
+    assert_eq!(fs::read_to_string(sibling_survived).unwrap(), "survived");
 
     let timeline: serde_json::Value =
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();

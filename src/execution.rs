@@ -122,9 +122,16 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             let _signal_guard = signal_guard;
             use std::os::unix::process::ExitStatusExt;
             loop {
+                if has_tty {
+                    forward_pending_wrapper_signals(child.id() as libc::pid_t);
+                }
                 let mut raw = 0;
-                let waited =
-                    unsafe { libc::waitpid(child.id() as libc::pid_t, &mut raw, libc::WUNTRACED) };
+                let options = libc::WUNTRACED | if has_tty { libc::WNOHANG } else { 0 };
+                let waited = unsafe { libc::waitpid(child.id() as libc::pid_t, &mut raw, options) };
+                if waited == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
                 if waited < 0 {
                     let error = std::io::Error::last_os_error();
                     if error.kind() == std::io::ErrorKind::Interrupted {
@@ -262,6 +269,9 @@ static TRACKED_CHILD_PID: std::sync::atomic::AtomicI32 = std::sync::atomic::Atom
 #[cfg(unix)]
 static FORWARD_SIGNALS_TO_CHILD_GROUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
+#[cfg(unix)]
+static PENDING_WRAPPER_SIGNALS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(unix)]
 extern "C" fn forward_signal_to_child(
@@ -285,11 +295,77 @@ extern "C" fn forward_signal_to_child(
         } else if signal_code <= 0 {
             // The child shares the shell's job group when a tty is present.
             // Kernel-generated tty signals already reach it; forward only
-            // process-directed signals sent to the wrapper itself.
-            unsafe {
-                libc::kill(child_pid, signal);
+            // process-directed signals sent to the wrapper itself. Defer this
+            // work until the wait loop can find the child's descendants.
+            let bit = match signal {
+                libc::SIGINT => 1,
+                libc::SIGTERM => 2,
+                libc::SIGHUP => 4,
+                _ => 0,
+            };
+            PENDING_WRAPPER_SIGNALS.fetch_or(bit, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn forward_pending_wrapper_signals(child_pid: libc::pid_t) {
+    let pending = PENDING_WRAPPER_SIGNALS.swap(0, std::sync::atomic::Ordering::Relaxed);
+    for (signal, bit) in [(libc::SIGINT, 1), (libc::SIGTERM, 2), (libc::SIGHUP, 4)] {
+        if pending & bit != 0 {
+            forward_signal_to_process_tree(child_pid, signal);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn forward_signal_to_process_tree(root_pid: libc::pid_t, signal: libc::c_int) {
+    use std::collections::HashMap;
+
+    let output = Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output();
+    let mut children_by_parent: HashMap<libc::pid_t, Vec<libc::pid_t>> = HashMap::new();
+    if let Ok(output) = output {
+        if output.status.success() {
+            for line in output.stdout.split(|byte| *byte == b'\n') {
+                let mut columns = line
+                    .split(|byte| byte.is_ascii_whitespace())
+                    .filter(|column| !column.is_empty());
+                let (Some(pid), Some(parent_pid)) = (columns.next(), columns.next()) else {
+                    continue;
+                };
+                let (Ok(pid), Ok(parent_pid)) = (
+                    std::str::from_utf8(pid)
+                        .unwrap_or_default()
+                        .parse::<libc::pid_t>(),
+                    std::str::from_utf8(parent_pid)
+                        .unwrap_or_default()
+                        .parse::<libc::pid_t>(),
+                ) else {
+                    continue;
+                };
+                children_by_parent.entry(parent_pid).or_default().push(pid);
             }
         }
+    }
+
+    let mut descendants = Vec::new();
+    let mut pending = vec![(root_pid, 0usize)];
+    while let Some((parent_pid, depth)) = pending.pop() {
+        if let Some(children) = children_by_parent.remove(&parent_pid) {
+            for child_pid in children {
+                descendants.push((child_pid, depth + 1));
+                pending.push((child_pid, depth + 1));
+            }
+        }
+    }
+    descendants.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    unsafe {
+        for (pid, _) in descendants {
+            libc::kill(pid, signal);
+        }
+        libc::kill(root_pid, signal);
     }
 }
 
@@ -300,6 +376,7 @@ impl ParentSignalGuard {
         forward_group: bool,
         handle_job_control: bool,
     ) -> std::io::Result<Self> {
+        PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
         TRACKED_CHILD_PID.store(child_pid as i32, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(forward_group, std::sync::atomic::Ordering::Relaxed);
         let mut forward: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -338,6 +415,7 @@ impl Drop for ParentSignalGuard {
     fn drop(&mut self) {
         TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(false, std::sync::atomic::Ordering::Relaxed);
+        PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             for (signal, old_action) in self.old_actions.iter().rev() {
                 libc::sigaction(*signal, old_action, std::ptr::null_mut());
