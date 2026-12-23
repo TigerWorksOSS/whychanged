@@ -242,21 +242,22 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
   typeset -g __whychanged_pending=''
   function __whychanged_preexec {
     __whychanged_pending=''
-    local cmd="$1"
-    while [[ "$cmd" == [[:space:]]* ]]; do cmd=${cmd#?}; done
-    local word=${cmd%%[ $'\t\n']*}
+    local cmd="$1" parsed="$1" command_wrapper=0
+    while [[ "$parsed" == [[:space:]]* ]]; do parsed=${parsed#?}; done
+    local word=${parsed%%[ $'\t\n']*}
     if [[ "$word" == command ]]; then
-      local remainder=${cmd#command}
+      command_wrapper=1
+      local remainder=${parsed#command}
       while [[ "$remainder" == [[:space:]]* ]]; do
         remainder=${remainder#?}
       done
       word=$remainder
       word=${word%%[ $'\t\n']*}
     fi
-    [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
+    [[ "$parsed" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
     local unquoted=${(Q)word}
     local name=${unquoted:t}
-    [[ "$unquoted" == "$name" ]] && (( ${+aliases[$unquoted]} || ${+functions[$unquoted]} )) && return
+    [[ "$word" == "$unquoted" && "$unquoted" == "$name" && $command_wrapper == 0 ]] && (( ${+aliases[$unquoted]} || ${+functions[$unquoted]} )) && return
     local dir=$PWD
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return

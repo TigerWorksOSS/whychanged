@@ -656,8 +656,8 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(
         timeline.as_array().unwrap().len(),
-        3,
-        "leading whitespace, quoted paths, and the final plain command should be recorded"
+        4,
+        "quoted executable, leading whitespace, quoted path, and plain commands should be recorded"
     );
     let key: [u8; 32] = fs::read(data.join("fingerprint.key"))
         .unwrap()
