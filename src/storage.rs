@@ -255,6 +255,17 @@ impl Storage {
         })
     }
 
+    pub fn execution_by_id(&self, project_id: &str, id: i64) -> Result<Option<StoredExecution>> {
+        let row = self.conn.query_row(
+            "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
+             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             WHERE e.project_id=?1 AND e.id=?2",
+            params![project_id, id],
+            decode_stored,
+        ).optional()?;
+        Ok(row)
+    }
+
     pub fn check(&self) -> Result<()> {
         self.conn.query_row("SELECT 1", [], |_| Ok(()))?;
         let integrity: String = self

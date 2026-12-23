@@ -46,7 +46,7 @@ WhyChanged passes the executable and argument vector to Rust's process API with 
 
 ## Implemented
 
-- `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
+- `init`, `run`, `status`, `diff`, `timeline`, `show`, and `doctor` commands, with JSON for diagnostic commands.
 - Automatic Zsh and Fish integrations via `whychanged shell init <shell>`, with per-project opt-in through `whychanged enable` and removal through `whychanged disable`.
 - Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
 - Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
@@ -56,6 +56,13 @@ WhyChanged passes the executable and argument vector to Rust's process API with 
 - Keyed fingerprints for a fixed set of environment variables, selected project files, command identity, working-directory identity, and Git working-tree details.
 - Targeted root-level file checks for common manifests, lockfiles, and tool-version files. File contents and raw environment values are not stored.
 - Fail-open command execution: if tracking is unavailable, WhyChanged reports the issue and still launches the requested command.
+
+### Inspect a recorded run
+
+Run `whychanged timeline` to find a run ID, then use `whychanged show <RUN_ID>`
+to inspect its recorded environment. Use `whychanged show <RUN_ID> --json` for
+the full stored execution and snapshot. Run IDs are looked up within the current
+project's retained history.
 
 ### Automatic shell tracking
 

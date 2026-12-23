@@ -145,6 +145,64 @@ pub fn print_execution(execution: &StoredExecution) {
     );
 }
 
+pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
+    let state = &snapshot.state;
+    println!(
+        "Snapshot {} captured {}",
+        snapshot.id,
+        format_time(snapshot.captured_at)
+    );
+    println!(
+        "Platform: {} ({})",
+        sanitize_text(&state.os),
+        sanitize_text(&state.architecture)
+    );
+    println!("Project root: {}", sanitize_text(&state.project_root));
+    println!(
+        "Working directory: {}",
+        sanitize_text(&state.working_directory)
+    );
+    if let Some(git) = &state.git {
+        println!(
+            "Git: {} working tree",
+            if git.clean { "clean" } else { "dirty" }
+        );
+        println!(
+            "  Branch: {}",
+            sanitize_text(git.branch.as_deref().unwrap_or("unavailable"))
+        );
+        println!(
+            "  Commit: {}",
+            sanitize_text(git.commit.as_deref().unwrap_or("unavailable"))
+        );
+        print_git_coverage_warning(git.working_tree_content_complete == Some(false));
+    } else {
+        println!("Git: no recorded state");
+    }
+    if !state.runtimes.is_empty() {
+        println!("Runtimes");
+        for (name, runtime) in &state.runtimes {
+            println!(
+                "  {}: {} ({})",
+                sanitize_text(name),
+                sanitize_text(&runtime.version),
+                sanitize_text(&runtime.executable)
+            );
+        }
+    }
+    for (heading, fingerprints) in [
+        ("Environment fingerprints", &state.environment),
+        ("Project file fingerprints", &state.files),
+    ] {
+        if !fingerprints.is_empty() {
+            println!("{heading}");
+            for (name, fingerprint) in fingerprints {
+                println!("  {}: {}", sanitize_text(name), sanitize_text(fingerprint));
+            }
+        }
+    }
+}
+
 pub fn print_git_coverage_warning(incomplete: bool) {
     if incomplete {
         println!("Git working-tree content coverage is incomplete for at least one run.");

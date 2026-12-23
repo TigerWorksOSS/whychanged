@@ -59,6 +59,12 @@ enum Commands {
         #[command(flatten)]
         filters: TimelineFilters,
     },
+    /// Show the recorded environment snapshot for a run ID from timeline.
+    Show {
+        run_id: i64,
+        #[arg(long)]
+        json: bool,
+    },
     /// Check installation, storage, project initialization, and relevant runtimes.
     Doctor {
         #[arg(long)]
@@ -188,6 +194,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             limit,
             filters,
         } => timeline(json, limit.clamp(1, 100), filters),
+        Commands::Show { run_id, json } => show(run_id, json),
         Commands::Doctor { json } => doctor(json),
     }
 }
@@ -566,6 +573,23 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
                 );
             }
         }
+    }
+    Ok(0)
+}
+
+fn show(run_id: i64, json: bool) -> Result<i32> {
+    let project = current_project()?;
+    let storage = Storage::open_default()?;
+    let run = storage.execution_by_id(&project.id, run_id)?.ok_or_else(|| {
+        crate::WhyChangedError::Message(format!(
+            "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
+        ))
+    })?;
+    if json {
+        print_json(&run)?;
+    } else {
+        diagnostics::print_execution(&run);
+        diagnostics::print_snapshot(&run.snapshot);
     }
     Ok(0)
 }
