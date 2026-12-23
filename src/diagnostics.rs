@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::{collections::BTreeMap, io::IsTerminal};
 
 use crate::{comparison::Change, snapshot, storage::StoredExecution};
 
@@ -52,25 +52,41 @@ pub fn print_changes(changes: &[Change]) {
         println!("No environment changes were detected between these executions.");
         return;
     }
-    println!("{}", heading("Environment changes"));
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
     for change in changes {
-        let before_after = match (&change.before, &change.after) {
-            (Some(before), Some(after)) if change.category == "runtime" => {
-                format!("{} -> {}", shorten(before, 28), shorten(after, 28))
-            }
-            (Some(_), None) => "removed".to_owned(),
-            (None, Some(_)) => "added".to_owned(),
-            (Some(before), Some(after)) if change.category == "git" => {
-                format!("{before} -> {after}")
-            }
-            (Some(_), Some(after)) => after.clone(),
-            (None, None) => "changed".to_owned(),
+        let label = match change.category.as_str() {
+            "runtime" => "Runtime",
+            "dependency/configuration" => "Project files",
+            "git" => "Git state",
+            "environment" => "Environment",
+            "platform" => "Platform",
+            category => category,
         };
-        println!(
-            "  {:<24} {}",
-            shorten(&change.item, 24),
-            shorten(&before_after, 52)
-        );
+        groups.entry(label).or_default().push(change);
+    }
+
+    println!("{}", heading("Detected changes"));
+    for (label, group) in groups {
+        println!("\n{}", heading(&sanitize_text(label)));
+        for change in group {
+            let before_after = match (&change.before, &change.after) {
+                (Some(before), Some(after)) if change.category == "runtime" => {
+                    format!("{} -> {}", shorten(before, 28), shorten(after, 28))
+                }
+                (Some(_), None) => "removed".to_owned(),
+                (None, Some(_)) => "added".to_owned(),
+                (Some(before), Some(after)) if change.category == "git" => {
+                    format!("{before} -> {after}")
+                }
+                (Some(_), Some(after)) => after.clone(),
+                (None, None) => "changed".to_owned(),
+            };
+            println!(
+                "  {:<24} {}",
+                shorten(&change.item, 24),
+                shorten(&before_after, 52)
+            );
+        }
     }
     println!(
         "\n{} change{} detected.",
@@ -112,7 +128,8 @@ pub fn print_execution(execution: &StoredExecution) {
         "failed"
     };
     println!(
-        "{} ({})  {}  {}  {} ms  exit {}",
+        "#{}  {} ({})  {}  {}  {} ms  exit {}",
+        execution.execution.id,
         format_time(execution.execution.started_at),
         format_age(
             execution.execution.started_at,
@@ -126,6 +143,64 @@ pub fn print_execution(execution: &StoredExecution) {
             .exit_code
             .map_or_else(|| "signal".into(), |code| code.to_string()),
     );
+}
+
+pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
+    let state = &snapshot.state;
+    println!(
+        "Snapshot {} captured {}",
+        snapshot.id,
+        format_time(snapshot.captured_at)
+    );
+    println!(
+        "Platform: {} ({})",
+        sanitize_text(&state.os),
+        sanitize_text(&state.architecture)
+    );
+    println!("Project root: {}", sanitize_text(&state.project_root));
+    println!(
+        "Working directory: {}",
+        sanitize_text(&state.working_directory)
+    );
+    if let Some(git) = &state.git {
+        println!(
+            "Git: {} working tree",
+            if git.clean { "clean" } else { "dirty" }
+        );
+        println!(
+            "  Branch: {}",
+            sanitize_text(git.branch.as_deref().unwrap_or("unavailable"))
+        );
+        println!(
+            "  Commit: {}",
+            sanitize_text(git.commit.as_deref().unwrap_or("unavailable"))
+        );
+        print_git_coverage_warning(git.working_tree_content_complete == Some(false));
+    } else {
+        println!("Git: no recorded state");
+    }
+    if !state.runtimes.is_empty() {
+        println!("Runtimes");
+        for (name, runtime) in &state.runtimes {
+            println!(
+                "  {}: {} ({})",
+                sanitize_text(name),
+                sanitize_text(&runtime.version),
+                sanitize_text(&runtime.executable)
+            );
+        }
+    }
+    for (heading, fingerprints) in [
+        ("Environment fingerprints", &state.environment),
+        ("Project file fingerprints", &state.files),
+    ] {
+        if !fingerprints.is_empty() {
+            println!("{heading}");
+            for (name, fingerprint) in fingerprints {
+                println!("  {}: {}", sanitize_text(name), sanitize_text(fingerprint));
+            }
+        }
+    }
 }
 
 pub fn print_git_coverage_warning(incomplete: bool) {

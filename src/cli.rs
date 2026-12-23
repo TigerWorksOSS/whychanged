@@ -42,8 +42,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Compare the latest failed execution to its most recent successful baseline.
+    /// Compare the latest failed execution to a successful baseline.
     Diff {
+        /// ID of an earlier successful run of the same command in this directory.
+        #[arg(long, value_name = "ID", value_parser = clap::value_parser!(i64).range(1..))]
+        baseline: Option<i64>,
         #[arg(long)]
         json: bool,
     },
@@ -53,6 +56,12 @@ enum Commands {
         json: bool,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+    },
+    /// Show the recorded environment snapshot for a run ID from timeline.
+    Show {
+        run_id: i64,
+        #[arg(long)]
+        json: bool,
     },
     /// Check installation, storage, project initialization, and relevant runtimes.
     Doctor {
@@ -172,8 +181,9 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         }
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
-        Commands::Diff { json } => diff(json),
+        Commands::Diff { json, baseline } => diff(json, baseline),
         Commands::Timeline { json, limit } => timeline(json, limit.clamp(1, 100)),
+        Commands::Show { run_id, json } => show(run_id, json),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
         }
@@ -381,15 +391,25 @@ fn status(json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn diff(json: bool) -> Result<i32> {
+fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
     let cwd_key = privacy::cwd_fingerprint(&storage.key, &project.relative_cwd);
     let latest = storage.latest(&project.id, Some(&cwd_key))?;
-    let baseline = match &latest {
-        Some(latest) if !latest.execution.succeeded() => {
+    let baseline = match (&latest, baseline_id) {
+        (Some(latest), None) if !latest.execution.succeeded() => {
             storage.baseline_for(&latest.execution, &project.id)?
         }
+        (Some(latest), Some(id)) if !latest.execution.succeeded() => {
+            Some(storage.find_baseline(&latest.execution, &project.id, Some(id))?.ok_or_else(
+                || crate::WhyChangedError::Message(format!(
+                    "Baseline run #{id} is unavailable. Use 'whychanged timeline' to find a retained successful run before the failure for the same command in this working directory."
+                ))
+            )?)
+        }
+        (_, Some(_)) => return Err(crate::WhyChangedError::Message(
+            "No latest failed execution in this working directory to compare with the selected baseline.".into()
+        )),
         _ => None,
     };
     let changes = match (&latest, &baseline) {
@@ -443,8 +463,12 @@ fn diff(json: bool) -> Result<i32> {
                     "Command: {}",
                     diagnostics::shorten(&latest.execution.command_label, 32)
                 );
+                let label = match baseline_id {
+                    Some(id) => format!("Selected successful run #{id}"),
+                    None => "Last successful run".into(),
+                };
                 println!(
-                    "Last successful run: {} ({})",
+                    "{label}: {} ({})",
                     diagnostics::format_time(baseline.execution.started_at),
                     diagnostics::format_age(
                         baseline.execution.started_at,
@@ -511,6 +535,23 @@ fn timeline(json: bool, limit: usize) -> Result<i32> {
                 );
             }
         }
+    }
+    Ok(0)
+}
+
+fn show(run_id: i64, json: bool) -> Result<i32> {
+    let project = current_project()?;
+    let storage = Storage::open_default()?;
+    let run = storage.execution_by_id(&project.id, run_id)?.ok_or_else(|| {
+        crate::WhyChangedError::Message(format!(
+            "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
+        ))
+    })?;
+    if json {
+        print_json(&run)?;
+    } else {
+        diagnostics::print_execution(&run);
+        diagnostics::print_snapshot(&run.snapshot);
     }
     Ok(0)
 }

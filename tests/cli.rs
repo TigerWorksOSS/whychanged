@@ -1346,6 +1346,37 @@ fn init_run_preserve_output_and_exit_status_then_expose_json_history() {
     let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
     assert_eq!(value.as_array().unwrap().len(), 2);
 
+    let first_run = &value[1]["execution"];
+    let run_id = first_run["execution"]["id"].as_i64().unwrap().to_string();
+    let history = invoke(&data, &root, &["timeline"]);
+    assert!(String::from_utf8_lossy(&history.stdout).contains(&format!("#{run_id} ")));
+
+    let show = invoke(&data, &root, &["show", &run_id, "--json"]);
+    assert!(show.status.success());
+    let snapshot: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(&snapshot, first_run);
+    assert_eq!(snapshot["execution"]["exit_code"], 0);
+    assert!(!String::from_utf8_lossy(&show.stdout).contains("whychanged-test-argument-secret"));
+
+    let show = invoke(&data, &root, &["show", &run_id]);
+    assert!(show.status.success());
+    let output = String::from_utf8_lossy(&show.stdout);
+    assert!(output.contains(&format!("#{run_id} ")));
+    assert!(output.contains("Platform:"));
+    assert!(output.contains("Working directory:"));
+
+    let other = temp.path().join("other-project");
+    fs::create_dir(&other).unwrap();
+    assert!(invoke(&data, &other, &["init"]).status.success());
+    for (directory, missing_id) in [(&root, "9223372036854775807"), (&other, run_id.as_str())] {
+        let missing = invoke(&data, directory, &["show", missing_id, "--json"]);
+        assert_eq!(missing.status.code(), Some(2));
+        assert!(missing.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains(&format!(
+            "Run {missing_id} was not found in this project's retained history"
+        )));
+    }
+
     let doctor = invoke(&data, &root, &["doctor", "--json"]);
     assert!(doctor.status.success());
     let value: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
@@ -1424,6 +1455,67 @@ fn first_failed_execution_reports_missing_baseline() {
     let value: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
     assert!(value["latest"].is_object());
     assert!(value["baseline"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn diff_selects_an_earlier_success_and_rejects_unavailable_baselines() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let script = root.join("tracked.sh");
+    let run = ["run", "--", "sh", "tracked.sh"];
+    fs::write(&script, "exit 0").unwrap();
+    assert!(invoke(&data, &root, &run).status.success());
+    fs::write(root.join("Cargo.lock"), "changed").unwrap();
+    assert!(invoke(&data, &root, &run).status.success());
+    assert!(
+        invoke(&data, &root, &["run", "--", "sh", "-c", "exit 0"])
+            .status
+            .success()
+    );
+    fs::write(&script, "exit 4").unwrap();
+    assert_eq!(invoke(&data, &root, &run).status.code(), Some(4));
+
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let history: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    let id = |index: usize| {
+        history[index]["execution"]["execution"]["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let first = id(3).to_string();
+    let timeline = invoke(&data, &root, &["timeline"]);
+    assert!(String::from_utf8_lossy(&timeline.stdout).contains(&format!("#{first}  ")));
+
+    let default = invoke(&data, &root, &["diff", "--json"]);
+    assert!(default.status.success());
+    let default: serde_json::Value = serde_json::from_slice(&default.stdout).unwrap();
+    assert_eq!(default["baseline"]["execution"]["id"], id(2));
+
+    let selected = invoke(&data, &root, &["diff", "--json", "--baseline", &first]);
+    assert!(selected.status.success());
+    let selected: serde_json::Value = serde_json::from_slice(&selected.stdout).unwrap();
+    assert_eq!(selected["baseline"]["execution"]["id"], id(3));
+    assert!(selected["changes"].to_string().contains("Cargo.lock"));
+    assert!(!default["changes"].to_string().contains("Cargo.lock"));
+
+    for unavailable in [id(0), id(1), id(0) + 1] {
+        let output = invoke(
+            &data,
+            &root,
+            &["diff", "--json", "--baseline", &unavailable.to_string()],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("Baseline run #{unavailable} is unavailable"))
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1510,6 +1602,22 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["category"], "dependency/configuration");
     assert_eq!(changes[0]["item"], "Cargo.lock");
+
+    let combined_failure = run(Some(changed_language));
+    assert_eq!(combined_failure.status.code(), Some(1));
+    let diff = invoke(&data, &root, &["diff"]);
+    assert!(diff.status.success());
+    for output in [combined_failure, diff] {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains("\nEnvironment\n  LANG"));
+        assert!(stdout.contains("\nProject files\n  Cargo.lock"));
+        assert!(stdout.contains("\n2 changes detected."));
+        assert!(!stdout.contains("\nRuntime\n"));
+    }
+    let changes = diff_changes();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0]["item"], "Cargo.lock");
+    assert_eq!(changes[1]["item"], "LANG");
 }
 
 #[cfg(unix)]
@@ -2041,7 +2149,7 @@ fn help_and_version_are_available_without_project_initialization() {
     assert!(String::from_utf8_lossy(&help.stdout).contains("It worked yesterday. What changed?"));
     let version = invoke(&data, temp.path(), &["--version"]);
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains("whychanged 0.1.0"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains("whychanged 0.1.1"));
 }
 
 #[test]

@@ -22,20 +22,31 @@ Command: cargo
 Last successful run: 2026-12-20 10:00:00 UTC (2h ago)
 Latest run: failed (exit 101)
 
-Environment changes
-  rustc                    1.91.0 -> 1.92.0
-  Cargo.lock               changed
+Detected changes
+
+Environment
   PATH                     fingerprint changed
+
+Project files
+  Cargo.lock               changed
+
+Runtime
+  rustc                    1.91.0 -> 1.92.0
 
 3 changes detected.
 These changes may be relevant to the failure.
 ```
 
+Use `whychanged timeline` to find a run ID, then pass it to `whychanged diff --baseline <ID>`.
+The selected run must still be retained and must have succeeded before the failure for the same
+command in the same project and working directory. Omit `--baseline` to use the most recent
+matching success.
+
 WhyChanged passes the executable and argument vector to Rust's process API with inherited terminal streams; it does not construct a shell command string. Rust may route Windows `.cmd` and `.bat` files through `cmd.exe`, which has different argument parsing and has not been verified by WhyChanged. The CLI does not capture output or run in the background. A failed tracked command keeps its original exit status and may be followed by a deterministic comparison of relevant environment metadata. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` it receives to the direct child and records the child's resulting status.
 
 ## Implemented
 
-- `init`, `run`, `status`, `diff`, `timeline`, and `doctor` commands, with JSON for diagnostic commands.
+- `init`, `run`, `status`, `diff`, `timeline`, `show`, and `doctor` commands, with JSON for diagnostic commands.
 - Automatic Zsh and Fish integrations via `whychanged shell init <shell>`, with per-project opt-in through `whychanged enable` and removal through `whychanged disable`.
 - Git roots and worktrees are identified by their canonical checkout path. Non-Git folders use a small `.whychanged/project` marker; nested directories resolve to that marker.
 - Local SQLite history in the operating system's application data directory, with a schema version, indexes, snapshot deduplication, and configurable retention.
@@ -45,6 +56,13 @@ WhyChanged passes the executable and argument vector to Rust's process API with 
 - Keyed fingerprints for a fixed set of environment variables, selected project files, command identity, working-directory identity, and Git working-tree details.
 - Targeted root-level file checks for common manifests, lockfiles, and tool-version files. File contents and raw environment values are not stored.
 - Fail-open command execution: if tracking is unavailable, WhyChanged reports the issue and still launches the requested command.
+
+### Inspect a recorded run
+
+Run `whychanged timeline` to find a run ID, then use `whychanged show <RUN_ID>`
+to inspect its recorded environment. Use `whychanged show <RUN_ID> --json` for
+the full stored execution and snapshot. Run IDs are looked up within the current
+project's retained history.
 
 ### Automatic shell tracking
 
