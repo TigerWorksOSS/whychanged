@@ -605,7 +605,7 @@ fn background_resume_keeps_terminal_with_shell_after_child_exits() {
     assert!(invoke(&data, &root, &["init"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
-        "{} run -- /bin/sh -c 'kill -STOP $$; exit 0'\nbg\nsleep 1\nread -l value\nterminal-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        "{} run -- /bin/sh -c 'kill -TSTP 0; exit 0'\nbg\nsleep 1\nread -l value\nterminal-input\nbuiltin printf '%s' $value > {}\nexit\n",
         shell_quote(binary),
         shell_quote(&result.display().to_string())
     );
@@ -648,15 +648,27 @@ fn running_background_job_can_be_foregrounded_before_terminal_read() {
     let data = temp.path().join("data");
     let result = temp.path().join("result");
     let shell_result = temp.path().join("shell-result");
+    let child_pid = temp.path().join("child-pid");
+    let release_child = temp.path().join("release-child");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let script = format!(
-        "sleep 2; read value < /dev/tty; printf '%s' \"$value\" > {}",
+        "printf '%s' \"$$\" > {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 9; read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&release_child.display().to_string()),
+        sh_quote(&release_child.display().to_string()),
         sh_quote(&result.display().to_string())
     );
+    let foreground_handshake = format!(
+        "i=0; while [ ! -s {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; pid=$(cat {}); i=0; while [ \"$i\" -lt 500 ]; do pgid=$(ps -o pgid= -p \"$pid\" | tr -d '[:space:]'); tpgid=$(ps -o tpgid= -p \"$pid\" | tr -d '[:space:]'); if [ -n \"$pgid\" ] && [ \"$pgid\" = \"$tpgid\" ]; then touch {}; exit 0; fi; sleep 0.01; i=$((i + 1)); done; exit 10",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&release_child.display().to_string())
+    );
     let commands = format!(
-        "{} run -- /bin/sh -c {} &\nsleep 1\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        "/bin/sh -c {} &\n{} run -- /bin/sh -c {} &\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        sh_quote(&foreground_handshake),
         shell_quote(binary),
         shell_quote(&script),
         shell_quote(&shell_result.display().to_string())
@@ -679,7 +691,7 @@ fn tracked_stopped_job_can_be_resumed_in_foreground() {
     assert!(invoke(&data, &root, &["init"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let script = format!(
-        "kill -STOP $$; printf resumed > {}",
+        "kill -TSTP 0; printf resumed > {}",
         sh_quote(&result.display().to_string())
     );
     let commands = format!(
@@ -691,6 +703,28 @@ fn tracked_stopped_job_can_be_resumed_in_foreground() {
         interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
     assert!(status.success(), "{}", String::from_utf8_lossy(&output));
     assert_eq!(fs::read_to_string(result).unwrap(), "resumed");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_pipeline_sibling_can_read_the_controlling_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("pipeline-result");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "/bin/sh -c {} | {} run -- /usr/bin/wc -c > {}\npipeline-input\nexit\n",
+        sh_quote("sleep 1; head -n 1"),
+        shell_quote(binary),
+        shell_quote(&result.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap().trim(), "15");
 }
 
 #[cfg(unix)]
