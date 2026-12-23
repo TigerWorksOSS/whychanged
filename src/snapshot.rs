@@ -1435,6 +1435,63 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn oversized_untracked_probe_preserves_tracked_content_fingerprints() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let git = find_executable("git").unwrap();
+        let git_in_repo = |args: &[&str]| {
+            assert!(
+                Command::new(&git)
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git_in_repo(&["init", "-q", "--template="]);
+        let tracked = root.join("tracked.txt");
+        fs::write(&tracked, "index\n").unwrap();
+        git_in_repo(&["add", "tracked.txt"]);
+        fs::write(&tracked, "first\n").unwrap();
+        fs::write(root.join("untracked.txt"), "untracked\n").unwrap();
+
+        let wrapper = dir.path().join("git-wrapper");
+        let quoted_git = git.to_string_lossy().replace('\'', "'\\''");
+        let output_bytes = MAX_PROBE_OUTPUT_BYTES + 1;
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nfor arg do\n  case \"$arg\" in\n    --others|--untracked-files=all) exec /usr/bin/head -c {output_bytes} /dev/zero ;;\n  esac\ndone\nexec '{quoted_git}' \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let key = [13; 32];
+        let first = git_state_with_config(&root, &key, &wrapper, b"").unwrap();
+        fs::write(&tracked, "later\n").unwrap();
+        let second = git_state_with_config(&root, &key, &wrapper, b"").unwrap();
+        let tracked_key = blake3::keyed_hash(&key, b"tracked.txt")
+            .to_hex()
+            .to_string();
+        assert_eq!(
+            first.working_tree_status_fingerprint,
+            second.working_tree_status_fingerprint
+        );
+        assert_eq!(first.working_tree_content_complete, Some(false));
+        assert_eq!(second.working_tree_content_complete, Some(false));
+        assert_ne!(
+            first.working_tree_content_fingerprints[&tracked_key],
+            second.working_tree_content_fingerprints[&tracked_key]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn git_status_is_skipped_when_configured_filters_could_execute_shell_commands() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("repo");
