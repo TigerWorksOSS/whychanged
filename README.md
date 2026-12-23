@@ -26,7 +26,16 @@ handling remains outside the verified usage described here.
 See the [latest release](https://github.com/TigerWorksOSS/whychanged/releases/latest)
 and [artifact list](docs/releasing.md).
 
-To install from source with Rust 1.85 or newer and a C compiler:
+On Windows, macOS, or Linux, you can also install from crates.io. This
+builds locally and requires Rust 1.85 or newer and a C compiler (MSVC
+Build Tools for the Windows MSVC toolchain).
+
+```sh
+cargo install whychanged --locked
+whychanged --version
+```
+
+To build from the latest repository source:
 
 ```sh
 git clone https://github.com/TigerWorksOSS/whychanged.git
