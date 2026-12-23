@@ -110,6 +110,7 @@ struct StatusReport {
     latest: Option<StoredExecution>,
     successful_baseline_available: bool,
     automatic_tracking: bool,
+    tracking_commands: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -248,7 +249,6 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
     local name=${word:t}
     [[ "$word" == "$name" ]] && (( ${+aliases[$word]} || ${+functions[$word]} )) && return
-    case $name in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
     local dir=$PWD
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return
@@ -290,12 +290,8 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
     test (count $__whychanged_words) -gt 1; or return 0
     set -l __whychanged_word "$__whychanged_words[2]"
     set -l __whychanged_name "$__whychanged_word"
-    if not contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just
-      if not string match -q '*/*' -- "$__whychanged_word"
-        return 0
-      end
+    if string match -q '*/*' -- "$__whychanged_word"
       set __whychanged_name (path basename -- "$__whychanged_word")
-      contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just; or return 0
     end
     if string match -rq '[^A-Za-z0-9_./:=+, \t-]' -- "$__whychanged_command"
       return 0
@@ -379,6 +375,7 @@ fn status(json: bool) -> Result<i32> {
         latest,
         successful_baseline_available: baseline,
         automatic_tracking: project::automatic_enabled(&project.root),
+        tracking_commands: project::tracking_commands(&project.root)?,
     };
     if json {
         print_json(&report)?;
@@ -397,6 +394,14 @@ fn status(json: bool) -> Result<i32> {
                 "disabled"
             }
         );
+        if report.tracking_commands.is_empty() {
+            println!("Automatic tracking commands: none");
+        } else {
+            println!(
+                "Automatic tracking commands: {}",
+                report.tracking_commands.join(", ")
+            );
+        }
         if let Some(latest) = &report.latest {
             println!(
                 "Latest: {} ({}) — {} (exit {})",
