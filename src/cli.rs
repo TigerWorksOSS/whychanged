@@ -1,6 +1,6 @@
 use std::{ffi::OsString, path::PathBuf};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::{
@@ -56,6 +56,8 @@ enum Commands {
         json: bool,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[command(flatten)]
+        filters: TimelineFilters,
     },
     /// Show the recorded environment snapshot for a run ID from timeline.
     Show {
@@ -116,6 +118,32 @@ struct DiffReport {
     baseline: Option<StoredExecution>,
     changes: Vec<Change>,
     git_content_coverage_incomplete: bool,
+}
+
+#[derive(Debug, Default, PartialEq, Args, Serialize)]
+struct TimelineFilters {
+    /// Search the stored command identity or display label (ASCII case-insensitive).
+    #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    command: Option<String>,
+    /// Filter by execution result.
+    #[arg(long, value_enum)]
+    result: Option<TimelineResult>,
+    /// Include executions on or after this UTC date (YYYY-MM-DD).
+    #[arg(long)]
+    since: Option<String>,
+    /// Include executions on or before this UTC date (YYYY-MM-DD).
+    #[arg(long)]
+    until: Option<String>,
+    /// Include only executions with detected changes from a successful baseline.
+    #[arg(long)]
+    changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, ValueEnum, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TimelineResult {
+    Success,
+    Failure,
 }
 
 #[derive(Serialize)]
@@ -182,7 +210,11 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
         Commands::Diff { json, baseline } => diff(json, baseline),
-        Commands::Timeline { json, limit } => timeline(json, limit.clamp(1, 100)),
+        Commands::Timeline {
+            json,
+            limit,
+            filters,
+        } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
@@ -487,12 +519,41 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
     Ok(0)
 }
 
-fn timeline(json: bool, limit: usize) -> Result<i32> {
+fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
-    let executions = storage.timeline(&project.id, limit)?;
-    let mut items = Vec::with_capacity(executions.len());
-    for execution in executions {
+    let active = filters != TimelineFilters::default();
+    let since = filters
+        .since
+        .as_deref()
+        .map(|date| storage.timeline_date(date))
+        .transpose()?;
+    let until = filters
+        .until
+        .as_deref()
+        .map(|date| storage.timeline_date(date))
+        .transpose()?;
+    if matches!((since, until), (Some(since), Some(until)) if since > until) {
+        return Err(crate::WhyChangedError::Message(
+            "--since must be on or before --until".into(),
+        ));
+    }
+    let command = filters.command.as_deref().map(str::to_ascii_lowercase);
+    let mut items = Vec::with_capacity(limit);
+    storage.visit_timeline(&project.id, (!active).then_some(limit), |execution| {
+        let record = &execution.execution;
+        if since.is_some_and(|start| record.started_at < start)
+            || until.is_some_and(|end| record.started_at >= end + 86_400)
+            || filters
+                .result
+                .is_some_and(|result| record.succeeded() != (result == TimelineResult::Success))
+            || command.as_ref().is_some_and(|query| {
+                !record.command_key.to_ascii_lowercase().contains(query)
+                    && !record.command_label.to_ascii_lowercase().contains(query)
+            })
+        {
+            return Ok(true);
+        }
         let baseline = if execution.execution.succeeded() {
             None
         } else {
@@ -508,14 +569,34 @@ fn timeline(json: bool, limit: usize) -> Result<i32> {
                 )
             })
             .unwrap_or_default();
+        if filters.changed && changes_from_successful_baseline.is_empty() {
+            return Ok(true);
+        }
         items.push(TimelineItem {
             execution,
             changes_from_successful_baseline,
             git_content_coverage_incomplete,
         });
+        Ok(items.len() < limit)
+    })?;
+    if json && active {
+        #[derive(Serialize)]
+        struct FilteredTimeline {
+            filters: TimelineFilters,
+            items: Vec<TimelineItem>,
+        }
+        print_json(&FilteredTimeline { filters, items })?;
+        return Ok(0);
     }
     if json {
         print_json(&items)?;
+        return Ok(0);
+    }
+    if active {
+        println!("Filters: {}", serde_json::to_string(&filters)?);
+    }
+    if active && items.is_empty() {
+        println!("No tracked executions match the filters.");
     } else if items.is_empty() {
         println!("No tracked executions yet.");
     } else {

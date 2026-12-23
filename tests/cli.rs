@@ -2191,6 +2191,113 @@ fn missing_child_executable_returns_127_and_is_recorded() {
 }
 
 #[test]
+fn timeline_filters_retained_history_before_limiting_results() {
+    use whychanged::{
+        project,
+        snapshot::SnapshotState,
+        storage::{NewExecution, Storage},
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    let project = project::initialize(&root).unwrap();
+    let mut storage = Storage::open(&data).unwrap();
+    let before = SnapshotState {
+        os: "test".into(),
+        architecture: "test".into(),
+        project_root: "project".into(),
+        working_directory: "project".into(),
+        runtimes: Default::default(),
+        environment: Default::default(),
+        files: Default::default(),
+        git: None,
+    };
+    let mut after = before.clone();
+    after
+        .files
+        .insert("Cargo.lock".into(), "fingerprint".into());
+    let mut save = |key, label, state, exit_code, started_at| {
+        storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: key,
+                    command_label: label,
+                    cwd_key: "cwd",
+                    state,
+                    duration_ms: 1,
+                    exit_code,
+                    started_at,
+                },
+            )
+            .unwrap();
+    };
+    let start = 3_981_312_000; // 2096-02-29 (keeps fixture within retention) 00:00 UTC
+    save("identity", "cargo", &before, Some(0), start - 1);
+    save("identity", "cargo", &after, None, start + 86_399);
+    save("identity", "cargo", &after, Some(1), start + 86_400);
+    for _ in 0..101 {
+        save("other", "other", &before, Some(0), start + 86_400);
+    }
+
+    let filters = [
+        "timeline",
+        "--command",
+        "CARGO",
+        "--result",
+        "failure",
+        "--since",
+        "2096-02-29",
+        "--until",
+        "2096-02-29",
+        "--changed",
+        "--limit",
+        "1",
+    ];
+    let text = invoke(&data, &root, &filters);
+    assert!(text.status.success());
+    let stdout = String::from_utf8(text.stdout).unwrap();
+    assert!(stdout.contains("Filters:"));
+    assert!(stdout.contains("1 environment change"));
+
+    let mut json_args = filters.to_vec();
+    json_args.push("--json");
+    let json = invoke(&data, &root, &json_args);
+    assert!(json.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["filters"]["command"], "CARGO");
+    assert_eq!(report["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["items"][0]["execution"]["execution"]["started_at"],
+        start + 86_399
+    );
+
+    let success = invoke(
+        &data,
+        &root,
+        &[
+            "timeline",
+            "--command",
+            "identity",
+            "--result",
+            "success",
+            "--json",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_slice(&success.stdout).unwrap();
+    assert_eq!(report["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["items"][0]["execution"]["execution"]["started_at"],
+        start - 1
+    );
+
+    let invalid = invoke(&data, &root, &["timeline", "--since", "2023-02-29"]);
+    assert!(!invalid.status.success());
+}
+
+#[test]
 fn shell_check_explains_rejections_without_recording_input() {
     let project = tempfile::tempdir().unwrap();
     let data = tempfile::tempdir().unwrap();

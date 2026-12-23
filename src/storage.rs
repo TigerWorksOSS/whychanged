@@ -213,14 +213,46 @@ impl Storage {
     }
 
     pub fn timeline(&self, project_id: &str, limit: usize) -> Result<Vec<StoredExecution>> {
+        let mut executions = Vec::new();
+        self.visit_timeline(project_id, Some(limit), |execution| {
+            executions.push(execution);
+            Ok(true)
+        })?;
+        Ok(executions)
+    }
+
+    pub(crate) fn visit_timeline(
+        &self,
+        project_id: &str,
+        limit: Option<usize>,
+        mut visit: impl FnMut(StoredExecution) -> Result<bool>,
+    ) -> Result<()> {
         let mut statement = self.conn.prepare(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
              s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 ORDER BY e.id DESC LIMIT ?2",
         )?;
-        let rows = statement.query_map(params![project_id, limit as i64], decode_stored)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        let rows = statement.query_map(
+            params![project_id, limit.map_or(-1, |limit| limit as i64)],
+            decode_stored,
+        )?;
+        for row in rows {
+            if !visit(row?)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn timeline_date(&self, date: &str) -> Result<i64> {
+        let epoch = self.conn.query_row(
+            "SELECT CASE WHEN length(?1) = 10 AND date(?1, '+0 days') = ?1 THEN unixepoch(?1) END",
+            [date],
+            |row| row.get::<_, Option<i64>>(0),
+        )?;
+        epoch.ok_or_else(|| {
+            WhyChangedError::Message("expected a valid UTC date in YYYY-MM-DD format".into())
+        })
     }
 
     pub fn execution_by_id(&self, project_id: &str, id: i64) -> Result<Option<StoredExecution>> {
