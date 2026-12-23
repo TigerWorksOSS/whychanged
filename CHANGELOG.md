@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.1.0 — Unreleased
+## 0.1.1 — Unreleased
+
+- Fix working-tree fingerprints so repeated edits to already-dirty files are detected, and include untracked file contents in snapshots.
+- Keep tracked file fingerprints when untracked-file enumeration is incomplete, and avoid Git FSMonitor affecting the bounded probe.
+- Improve Zsh tracking for path-qualified commands and repeated spaces; expand cross-platform and shell integration coverage.
+- Preserve compatibility with snapshots created by v0.1.0.
+
+Contributors: TakkyTiggerTTT, TiggerTakkyTTT.
+
+## 0.1.0
 
 - Add opt-in per-project Zsh automatic command tracking and shell status integration.
 - Add opt-in per-project Fish automatic command tracking with native preexec/postexec events, conservative syntax filtering, and private pending execution records.
