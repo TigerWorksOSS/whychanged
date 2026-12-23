@@ -285,7 +285,7 @@ static FORWARD_SIGNALS_TO_CHILD_GROUP: std::sync::atomic::AtomicBool =
 #[cfg(unix)]
 static PENDING_WRAPPER_SIGNALS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
-#[cfg(unix)]
+#[cfg(all(unix, target_vendor = "apple"))]
 const PENDING_SIGINT_SENDER_SLOTS: usize = 8;
 #[cfg(all(unix, target_vendor = "apple"))]
 static PENDING_SIGINT_SENDERS: [std::sync::atomic::AtomicI32; PENDING_SIGINT_SENDER_SLOTS] =

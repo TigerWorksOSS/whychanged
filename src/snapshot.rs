@@ -311,7 +311,6 @@ fn run_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u
     run_bounded_with_git_lock_mode(program, args, timeout, false)
 }
 
-#[cfg(all(test, unix))]
 fn run_git_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     run_bounded_with_git_lock_mode(program, args, timeout, true)
 }
@@ -322,10 +321,18 @@ fn run_git_bounded_with_mask(
     timeout: Duration,
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<Vec<u8>> {
-    run_bounded_with_git_lock_mode_and_mask(program, args, timeout, true, child_signal_mask)
+    match child_signal_mask {
+        Some(child_signal_mask) => run_bounded_with_git_lock_mode_and_mask(
+            program,
+            args,
+            timeout,
+            true,
+            Some(child_signal_mask),
+        ),
+        None => run_git_bounded(program, args, timeout),
+    }
 }
 
-#[cfg(all(test, unix))]
 fn run_bounded_with_git_lock_mode(
     program: &Path,
     args: &[&str],
