@@ -702,7 +702,7 @@ fn git_state_with_config(
     status_hasher.update(working_tree.as_bytes());
     let mut content_fingerprints = BTreeMap::new();
     let mut metadata_fingerprints = BTreeMap::new();
-    // Hash tracked dirty file contents as well as status metadata. Porcelain
+    // Hash dirty and untracked file contents as well as status metadata. Porcelain
     // can stay identical across edits to a file that was already modified.
     let mut content_complete = true;
     if !working_tree.is_empty() {
@@ -720,7 +720,7 @@ fn git_state_with_config(
                 "status",
                 "--porcelain=v2",
                 "-z",
-                "--untracked-files=no",
+                "--untracked-files=all",
                 "--ignore-submodules=all",
             ],
             PROBE_TIMEOUT,
@@ -729,6 +729,14 @@ fn git_state_with_config(
         if let Some(output) = dirty_paths {
             let mut records = output.split(|byte| *byte == 0);
             while let Some(record) = records.next() {
+                if let Some(path) = record.strip_prefix(b"? ") {
+                    if path.is_empty() {
+                        content_complete = false;
+                    } else {
+                        paths.insert(path.to_vec());
+                    }
+                    continue;
+                }
                 let field_count = match record.first() {
                     Some(b'1') => 9,
                     Some(b'2') => {
@@ -791,6 +799,7 @@ fn git_state_with_config(
             let file = match opened {
                 Ok(file) => file,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    content_complete = false;
                     hasher.update(b"missing\0");
                     continue;
                 }
