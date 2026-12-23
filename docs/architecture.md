@@ -19,6 +19,7 @@ The database has a monotonically versioned schema using SQLite `PRAGMA user_vers
 - `projects` stores a project ID, its local root path, and first registration time.
 - `snapshots` stores deduplicated JSON snapshot metadata and a keyed content fingerprint.
 - `executions` stores project/snapshot references, keyed command and directory identities, a safe command label, timing, and exit status.
+- `retention_cleanup` stores the timestamp and execution counts by reason for the latest cleanup that removed executions.
 
 Indexes support latest project runs and same-command/same-directory baseline lookup. Each execution write and its retention pruning are transactional. SQLite has a busy timeout and WAL mode. Old executions are pruned by age and count, and all snapshots with no remaining execution are deleted, including after global pruning across projects. Defaults are 365 days, 1,000 executions per project, and 50,000 total executions, configurable with `WHICHANGED_RETENTION_DAYS`, `WHICHANGED_MAX_EXECUTIONS`, and `WHICHANGED_MAX_TOTAL_EXECUTIONS`. Empty project rows are capped at 10,000.
 

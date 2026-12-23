@@ -142,6 +142,14 @@ Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 list of additional supported probes. See [architecture](docs/architecture.md)
 and [local performance measurements](docs/performance.md).
 
+Run `whychanged retention` (or `whychanged retention --json`) to see the
+effective limits and count stored executions eligible for cleanup without
+deleting history. The counts apply the age limit across all projects, then
+the count limit for the current project, then the total count limit across
+all projects. Outside a project, the preview applies only the global limits.
+The report includes the last cleanup that removed executions, if recorded.
+Actual cleanup runs when a new execution is saved.
+
 ## Automatic shell tracking
 
 Optional hooks are available in interactive **Zsh** and **Fish**. Run the

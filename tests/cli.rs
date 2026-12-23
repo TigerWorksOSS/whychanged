@@ -244,6 +244,99 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         .unwrap()
 }
 
+#[test]
+fn retention_previews_existing_history_without_writing_and_reports_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let preview = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(args)
+            .current_dir(root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("WHICHANGED_RETENTION_DAYS", "1")
+            .env("WHICHANGED_MAX_EXECUTIONS", "1")
+            .env("WHICHANGED_MAX_TOTAL_EXECUTIONS", "2")
+            .output()
+            .unwrap()
+    };
+    let empty = preview(&["retention"]);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("Cleanup history: unavailable"));
+    assert!(!data.exists());
+
+    assert!(invoke(&data, root, &["init"]).status.success());
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    let project = whychanged::project::discover(root).unwrap();
+    let now = whychanged::snapshot::now_epoch_seconds();
+    db.execute("INSERT INTO projects VALUES ('other', '', 0)", [])
+        .unwrap();
+    for (project_id, timestamps) in [(&*project.id, [0, now, now]), ("other", [now, now, now])] {
+        db.execute(
+            "INSERT INTO snapshots(project_id, content_fingerprint, payload, captured_at)
+             VALUES (?1, 'fixture', '{}', 0)",
+            [project_id],
+        )
+        .unwrap();
+        let snapshot_id = db.last_insert_rowid();
+        for timestamp in timestamps {
+            db.execute(
+                "INSERT INTO executions(project_id, snapshot_id, command_key, command_label,
+                 cwd_key, started_at, duration_ms, exit_code)
+                 VALUES (?1, ?2, 'key', 'test', 'cwd', ?3, 0, 0)",
+                rusqlite::params![project_id, snapshot_id, timestamp],
+            )
+            .unwrap();
+        }
+    }
+    db.execute_batch("DROP TABLE retention_cleanup; PRAGMA user_version=2;")
+        .unwrap();
+
+    let json_preview = || {
+        let output = preview(&["retention", "--json"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let report = json_preview();
+    assert_eq!(
+        report["limits"],
+        serde_json::json!({"retention_days": 1, "max_executions": 1, "max_total_executions": 2})
+    );
+    assert_eq!(
+        report["eligible"],
+        serde_json::json!({"age": 1, "project_limit": 1, "total_limit": 2})
+    );
+    assert_eq!(report["eligible_total"], 4);
+    assert!(report["last_cleanup"].is_null());
+    let scalar = |sql| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(scalar("SELECT count(*) FROM executions"), 6);
+    assert_eq!(scalar("SELECT count(*) FROM snapshots"), 2);
+    assert_eq!(scalar("PRAGMA user_version"), 2);
+
+    #[cfg(unix)]
+    let run_args = ["run", "--", "sh", "-c", "exit 0"];
+    #[cfg(windows)]
+    let run_args = ["run", "--", "cmd.exe", "/C", "exit 0"];
+    let run = preview(&run_args);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(scalar("SELECT count(*) FROM executions"), 2);
+    let report = json_preview();
+    assert_eq!(report["eligible_total"], 0);
+    assert_eq!(
+        report["last_cleanup"]["removed"],
+        serde_json::json!({"age": 1, "project_limit": 2, "total_limit": 2})
+    );
+    assert!(report["last_cleanup"]["completed_at"].as_i64().unwrap() >= now);
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
