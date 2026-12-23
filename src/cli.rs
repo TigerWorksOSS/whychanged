@@ -65,6 +65,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Add, replace, or remove a local note on a retained run.
+    Annotate {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        run_id: i64,
+        /// Note text. Quote it if it contains spaces.
+        #[arg(required_unless_present = "remove")]
+        note: Option<String>,
+        /// Remove the note from this run.
+        #[arg(long, conflicts_with = "note")]
+        remove: bool,
+    },
     /// Check installation, storage, project initialization, and relevant runtimes.
     Doctor {
         #[arg(long)]
@@ -219,6 +230,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             filters,
         } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
+        Commands::Annotate { run_id, note, .. } => annotate(run_id, note.as_deref()),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
         }
@@ -641,11 +653,9 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
 fn show(run_id: i64, json: bool) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
-    let run = storage.execution_by_id(&project.id, run_id)?.ok_or_else(|| {
-        crate::WhyChangedError::Message(format!(
-            "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
-        ))
-    })?;
+    let run = storage
+        .execution_by_id(&project.id, run_id)?
+        .ok_or_else(|| missing_run(run_id))?;
     if json {
         print_json(&run)?;
     } else {
@@ -653,6 +663,32 @@ fn show(run_id: i64, json: bool) -> Result<i32> {
         diagnostics::print_snapshot(&run.snapshot);
     }
     Ok(0)
+}
+
+fn annotate(run_id: i64, note: Option<&str>) -> Result<i32> {
+    let note = note.map(str::trim);
+    if note == Some("") {
+        return Err(crate::WhyChangedError::Message(
+            "Annotation text must not be empty. Use --remove to clear it.".into(),
+        ));
+    }
+    let project = current_project()?;
+    let storage = Storage::open_default()?;
+    if !storage.set_annotation(&project.id, run_id, note)? {
+        return Err(missing_run(run_id));
+    }
+    if note.is_some() {
+        println!("Saved annotation for run #{run_id}.");
+    } else {
+        println!("Removed annotation from run #{run_id}.");
+    }
+    Ok(0)
+}
+
+fn missing_run(run_id: i64) -> crate::WhyChangedError {
+    crate::WhyChangedError::Message(format!(
+        "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
+    ))
 }
 
 fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {

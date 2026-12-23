@@ -186,6 +186,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
+| `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run (on `main`). |
 | `whychanged doctor` | Check local storage, project setup, and relevant runtimes. |
 | `whychanged enable` / `whychanged disable` | Set per-project automatic tracking. |
 | `whychanged shell init <zsh-or-fish>` | Print interactive shell setup code. |
@@ -201,6 +202,12 @@ On `main`, `timeline` also supports filters such as
 with `--since` and `--until`. It defaults to 20 entries and caps the limit
 at 100. Filtered JSON contains `filters` and `items`. Unfiltered JSON is
 an array.
+
+Use a run ID from `timeline` to attach a note, for example
+`whychanged annotate 42 "Upgraded the database dependency"`. Repeat the
+command with new text to edit it, or run `whychanged annotate 42 --remove`
+to clear it. Notes are stored in the local database for as long as the run
+is retained. They appear in `timeline` and `show`, including their JSON output.
 
 The wrapper returns `128 + signal` for a child killed by a signal on Unix
 and 127 when the child cannot be started. CLI or setup errors use 2.

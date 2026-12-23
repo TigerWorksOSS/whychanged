@@ -2404,3 +2404,69 @@ fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
     assert!(invoke(data.path(), root, &["enable"]).status.success());
     assert!(check(b"cargo test").status.success());
 }
+
+#[cfg(unix)]
+#[test]
+fn annotations_can_be_managed_on_runs_from_schema_version_two() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let other = temp.path().join("other");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&other).unwrap();
+
+    let run = |directory: &std::path::Path, args: &[&str]| {
+        let result = invoke(&data, directory, args);
+        assert!(
+            result.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    run(&root, &["init"]);
+    run(&other, &["init"]);
+    run(&root, &["run", "--", "sh", "-c", "exit 0"]);
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    let id: i64 = db
+        .query_row("SELECT id FROM executions", [], |row| row.get(0))
+        .unwrap();
+    db.execute_batch("ALTER TABLE executions DROP COLUMN annotation; PRAGMA user_version=2;")
+        .unwrap();
+    drop(db);
+
+    let id = id.to_string();
+    let show_json = || {
+        serde_json::from_str::<serde_json::Value>(&run(&root, &["show", &id, "--json"])).unwrap()
+    };
+    let original = show_json();
+    assert!(original.get("annotation").is_none());
+
+    run(&root, &["annotate", &id, "Upgraded SQLite"]);
+    assert!(run(&root, &["timeline"]).contains("Annotation: Upgraded SQLite"));
+    assert!(run(&root, &["show", &id]).contains("Annotation: Upgraded SQLite"));
+    let timeline: serde_json::Value =
+        serde_json::from_str(&run(&root, &["timeline", "--json"])).unwrap();
+    assert_eq!(timeline[0]["execution"]["annotation"], "Upgraded SQLite");
+
+    let rejected = invoke(&data, &other, &["annotate", &id, "--remove"]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("retained history"));
+    assert_eq!(show_json()["annotation"], "Upgraded SQLite");
+
+    run(&root, &["annotate", &id, "Pinned SQLite\nfor testing"]);
+    assert_eq!(
+        show_json()["annotation"],
+        r"Pinned SQLite\u{000A}for testing"
+    );
+    let rejected = invoke(&data, &root, &["annotate", &id, "  "]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert_eq!(
+        show_json()["annotation"],
+        r"Pinned SQLite\u{000A}for testing"
+    );
+
+    run(&root, &["annotate", &id, "--remove"]);
+    assert_eq!(show_json(), original);
+    assert!(!run(&root, &["timeline"]).contains("Annotation:"));
+}
