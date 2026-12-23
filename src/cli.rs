@@ -69,13 +69,29 @@ enum Commands {
     Doctor {
         #[arg(long)]
         json: bool,
+        #[arg(long, hide = true)]
+        shell_hooks: Option<ShellHooks>,
     },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+enum ShellHooks {
+    Unknown,
+    Inactive,
+    Zsh,
+    Fish,
 }
 
 #[derive(Debug, Subcommand)]
 enum ShellCommands {
-    Init {
-        shell: String,
+    /// Generate setup code for Zsh or Fish.
+    Init { shell: String },
+    /// Check a command line from stdin without running or recording it.
+    Check {
+        /// Apply Fish command syntax rules.
+        #[arg(long)]
+        fish: bool,
     },
     #[command(hide = true)]
     Begin {
@@ -83,10 +99,7 @@ enum ShellCommands {
         fish: bool,
     },
     #[command(hide = true)]
-    Finish {
-        id: String,
-        exit: i32,
-    },
+    Finish { id: String, exit: i32 },
 }
 
 #[derive(Serialize)]
@@ -147,6 +160,7 @@ struct DoctorReport {
     project_initialized: bool,
     project_root: Option<String>,
     automatic_tracking: bool,
+    shell_hooks: ShellHooks,
     relevant_runtimes: std::collections::BTreeMap<String, snapshot::Runtime>,
 }
 
@@ -186,6 +200,13 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             crate::shell::finish(&id, exit)?;
             Ok(0)
         }
+        Commands::Shell {
+            command: ShellCommands::Check { fish },
+        } => {
+            crate::shell::check(fish)?;
+            println!("Command syntax and project settings allow automatic tracking.");
+            Ok(0)
+        }
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
         Commands::Diff { json, baseline } => diff(json, baseline),
@@ -195,7 +216,9 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             filters,
         } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
-        Commands::Doctor { json } => doctor(json),
+        Commands::Doctor { json, shell_hooks } => {
+            doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
+        }
     }
 }
 
@@ -245,6 +268,17 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
   add-zsh-hook preexec __whychanged_preexec
   add-zsh-hook precmd __whychanged_precmd
 fi
+if [[ -o interactive ]]; then
+  function whychanged-doctor {
+    local hooks=inactive
+    if (( ${+functions[__whychanged_preexec]} && ${+functions[__whychanged_precmd]} )) &&
+        [[ -n "${preexec_functions[(r)__whychanged_preexec]}" &&
+           -n "${precmd_functions[(r)__whychanged_precmd]}" ]]; then
+      hooks=zsh
+    fi
+    command whychanged doctor "$@" --shell-hooks "$hooks"
+  }
+fi
 "#;
 
 const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whychanged_fish_preexec
@@ -292,6 +326,15 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
     test -n "$__whychanged_token"; or return $__whychanged_status
     command whychanged shell finish "$__whychanged_token" "$__whychanged_status" >/dev/null 2>&1
     return $__whychanged_status
+  end
+end
+if status is-interactive
+  function whychanged-doctor
+    set -l hooks inactive
+    if functions -q __whychanged_fish_preexec; and functions -q __whychanged_fish_postexec
+      set hooks fish
+    end
+    command whychanged doctor $argv --shell-hooks $hooks
   end
 end
 "#;
@@ -594,7 +637,7 @@ fn show(run_id: i64, json: bool) -> Result<i32> {
     Ok(0)
 }
 
-fn doctor(json: bool) -> Result<i32> {
+fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
     let data_dir = platform::data_dir()?;
     let project = current_project().ok();
     let result = Storage::open(&data_dir);
@@ -618,6 +661,7 @@ fn doctor(json: bool) -> Result<i32> {
         automatic_tracking: project
             .as_ref()
             .is_some_and(|p| project::automatic_enabled(&p.root)),
+        shell_hooks,
         relevant_runtimes: runtimes,
     };
     if json {
@@ -642,6 +686,16 @@ fn doctor(json: bool) -> Result<i32> {
                 "enabled"
             } else {
                 "disabled"
+            }
+        );
+        println!(
+            "Shell hooks: {}",
+            match report.shell_hooks {
+                ShellHooks::Unknown => "unknown (run whychanged-doctor in the initialized shell)",
+                ShellHooks::Inactive =>
+                    "inactive (source whychanged shell init again in a new shell)",
+                ShellHooks::Zsh => "active (Zsh)",
+                ShellHooks::Fish => "active (Fish)",
             }
         );
         if report.relevant_runtimes.is_empty() {

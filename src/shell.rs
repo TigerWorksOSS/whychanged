@@ -16,7 +16,7 @@ struct Pending {
     started_ms: u128,
 }
 
-fn label(text: &str) -> Option<String> {
+fn label(text: &str) -> std::result::Result<String, &'static str> {
     if text.contains(['\n', '\r', ';', '|', '`'])
         || text.contains("&&")
         || text.contains("||")
@@ -25,15 +25,28 @@ fn label(text: &str) -> Option<String> {
         || text.contains('<')
         || text.contains('&')
     {
-        return None;
+        return Err("command contains unsupported shell syntax");
     }
     let mut words = text.split_whitespace();
-    let mut first = words.next()?;
+    let mut first = words.next().ok_or("no command provided")?;
     if first == "command" {
-        first = words.next()?;
+        first = words.next().ok_or("command wrapper has no executable")?;
     }
-    let name = first.rsplit('/').next()?.trim_matches(['\'', '"']);
-    allowed_command(name).then(|| name.to_owned())
+    let name = first
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(['\'', '"']);
+    allowlisted_label(name).map_err(|reason| {
+        if first
+            .split_once('=')
+            .is_some_and(|(prefix, _)| !prefix.contains('/'))
+        {
+            "leading variable assignments are unsupported"
+        } else {
+            reason
+        }
+    })
 }
 
 pub fn begin() -> Result<String> {
@@ -66,36 +79,48 @@ fn allowed_command(name: &str) -> bool {
     )
 }
 
-fn fish_label(text: &str) -> Option<String> {
-    if text.is_empty()
-        || !text.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric()
-                || matches!(
-                    byte,
-                    b'_' | b'.' | b'/' | b':' | b'=' | b'+' | b',' | b'-' | b' ' | b'\t'
-                )
-        })
-    {
-        return None;
+fn fish_label(text: &str) -> std::result::Result<String, &'static str> {
+    if !text.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'_' | b'.' | b'/' | b':' | b'=' | b'+' | b',' | b'-' | b' ' | b'\t'
+            )
+    }) {
+        return Err("Fish tracking requires a literal simple command");
     }
-    let word = text.split_ascii_whitespace().next()?;
+    let word = text
+        .split_ascii_whitespace()
+        .next()
+        .ok_or("no command provided")?;
     if word.contains('=') {
-        return None;
+        return Err("leading variable assignments are unsupported");
     }
-    let name = word.rsplit('/').next()?;
-    allowed_command(name).then(|| name.to_owned())
+    let name = word.rsplit('/').next().unwrap_or_default();
+    allowlisted_label(name)
 }
 
-fn begin_with_validation(validate: fn(&str) -> Option<String>) -> Result<String> {
-    let mut text = String::new();
-    std::io::stdin().take(65_537).read_to_string(&mut text)?;
-    if text.len() > 65_536 {
+fn allowlisted_label(name: &str) -> std::result::Result<String, &'static str> {
+    allowed_command(name)
+        .then(|| name.to_owned())
+        .ok_or("command executable is outside the tracking allowlist")
+}
+
+type Validate = fn(&str) -> std::result::Result<String, &'static str>;
+
+fn read_command() -> Result<String> {
+    let mut bytes = Vec::new();
+    std::io::stdin().take(65_537).read_to_end(&mut bytes)?;
+    if bytes.len() > 65_536 {
         return Err(WhyChangedError::Message(
             "shell command exceeds tracking limit".into(),
         ));
     }
-    let label = validate(&text)
-        .ok_or_else(|| WhyChangedError::Message("command is not eligible".into()))?;
+    String::from_utf8(bytes)
+        .map_err(|_| WhyChangedError::Message("shell command must be UTF-8".into()))
+}
+
+fn tracking_project() -> Result<project::Project> {
     let cwd = std::env::current_dir()?;
     let p = project::discover(&cwd)?;
     if !project::automatic_enabled(&p.root) {
@@ -103,6 +128,21 @@ fn begin_with_validation(validate: fn(&str) -> Option<String>) -> Result<String>
             "automatic tracking disabled".into(),
         ));
     }
+    Ok(p)
+}
+
+pub fn check(fish: bool) -> Result<()> {
+    let text = read_command()?;
+    let validate = if fish { fish_label } else { label };
+    validate(&text).map_err(|reason| WhyChangedError::Message(reason.into()))?;
+    tracking_project()?;
+    Ok(())
+}
+
+fn begin_with_validation(validate: Validate) -> Result<String> {
+    let text = read_command()?;
+    let label = validate(&text).map_err(|reason| WhyChangedError::Message(reason.into()))?;
+    let p = tracking_project()?;
     let storage = Storage::open_default()?;
     let key = privacy::fingerprint(&storage.key, text.as_bytes());
     let cwd_key = privacy::cwd_fingerprint(&storage.key, &p.relative_cwd);
@@ -202,29 +242,26 @@ mod tests {
     use super::*;
     #[test]
     fn allowlist_uses_only_the_leading_simple_command() {
-        assert_eq!(label("cargo test -- --nocapture"), Some("cargo".into()));
-        assert_eq!(label("/usr/bin/cargo test"), Some("cargo".into()));
-        assert_eq!(label("../tools/cargo test"), Some("cargo".into()));
-        assert_eq!(label("command /usr/bin/cargo test"), Some("cargo".into()));
-        assert_eq!(label("command  /usr/bin/cargo test"), Some("cargo".into()));
-        assert_eq!(label("/usr/bin/'cargo' test"), Some("cargo".into()));
-        assert_eq!(label("command cargo & echo x"), None);
-        assert_eq!(label("/usr/bin/curl https://example.test"), None);
-        assert_eq!(label("git status | cat"), None);
-        assert_eq!(label("echo hi; cargo test"), None);
-        assert_eq!(label("env cargo test"), None);
-        assert_eq!(label("FOO=bar cargo test"), None);
-        assert_eq!(label("curl https://example.test"), None);
+        assert_eq!(label("cargo test -- --nocapture"), Ok("cargo".into()));
+        assert_eq!(label("/usr/bin/cargo test"), Ok("cargo".into()));
+        assert_eq!(label("../tools/cargo test"), Ok("cargo".into()));
+        assert_eq!(label("command /usr/bin/cargo test"), Ok("cargo".into()));
+        assert_eq!(label("command  /usr/bin/cargo test"), Ok("cargo".into()));
+        assert_eq!(label("/usr/bin/'cargo' test"), Ok("cargo".into()));
+        assert!(label("command cargo & echo x").is_err());
+        assert!(label("/usr/bin/curl https://example.test").is_err());
+        assert!(label("git status | cat").is_err());
+        assert!(label("echo hi; cargo test").is_err());
+        assert!(label("env cargo test").is_err());
+        assert!(label("FOO=bar cargo test").is_err());
+        assert!(label("curl https://example.test").is_err());
     }
 
     #[test]
     fn fish_identity_accepts_only_literal_simple_command_lines() {
-        assert_eq!(
-            fish_label("cargo test -- --nocapture"),
-            Some("cargo".into())
-        );
-        assert_eq!(fish_label("/usr/bin/cargo test"), Some("cargo".into()));
-        assert_eq!(fish_label("cargo --config FOO=bar"), Some("cargo".into()));
+        assert_eq!(fish_label("cargo test -- --nocapture"), Ok("cargo".into()));
+        assert_eq!(fish_label("/usr/bin/cargo test"), Ok("cargo".into()));
+        assert_eq!(fish_label("cargo --config FOO=bar"), Ok("cargo".into()));
         for unsupported in [
             "FOO=/usr/bin/git status",
             "cargo test | cat",
@@ -241,7 +278,7 @@ mod tests {
             "cargo test &",
             "function cargo",
         ] {
-            assert_eq!(fish_label(unsupported), None, "accepted {unsupported:?}");
+            assert!(fish_label(unsupported).is_err(), "accepted {unsupported:?}");
         }
     }
 }

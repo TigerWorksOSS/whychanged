@@ -2296,3 +2296,58 @@ fn timeline_filters_retained_history_before_limiting_results() {
     let invalid = invoke(&data, &root, &["timeline", "--since", "2023-02-29"]);
     assert!(!invalid.status.success());
 }
+
+#[test]
+fn shell_check_explains_rejections_without_recording_input() {
+    let project = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let data = data.path();
+    assert!(invoke(data, root, &["init"]).status.success());
+
+    let check = |args: &[&str], input| invoke_input(data, root, args, input);
+    for (args, input, reason) in [
+        (
+            &["shell", "check"][..],
+            &b"cargo test"[..],
+            "automatic tracking disabled",
+        ),
+        (
+            &["shell", "check"][..],
+            &b"private-command private-argument"[..],
+            "outside the tracking allowlist",
+        ),
+        (
+            &["shell", "check"][..],
+            &b"cargo test | private-command"[..],
+            "unsupported shell syntax",
+        ),
+        (
+            &["shell", "check", "--fish"][..],
+            &b"cargo test $private-argument"[..],
+            "literal simple command",
+        ),
+    ] {
+        let result = check(args, input);
+        assert!(!result.status.success());
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(error.contains(reason), "{error}");
+        assert!(!error.contains("private-"));
+    }
+
+    assert!(invoke(data, root, &["enable"]).status.success());
+    let unused_data = data.join("unused");
+    let result = invoke_input(
+        &unused_data,
+        root,
+        &["shell", "check", "--fish"],
+        b"cargo test private-argument",
+    );
+    assert!(result.status.success());
+    assert!(
+        !String::from_utf8(result.stdout)
+            .unwrap()
+            .contains("private-")
+    );
+    assert!(!unused_data.exists());
+}
