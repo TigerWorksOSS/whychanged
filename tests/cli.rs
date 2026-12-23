@@ -1,8 +1,11 @@
 use std::{
     fs,
     io::Write,
-    process::{Command, ExitStatus, Output, Stdio},
+    process::{Command, Output},
 };
+
+#[cfg(unix)]
+use std::process::{ExitStatus, Stdio};
 
 #[cfg(unix)]
 static PTY_NAME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -13,6 +16,36 @@ fn interactive_fish(
     cwd: &std::path::Path,
     path: &std::ffi::OsStr,
     commands: &str,
+) -> (ExitStatus, Vec<u8>) {
+    interactive_fish_with_input_after(data_dir, cwd, path, commands, None)
+}
+
+#[cfg(unix)]
+fn interactive_fish_with_input_after(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    path: &std::ffi::OsStr,
+    commands: &str,
+    delayed_input: Option<(&std::path::Path, &str)>,
+) -> (ExitStatus, Vec<u8>) {
+    interactive_fish_with_input_after_and_release(
+        data_dir,
+        cwd,
+        path,
+        commands,
+        delayed_input,
+        None,
+    )
+}
+
+#[cfg(unix)]
+fn interactive_fish_with_input_after_and_release(
+    data_dir: &std::path::Path,
+    cwd: &std::path::Path,
+    path: &std::ffi::OsStr,
+    commands: &str,
+    delayed_input: Option<(&std::path::Path, &str)>,
+    release_after_input: Option<(&std::path::Path, &std::path::Path)>,
 ) -> (ExitStatus, Vec<u8>) {
     use std::{
         ffi::CStr,
@@ -89,10 +122,40 @@ fn interactive_fish(
         let _ = reader.read_to_end(&mut output);
         output
     });
+    let deadline = Instant::now() + Duration::from_secs(20);
     master_writer.write_all(commands.as_bytes()).unwrap();
+    if let Some((ready_path, input)) = delayed_input {
+        while !ready_path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !ready_path.exists() {
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGKILL);
+            }
+            let _ = child.wait();
+            panic!("interactive Fish terminal reader was not ready within 20 seconds");
+        }
+        master_writer.write_all(input.as_bytes()).unwrap();
+        if let Some((release_path, receipt_path)) = release_after_input {
+            while !receipt_path.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if !receipt_path.exists() {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                let output = reader.join().unwrap();
+                panic!(
+                    "interactive Fish child did not receive terminal input within 20 seconds:\n{}",
+                    String::from_utf8_lossy(&output)
+                );
+            }
+            fs::write(release_path, b"release").unwrap();
+        }
+    }
     drop(master_writer);
 
-    let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -102,7 +165,11 @@ fn interactive_fish(
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.wait();
-            panic!("interactive Fish regression did not finish within 20 seconds");
+            let output = reader.join().unwrap();
+            panic!(
+                "interactive Fish regression did not finish within 20 seconds:\n{}",
+                String::from_utf8_lossy(&output)
+            );
         }
         thread::sleep(Duration::from_millis(10));
     };
@@ -175,6 +242,35 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         )
         .output()
         .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    for extension in ["cmd", "bat"] {
+        let script = temp.path().join(format!("batch.{extension}"));
+        fs::write(
+            &script,
+            "@echo off\r\nsetlocal DisableDelayedExpansion\r\nset \"first=%~1\"\r\nset \"second=%~2\"\r\nsetlocal EnableDelayedExpansion\r\necho(!first!^|!second!\r\nexit /b 23\r\n",
+        )
+        .unwrap();
+        let script = script.to_str().unwrap();
+        let output = invoke(
+            &data,
+            &root,
+            &["run", "--", script, "space value", "meta&value"],
+        );
+        assert_eq!(output.status.code(), Some(23));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "space value|meta&value"
+        );
+    }
 }
 
 #[test]
@@ -503,6 +599,276 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let timeline: serde_json::Value =
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 130);
+}
+
+#[cfg(unix)]
+#[test]
+fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
+    if Command::new("zsh").arg("--version").output().is_err() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("cargo");
+    fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        sh_quote(binary),
+        sh_quote(&root.display().to_string())
+    );
+    let mut path = bin.as_os_str().to_owned();
+    path.push(":");
+    path.push(std::path::Path::new(binary).parent().unwrap().as_os_str());
+    path.push(":/usr/bin:/bin");
+    let mut zsh = Command::new("zsh")
+        .args(["-f", "-i", "+Z"])
+        .current_dir(&root)
+        .env("PATH", path)
+        .env("WHICHANGED_DATA_DIR", &data)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    zsh.stdin
+        .take()
+        .unwrap()
+        .write_all(commands.as_bytes())
+        .unwrap();
+    let output = zsh.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(
+        timeline.as_array().unwrap().len(),
+        1,
+        "only the final plain cargo command should be recorded"
+    );
+    let key: [u8; 32] = fs::read(data.join("fingerprint.key"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let expected_command_key = blake3::keyed_hash(&key, b"cargo test").to_hex().to_string();
+    assert_eq!(
+        timeline[0]["execution"]["execution"]["command_key"].as_str(),
+        Some(expected_command_key.as_str()),
+        "the Zsh hook must track the exact plain cargo test command"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn background_resume_keeps_terminal_with_shell_after_child_exits() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("shell-input");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let commands = format!(
+        "{} run -- /bin/sh -c 'kill -TSTP 0; exit 0'\nbg\nsleep 1\nread -l value\nterminal-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&result.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+}
+
+#[cfg(unix)]
+#[test]
+fn background_tracked_job_reads_terminal_after_foregrounding() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("result");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {} &\nsleep 1\nfg\nterminal-input\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+}
+
+#[cfg(unix)]
+#[test]
+fn running_background_job_can_be_foregrounded_before_terminal_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("result");
+    let shell_result = temp.path().join("shell-result");
+    let child_pid = temp.path().join("child-pid");
+    let release_child = temp.path().join("release-child");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "printf '%s' \"$$\" > {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 9; read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&release_child.display().to_string()),
+        sh_quote(&release_child.display().to_string()),
+        sh_quote(&result.display().to_string())
+    );
+    let foreground_handshake = format!(
+        "i=0; while [ ! -s {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; pid=$(cat {}); i=0; while [ \"$i\" -lt 500 ]; do pgid=$(ps -o pgid= -p \"$pid\" | tr -d '[:space:]'); tpgid=$(ps -o tpgid= -p \"$pid\" | tr -d '[:space:]'); if [ -n \"$pgid\" ] && [ \"$pgid\" = \"$tpgid\" ]; then touch {}; exit 0; fi; sleep 0.01; i=$((i + 1)); done; exit 10",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&release_child.display().to_string())
+    );
+    let wait_for_child = format!(
+        "i=0; while [ ! -s {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -s {} ] || exit 11",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&child_pid.display().to_string())
+    );
+    let commands = format!(
+        "/bin/sh -c {} &\n{} run -- /bin/sh -c {} &\n/bin/sh -c {}\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        sh_quote(&foreground_handshake),
+        shell_quote(binary),
+        shell_quote(&script),
+        sh_quote(&wait_for_child),
+        shell_quote(&shell_result.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+    assert_eq!(fs::read_to_string(shell_result).unwrap(), "shell-input");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_stopped_job_can_be_resumed_in_foreground() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("resumed");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "kill -TSTP 0; printf resumed > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\nfg\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "resumed");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_pipeline_sibling_can_read_the_controlling_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("pipeline-result");
+    let terminal_reader_ready = temp.path().join("terminal-reader-ready");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let source = format!(
+        "sleep 1; touch {}; head -n 1",
+        sh_quote(&terminal_reader_ready.display().to_string())
+    );
+    let commands = format!(
+        "/bin/sh -c {} | {} run -- /usr/bin/wc -c > {}\n",
+        sh_quote(&source),
+        shell_quote(binary),
+        shell_quote(&result.display().to_string())
+    );
+    let (status, output) = interactive_fish_with_input_after(
+        &data,
+        &root,
+        &fish_path(temp.path(), binary),
+        &commands,
+        Some((&terminal_reader_ready, "pipeline-input\nexit\n")),
+    );
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap().trim(), "15");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_command_reads_controlling_terminal_with_redirected_stdin() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("result");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "read value < /dev/tty; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {} < /dev/null\nterminal-input\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_command_reads_terminal_and_returns_foreground_to_shell() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let result = temp.path().join("terminal-result");
+    let after = temp.path().join("shell-after");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "read value; printf '%s' \"$value\" > {}",
+        sh_quote(&result.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\nterminal-input\nbuiltin printf 'shell-ok' > {}\nexit\n",
+        shell_quote(binary),
+        shell_quote(&script),
+        shell_quote(&after.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(result).unwrap(), "terminal-input");
+    assert_eq!(fs::read_to_string(after).unwrap(), "shell-ok");
 }
 
 #[cfg(unix)]
@@ -1394,6 +1760,254 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
     assert_eq!(
         value[0]["execution"]["execution"]["exit_code"], 130,
         "{value}"
+    );
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let child_info = temp.path().join("child-info");
+    let grandchild_ready = temp.path().join("grandchild-ready");
+    let child_interrupted = temp.path().join("child-interrupted");
+    let grandchild_interrupted = temp.path().join("grandchild-interrupted");
+    let release_sibling = temp.path().join("release-sibling");
+    let sibling_survived = temp.path().join("sibling-survived");
+    let wrapper_ready = temp.path().join("wrapper-ready");
+    let sibling_script_path = temp.path().join("sibling.sh");
+    let child_script_path = temp.path().join("child.sh");
+    let grandchild_script_path = temp.path().join("grandchild.sh");
+    let status_file = temp.path().join("wrapper-status");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    fs::write(
+        &grandchild_script_path,
+        format!(
+            "trap 'printf grandchild > {}; exit 143' TERM\nprintf ready > {}\nsleep 30 &\nwait\n",
+            sh_quote(&grandchild_interrupted.display().to_string()),
+            sh_quote(&grandchild_ready.display().to_string()),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &child_script_path,
+        format!(
+            "trap 'printf child > {}; exit 143' TERM\nprintf '%s %s %s' \"$$\" \"$PPID\" \"$(ps -o pgid= -p $$)\" > {}\n/bin/sh {} &\nwait\n",
+            sh_quote(&child_interrupted.display().to_string()),
+            sh_quote(&child_info.display().to_string()),
+            sh_quote(&grandchild_script_path.display().to_string()),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        &sibling_script_path,
+        format!(
+            "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; printf survived > {}",
+            sh_quote(&release_sibling.display().to_string()),
+            sh_quote(&release_sibling.display().to_string()),
+            sh_quote(&sibling_survived.display().to_string())
+        ),
+    )
+    .unwrap();
+    let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
+    let commands = format!(
+        "/bin/sh {} | env {} {} run -- /bin/sh {}\nbuiltin printf '%s' $status > {}\nexit\n",
+        shell_quote(&sibling_script_path.display().to_string()),
+        shell_quote(&ready_assignment),
+        shell_quote(binary),
+        shell_quote(&child_script_path.display().to_string()),
+        shell_quote(&status_file.display().to_string())
+    );
+
+    let sender_child_info = child_info.clone();
+    let sender_wrapper_ready = wrapper_ready.clone();
+    let sender_grandchild_ready = grandchild_ready.clone();
+    let sender_child_interrupted = child_interrupted.clone();
+    let sender_grandchild_interrupted = grandchild_interrupted.clone();
+    let sender_release_sibling = release_sibling.clone();
+    let sender = std::thread::spawn(move || -> Result<(), String> {
+        use std::time::{Duration, Instant};
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut wrapper_pid = None;
+        let mut process_group = None;
+        while Instant::now() < deadline {
+            if sender_wrapper_ready.exists() && sender_grandchild_ready.exists() {
+                if let Ok(info) = fs::read_to_string(&sender_child_info) {
+                    let mut fields = info.split_whitespace();
+                    let _child_pid = fields.next();
+                    wrapper_pid = fields.next().and_then(|value| value.parse::<i32>().ok());
+                    process_group = fields.next().and_then(|value| value.parse::<i32>().ok());
+                    if wrapper_pid.is_some() && process_group.is_some() {
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let Some(wrapper_pid) = wrapper_pid else {
+            return Err("tracked wrapper did not become ready".to_owned());
+        };
+        let process_group = process_group.unwrap();
+        if unsafe { libc::kill(wrapper_pid, libc::SIGTERM) } != 0 {
+            unsafe {
+                libc::kill(-process_group, libc::SIGKILL);
+            }
+            return Err("could not send SIGTERM to the tracked wrapper".to_owned());
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if sender_child_interrupted.exists() && sender_grandchild_interrupted.exists() {
+                fs::write(&sender_release_sibling, b"release").unwrap();
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        unsafe {
+            libc::kill(-process_group, libc::SIGKILL);
+        }
+        Err("wrapper signal forwarding did not interrupt child and grandchild".to_owned())
+    });
+
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    sender
+        .join()
+        .unwrap()
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(
+        fs::read_to_string(status_file).unwrap(),
+        "143",
+        "child={}, grandchild={}, interactive Fish output: {}",
+        fs::read_to_string(&child_interrupted).unwrap_or_default(),
+        fs::read_to_string(&grandchild_interrupted).unwrap_or_default(),
+        String::from_utf8_lossy(&output)
+    );
+    assert_eq!(fs::read_to_string(child_interrupted).unwrap(), "child");
+    assert_eq!(
+        fs::read_to_string(grandchild_interrupted).unwrap(),
+        "grandchild"
+    );
+    assert_eq!(fs::read_to_string(sibling_survived).unwrap(), "survived");
+
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 143);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn terminal_interrupt_is_not_forwarded_twice_on_macos() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let ready = temp.path().join("child-ready");
+    let interrupt_count = temp.path().join("interrupt-count");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "count=0; interrupted=0; on_int() {{ count=$((count + 1)); interrupted=1; }}; trap on_int INT; touch {}; while [ \"$interrupted\" -eq 0 ]; do :; done; i=0; while [ \"$i\" -lt 300000 ]; do i=$((i + 1)); done; printf '%s' \"$count\" > {}",
+        sh_quote(&ready.display().to_string()),
+        sh_quote(&interrupt_count.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) = interactive_fish_with_input_after(
+        &data,
+        &root,
+        &fish_path(temp.path(), binary),
+        &commands,
+        Some((&ready, "\u{3}exit 0\n")),
+    );
+
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(interrupt_count).unwrap(), "1");
+}
+
+#[cfg(all(target_os = "macos", debug_assertions))]
+#[test]
+fn wrapper_and_terminal_sigint_are_both_preserved_on_macos() {
+    use std::time::{Duration, Instant};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let child_info = temp.path().join("child-info");
+    let wrapper_ready = temp.path().join("wrapper-ready");
+    let wrapper_signal_captured = temp.path().join("wrapper-signal-captured");
+    let wrapper_signal_sent = temp.path().join("wrapper-signal-sent");
+    let release_forwarding = temp.path().join("release-forwarding");
+    let terminal_interrupt_received = temp.path().join("terminal-interrupt-received");
+    let interrupt_count = temp.path().join("interrupt-count");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let child_script = format!(
+        "count=0; on_int() {{ count=$((count + 1)); if [ \"$count\" -eq 1 ]; then printf '%s' first > {}; fi; if [ \"$count\" -ge 2 ]; then printf '%s' \"$count\" > {}; exit 0; fi; }}; trap on_int INT; printf '%s %s' \"$$\" \"$PPID\" > {}; while :; do :; done",
+        sh_quote(&terminal_interrupt_received.display().to_string()),
+        sh_quote(&interrupt_count.display().to_string()),
+        sh_quote(&child_info.display().to_string()),
+    );
+    let sender_script = format!(
+        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; i=0; while [ \"$i\" -lt 500 ]; do pid=$(awk '{{print $2}}' {}); [ -n \"$pid\" ] && break; sleep 0.01; i=$((i + 1)); done; [ -n \"$pid\" ] || exit 15; kill -INT \"$pid\" || exit 16; touch {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 17",
+        sh_quote(&wrapper_ready.display().to_string()),
+        sh_quote(&wrapper_ready.display().to_string()),
+        sh_quote(&child_info.display().to_string()),
+        sh_quote(&wrapper_signal_sent.display().to_string()),
+        sh_quote(&wrapper_signal_captured.display().to_string()),
+        sh_quote(&wrapper_signal_captured.display().to_string()),
+    );
+    let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
+    let captured_assignment = format!(
+        "WHICHANGED_TEST_SIGNAL_CAPTURED={}",
+        wrapper_signal_captured.display()
+    );
+    let hold_assignment = format!(
+        "WHICHANGED_TEST_SIGNAL_HOLD={}",
+        release_forwarding.display()
+    );
+    let commands = format!(
+        "/bin/sh -c {} &\nenv {} {} {} {} run -- /bin/sh -c {}\nexit 0\n",
+        sh_quote(&sender_script),
+        shell_quote(&ready_assignment),
+        shell_quote(&captured_assignment),
+        shell_quote(&hold_assignment),
+        shell_quote(binary),
+        sh_quote(&child_script),
+    );
+
+    let (status, output) = interactive_fish_with_input_after_and_release(
+        &data,
+        &root,
+        &fish_path(temp.path(), binary),
+        &commands,
+        Some((&wrapper_signal_sent, "\u{3}exit 0\n")),
+        Some((&release_forwarding, &terminal_interrupt_received)),
+    );
+
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !interrupt_count.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        fs::read_to_string(interrupt_count).unwrap_or_default(),
+        "2",
+        "both the terminal SIGINT and the wrapper-directed SIGINT must reach the child; Fish output: {}",
+        String::from_utf8_lossy(&output)
     );
 }
 
