@@ -45,7 +45,7 @@ fn interactive_fish_with_input_after_and_release(
     path: &std::ffi::OsStr,
     commands: &str,
     delayed_input: Option<(&std::path::Path, &str)>,
-    release_after_input: Option<&std::path::Path>,
+    release_after_input: Option<(&std::path::Path, &std::path::Path)>,
 ) -> (ExitStatus, Vec<u8>) {
     use std::{
         ffi::CStr,
@@ -136,8 +136,21 @@ fn interactive_fish_with_input_after_and_release(
             panic!("interactive Fish terminal reader was not ready within 20 seconds");
         }
         master_writer.write_all(input.as_bytes()).unwrap();
-        if let Some(release_path) = release_after_input {
-            thread::sleep(Duration::from_millis(25));
+        if let Some((release_path, receipt_path)) = release_after_input {
+            while !receipt_path.exists() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if !receipt_path.exists() {
+                unsafe {
+                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+                }
+                let _ = child.wait();
+                let output = reader.join().unwrap();
+                panic!(
+                    "interactive Fish child did not receive terminal input within 20 seconds:\n{}",
+                    String::from_utf8_lossy(&output)
+                );
+            }
             fs::write(release_path, b"release").unwrap();
         }
     }
@@ -1934,23 +1947,24 @@ fn wrapper_and_terminal_sigint_are_both_preserved_on_macos() {
     let wrapper_ready = temp.path().join("wrapper-ready");
     let wrapper_signal_sent = temp.path().join("wrapper-signal-sent");
     let release_forwarding = temp.path().join("release-forwarding");
+    let terminal_interrupt_received = temp.path().join("terminal-interrupt-received");
     let interrupt_count = temp.path().join("interrupt-count");
     fs::create_dir_all(&root).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
 
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let child_script = format!(
-        "count=0; on_int() {{ count=$((count + 1)); if [ \"$count\" -ge 2 ]; then printf '%s' \"$count\" > {}; exit 0; fi; }}; trap on_int INT; printf '%s %s' \"$$\" \"$PPID\" > {}; while :; do :; done",
+        "count=0; on_int() {{ count=$((count + 1)); if [ \"$count\" -eq 1 ]; then printf '%s' first > {}; fi; if [ \"$count\" -ge 2 ]; then printf '%s' \"$count\" > {}; exit 0; fi; }}; trap on_int INT; printf '%s %s' \"$$\" \"$PPID\" > {}; while :; do :; done",
+        sh_quote(&terminal_interrupt_received.display().to_string()),
         sh_quote(&interrupt_count.display().to_string()),
         sh_quote(&child_info.display().to_string()),
     );
     let sender_script = format!(
-        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; i=0; while [ \"$i\" -lt 500 ]; do pid=$(awk '{{print $2}}' {}); [ -n \"$pid\" ] && break; sleep 0.01; i=$((i + 1)); done; [ -n \"$pid\" ] || exit 15; kill -INT \"$pid\" || exit 16; touch {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done",
+        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; i=0; while [ \"$i\" -lt 500 ]; do pid=$(awk '{{print $2}}' {}); [ -n \"$pid\" ] && break; sleep 0.01; i=$((i + 1)); done; [ -n \"$pid\" ] || exit 15; /bin/kill -INT \"$pid\" || exit 16; touch {}",
         sh_quote(&wrapper_ready.display().to_string()),
         sh_quote(&wrapper_ready.display().to_string()),
         sh_quote(&child_info.display().to_string()),
         sh_quote(&wrapper_signal_sent.display().to_string()),
-        sh_quote(&interrupt_count.display().to_string()),
     );
     let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
     let hold_assignment = format!(
@@ -1972,7 +1986,7 @@ fn wrapper_and_terminal_sigint_are_both_preserved_on_macos() {
         &fish_path(temp.path(), binary),
         &commands,
         Some((&wrapper_signal_sent, "\u{3}exit 0\n")),
-        Some(&release_forwarding),
+        Some((&release_forwarding, &terminal_interrupt_received)),
     );
 
     assert!(status.success(), "{}", String::from_utf8_lossy(&output));
