@@ -6,6 +6,71 @@ const MARKER_DIR: &str = ".whychanged";
 const MARKER_FILE: &str = "project";
 const AUTO_FILE: &str = "automatic";
 
+pub(crate) fn default_tracking_commands() -> Vec<String> {
+    [
+        "cargo", "npm", "pnpm", "yarn", "git", "python", "python3", "go", "make", "cmake",
+        "gradle", "mvn", "pytest", "uv", "bun", "just",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+pub fn tracking_commands(root: &Path) -> Result<Vec<String>> {
+    use std::io::{ErrorKind, Read};
+
+    const LIMIT: u64 = 16 * 1024;
+    let dir = root.join(MARKER_DIR);
+    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir()) {
+        return Ok(default_tracking_commands());
+    }
+
+    let path = dir.join("commands");
+    let invalid =
+        |reason| WhyChangedError::Message(format!("Invalid .whychanged/commands: {reason}"));
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Err(invalid("expected a regular file")),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(default_tracking_commands()),
+        Err(error) => return Err(error.into()),
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut contents = String::new();
+    options
+        .open(path)?
+        .take(LIMIT + 1)
+        .read_to_string(&mut contents)?;
+    if contents.len() as u64 > LIMIT {
+        return Err(invalid("file exceeds 16 KiB"));
+    }
+
+    let mut commands = Vec::new();
+    for line in contents.lines() {
+        let name = line.trim();
+        if name.is_empty() || name.starts_with('#') {
+            continue;
+        }
+        if !name.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+            || matches!(name, "whychanged" | "command")
+        {
+            return Err(invalid("expected one executable basename per line"));
+        }
+        if !commands.iter().any(|command| command == name) {
+            commands.push(name.to_owned());
+        }
+    }
+    Ok(commands)
+}
+
 pub fn automatic_enabled(root: &Path) -> bool {
     let dir = root.join(MARKER_DIR);
     std::fs::symlink_metadata(&dir).is_ok_and(|m| m.file_type().is_dir())

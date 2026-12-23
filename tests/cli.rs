@@ -386,16 +386,17 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
     let status_file = temp.path().join("previous-status.txt");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&fake_bin).unwrap();
-    let fake_cargo = fake_bin.join("cargo");
+    let fake_build = fake_bin.join("project-build");
     fs::write(
-        &fake_cargo,
+        &fake_build,
         "#!/bin/sh\n[ \"$NODE_ENV\" = changed ] && exit 19\nexit 0\n",
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&fake_build, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     assert!(invoke(&data, &root, &["enable"]).status.success());
+    fs::write(root.join(".whychanged/commands"), "project-build\n").unwrap();
 
     fn quote(s: &str) -> String {
         format!("'{}'", s.replace('\'', "'\\''"))
@@ -406,13 +407,13 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
          eval \"$({} shell init zsh)\"\n\
          eval \"$({} shell init zsh)\"\n\
          cd {}\n\
-         cargo test\n\
-         command  cargo test\n\
+         project-build test\n\
+         command  project-build test\n\
          export NODE_ENV=changed\n\
-         cargo test\n\
+         project-build test\n\
          print -r -- $? > {}\n\
          whychanged diff --json > {}\n\
-         whychanged run -- cargo test\n\
+         whychanged run -- project-build test\n\
          exit\n",
         quote(&hook_log.display().to_string()),
         quote(binary),
@@ -621,7 +622,7 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
     assert!(invoke(&data, &root, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
-        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
         sh_quote(binary),
         sh_quote(&root.display().to_string())
     );
@@ -883,16 +884,17 @@ fn interactive_fish_tracks_command_diff_preserves_handlers_status_and_is_idempot
     let status_file = temp.path().join("status.txt");
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&fake_bin).unwrap();
-    let fake_cargo = fake_bin.join("cargo");
+    let fake_build = fake_bin.join("project-build");
     fs::write(
-        &fake_cargo,
+        &fake_build,
         "#!/bin/sh\n[ \"$NODE_ENV\" = changed ] && exit 19\nexit 0\n",
     )
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&fake_cargo, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&fake_build, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(invoke(&data, &root, &["init"]).status.success());
     assert!(invoke(&data, &root, &["enable"]).status.success());
+    fs::write(root.join(".whychanged/commands"), "project-build\n").unwrap();
 
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
@@ -901,9 +903,9 @@ fn interactive_fish_tracks_command_diff_preserves_handlers_status_and_is_idempot
          {} shell init fish | source\n\
          {} shell init fish | source\n\
          cd {}\n\
-         cargo test\n\
+         project-build test\n\
          set -gx NODE_ENV changed\n\
-         cargo test\n\
+         project-build test\n\
          builtin printf '%s\\n' $status > {}\n\
          {} diff --json > {}\n\
          exit\n",
@@ -2350,4 +2352,55 @@ fn shell_check_explains_rejections_without_recording_input() {
             .contains("private-")
     );
     assert!(!unused_data.exists());
+}
+
+#[test]
+fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
+    let project = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let nested = root.join("nested");
+    fs::create_dir(&nested).unwrap();
+    assert!(invoke(data.path(), root, &["init"]).status.success());
+    assert!(invoke(data.path(), root, &["enable"]).status.success());
+    let config = root.join(".whychanged/commands");
+    fs::write(&config, "# project tools\nproject-build\nproject-build\n").unwrap();
+
+    let status = invoke(data.path(), &nested, &["status", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(
+        report["tracking_commands"],
+        serde_json::json!(["project-build"])
+    );
+
+    for args in [&["shell", "check"][..], &["shell", "check", "--fish"][..]] {
+        let check = |input: &[u8]| invoke_input(data.path(), &nested, args, input);
+        assert!(check(b"./bin/project-build test").status.success());
+        assert!(!check(b"cargo test").status.success());
+        assert!(!check(b"project-build | cat").status.success());
+        assert!(!check(b"ENV=foo project-build").status.success());
+    }
+
+    let check = |input: &[u8]| invoke_input(data.path(), &nested, &["shell", "check"], input);
+    fs::write(&config, "").unwrap();
+    assert!(!check(b"project-build").status.success());
+    assert!(!check(b"cargo test").status.success());
+    fs::write(&config, "cargo test\n").unwrap();
+    assert!(!check(b"cargo test").status.success());
+    assert!(invoke(data.path(), root, &["disable"]).status.success());
+    assert!(!invoke(data.path(), root, &["enable"]).status.success());
+    let output = invoke(data.path(), &nested, &["status", "--json"]);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["automatic_tracking"], false);
+    assert!(report["tracking_commands"].is_null());
+    assert!(
+        report["tracking_commands_error"]
+            .as_str()
+            .unwrap()
+            .contains(".whychanged/commands")
+    );
+    fs::remove_file(config).unwrap();
+    assert!(invoke(data.path(), root, &["enable"]).status.success());
+    assert!(check(b"cargo test").status.success());
 }

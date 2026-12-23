@@ -82,6 +82,8 @@ whychanged shell init fish | source
 
 In each project, run `whychanged init` and then `whychanged enable`. Normal allowlisted development commands (Cargo, npm, pnpm, yarn, Git, Python, Go, and common build tools) are tracked. `whychanged status` and `whychanged doctor` report the project setting. Run `whychanged disable` to turn it off.
 
+To override the default list, create `.whychanged/commands` in the project root with one executable basename per line, such as `cargo` or `project-build`. Blank lines and lines starting with `#` are ignored. An empty file makes every command ineligible for automatic tracking. Remove the file to restore the defaults. See the effective list in `whychanged status` or the `tracking_commands` field in `whychanged status --json`. Start a fresh shell to pick up the updated hooks after upgrading.
+
 Run `whychanged-doctor` in the interactive Zsh or Fish session where you sourced the integration to report the current hook setup alongside project tracking. The standalone `whychanged doctor` reports the hook state as unknown because it cannot inspect its parent shell. Both support `--json`.
 
 To diagnose a skipped command, run `printf %s 'cargo test' | whychanged shell check` for Zsh, or add `--fish` for Fish. The check explains unsupported syntax, commands outside the allowlist, and disabled project tracking. It does not execute or record the supplied text. Use a sanitized example so sensitive arguments stay out of your shell history. The check covers syntax and the project setting. Shell-specific conditions such as aliases and functions can still cause the hook to skip a command.

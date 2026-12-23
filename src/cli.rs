@@ -110,6 +110,9 @@ struct StatusReport {
     latest: Option<StoredExecution>,
     successful_baseline_available: bool,
     automatic_tracking: bool,
+    tracking_commands: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tracking_commands_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -224,6 +227,9 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
 
 fn automatic(enabled: bool) -> Result<i32> {
     let p = current_project()?;
+    if enabled {
+        project::tracking_commands(&p.root)?;
+    }
     project::set_automatic(&p.root, enabled)?;
     println!(
         "Automatic tracking {} for this project.",
@@ -246,9 +252,9 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
       word=${word%%[ $'\t\n']*}
     fi
     [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
-    local name=${word:t}
-    [[ "$word" == "$name" ]] && (( ${+aliases[$word]} || ${+functions[$word]} )) && return
-    case $name in cargo|npm|pnpm|yarn|git|python|python3|go|make|cmake|gradle|mvn|pytest|uv|bun|just) ;; *) return ;; esac
+    local unquoted=${(Q)word}
+    local name=${unquoted:t}
+    [[ "$unquoted" == "$name" ]] && (( ${+aliases[$unquoted]} || ${+functions[$unquoted]} )) && return
     local dir=$PWD
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return
@@ -290,12 +296,8 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
     test (count $__whychanged_words) -gt 1; or return 0
     set -l __whychanged_word "$__whychanged_words[2]"
     set -l __whychanged_name "$__whychanged_word"
-    if not contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just
-      if not string match -q '*/*' -- "$__whychanged_word"
-        return 0
-      end
+    if string match -q '*/*' -- "$__whychanged_word"
       set __whychanged_name (path basename -- "$__whychanged_word")
-      contains -- "$__whychanged_name" cargo npm pnpm yarn git python python3 go make cmake gradle mvn pytest uv bun just; or return 0
     end
     if string match -rq '[^A-Za-z0-9_./:=+, \t-]' -- "$__whychanged_command"
       return 0
@@ -372,6 +374,11 @@ fn status(json: bool) -> Result<i32> {
     } else {
         false
     };
+    let (tracking_commands, tracking_commands_error) =
+        match project::tracking_commands(&project.root) {
+            Ok(commands) => (Some(commands), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
     let report = StatusReport {
         project_id: project.id,
         project_root: project.root.to_string_lossy().into_owned(),
@@ -379,6 +386,8 @@ fn status(json: bool) -> Result<i32> {
         latest,
         successful_baseline_available: baseline,
         automatic_tracking: project::automatic_enabled(&project.root),
+        tracking_commands,
+        tracking_commands_error,
     };
     if json {
         print_json(&report)?;
@@ -397,6 +406,15 @@ fn status(json: bool) -> Result<i32> {
                 "disabled"
             }
         );
+        match report.tracking_commands.as_deref() {
+            Some([]) => println!("Automatic tracking commands: none"),
+            Some(commands) => println!("Automatic tracking commands: {}", commands.join(", ")),
+            None => {
+                if let Some(error) = &report.tracking_commands_error {
+                    println!("Automatic tracking commands: {error}");
+                }
+            }
+        }
         if let Some(latest) = &report.latest {
             println!(
                 "Latest: {} ({}) — {} (exit {})",
