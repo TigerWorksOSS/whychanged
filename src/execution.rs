@@ -367,53 +367,200 @@ fn signal_sender_is_in_wrapper_session(signal: libc::c_int) -> bool {
 
 #[cfg(unix)]
 fn forward_signal_to_process_tree(root_pid: libc::pid_t, signal: libc::c_int) {
-    use std::collections::HashMap;
-
-    let output = Command::new("/bin/ps")
-        .args(["-A", "-o", "pid=", "-o", "ppid="])
-        .output();
-    let mut children_by_parent: HashMap<libc::pid_t, Vec<libc::pid_t>> = HashMap::new();
-    if let Ok(output) = output {
-        if output.status.success() {
-            for line in output.stdout.split(|byte| *byte == b'\n') {
-                let mut columns = line
-                    .split(|byte| byte.is_ascii_whitespace())
-                    .filter(|column| !column.is_empty());
-                let (Some(pid), Some(parent_pid)) = (columns.next(), columns.next()) else {
-                    continue;
-                };
-                let (Ok(pid), Ok(parent_pid)) = (
-                    std::str::from_utf8(pid)
-                        .unwrap_or_default()
-                        .parse::<libc::pid_t>(),
-                    std::str::from_utf8(parent_pid)
-                        .unwrap_or_default()
-                        .parse::<libc::pid_t>(),
-                ) else {
-                    continue;
-                };
-                children_by_parent.entry(parent_pid).or_default().push(pid);
+    let mut signal_process = |pid, signal| {
+        let result = unsafe { libc::kill(pid, signal) };
+        if result == 0 {
+            Ok(())
+        } else {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(())
+            } else {
+                Err(error)
             }
         }
+    };
+    if let Err(error) = forward_signal_to_process_tree_with(
+        root_pid,
+        signal,
+        &mut process_snapshot,
+        &mut signal_process,
+    ) {
+        eprintln!(
+            "whychanged: could not forward a signal to every tracked descendant: {}",
+            diagnostics::sanitize_text(&error.to_string())
+        );
+    }
+}
+
+#[cfg(unix)]
+fn process_snapshot() -> std::io::Result<Vec<(libc::pid_t, libc::pid_t)>> {
+    let output = Command::new("/bin/ps")
+        .args(["-A", "-o", "pid=", "-o", "ppid="])
+        .output()?;
+    if !output.status.success() {
+        return Err(std::io::Error::other(format!(
+            "/bin/ps exited with {}",
+            output.status
+        )));
+    }
+
+    let mut processes = Vec::new();
+    for line in output.stdout.split(|byte| *byte == b'\n') {
+        let mut columns = line
+            .split(|byte| byte.is_ascii_whitespace())
+            .filter(|column| !column.is_empty());
+        let (Some(pid), Some(parent_pid)) = (columns.next(), columns.next()) else {
+            continue;
+        };
+        let (Ok(pid), Ok(parent_pid)) = (
+            std::str::from_utf8(pid)
+                .unwrap_or_default()
+                .parse::<libc::pid_t>(),
+            std::str::from_utf8(parent_pid)
+                .unwrap_or_default()
+                .parse::<libc::pid_t>(),
+        ) else {
+            continue;
+        };
+        processes.push((pid, parent_pid));
+    }
+    Ok(processes)
+}
+
+#[cfg(unix)]
+fn forward_signal_to_process_tree_with(
+    root_pid: libc::pid_t,
+    signal: libc::c_int,
+    snapshot: &mut impl FnMut() -> std::io::Result<Vec<(libc::pid_t, libc::pid_t)>>,
+    send_signal: &mut impl FnMut(libc::pid_t, libc::c_int) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut signaled = std::collections::HashSet::new();
+    let before_root = signal_new_descendants(
+        root_pid,
+        signal,
+        &mut signaled,
+        snapshot,
+        send_signal,
+        3,
+        None,
+    );
+
+    // Signal the root immediately after one descendant snapshot so its handler
+    // can run before already-signaled children exit. Then scan again to catch
+    // descendants created by that handler while the root is still alive.
+    let root_result = send_signal(root_pid, signal);
+    let after_root = signal_new_descendants(
+        root_pid,
+        signal,
+        &mut signaled,
+        snapshot,
+        send_signal,
+        8,
+        Some(2),
+    );
+
+    before_root.and(root_result).and(after_root)
+}
+
+#[cfg(unix)]
+fn signal_new_descendants(
+    root_pid: libc::pid_t,
+    signal: libc::c_int,
+    signaled: &mut std::collections::HashSet<libc::pid_t>,
+    snapshot: &mut impl FnMut() -> std::io::Result<Vec<(libc::pid_t, libc::pid_t)>>,
+    send_signal: &mut impl FnMut(libc::pid_t, libc::c_int) -> std::io::Result<()>,
+    max_snapshots: usize,
+    required_stable_snapshots: Option<usize>,
+) -> std::io::Result<()> {
+    let mut stable_snapshots = 0;
+    let mut first_signal_error = None;
+    let mut last_snapshot_error = None;
+
+    for _ in 0..max_snapshots {
+        let processes = match snapshot() {
+            Ok(processes) => {
+                last_snapshot_error = None;
+                processes
+            }
+            Err(error) => {
+                stable_snapshots = 0;
+                last_snapshot_error = Some(error);
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                continue;
+            }
+        };
+
+        let new_descendants = new_descendants(root_pid, processes, signaled);
+        if new_descendants.is_empty() {
+            stable_snapshots += 1;
+            if required_stable_snapshots.is_some_and(|required| stable_snapshots >= required) {
+                return match first_signal_error {
+                    Some(error) => Err(error),
+                    None => Ok(()),
+                };
+            }
+        } else {
+            stable_snapshots = 0;
+            for (pid, _) in new_descendants {
+                signaled.insert(pid);
+                if let Err(error) = send_signal(pid, signal) {
+                    if first_signal_error.is_none() {
+                        first_signal_error = Some(error);
+                    }
+                }
+            }
+        }
+        if required_stable_snapshots.is_none() {
+            return match first_signal_error {
+                Some(error) => Err(error),
+                None => Ok(()),
+            };
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    match last_snapshot_error.or(first_signal_error) {
+        Some(error) => Err(error),
+        None => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "tracked process tree kept changing while forwarding a signal",
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn new_descendants(
+    root_pid: libc::pid_t,
+    processes: Vec<(libc::pid_t, libc::pid_t)>,
+    signaled: &std::collections::HashSet<libc::pid_t>,
+) -> Vec<(libc::pid_t, usize)> {
+    let mut children_by_parent: std::collections::HashMap<libc::pid_t, Vec<libc::pid_t>> =
+        std::collections::HashMap::new();
+    for (pid, parent_pid) in processes {
+        children_by_parent.entry(parent_pid).or_default().push(pid);
     }
 
     let mut descendants = Vec::new();
+    let mut visited = std::collections::HashSet::new();
     let mut pending = vec![(root_pid, 0usize)];
     while let Some((parent_pid, depth)) = pending.pop() {
         if let Some(children) = children_by_parent.remove(&parent_pid) {
             for child_pid in children {
-                descendants.push((child_pid, depth + 1));
-                pending.push((child_pid, depth + 1));
+                if child_pid != root_pid && visited.insert(child_pid) {
+                    descendants.push((child_pid, depth + 1));
+                    pending.push((child_pid, depth + 1));
+                }
             }
         }
     }
-    descendants.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    unsafe {
-        for (pid, _) in descendants {
-            libc::kill(pid, signal);
-        }
-        libc::kill(root_pid, signal);
-    }
+
+    let mut new_descendants: Vec<_> = descendants
+        .into_iter()
+        .filter(|(pid, _)| !signaled.contains(pid))
+        .collect();
+    new_descendants.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    new_descendants
 }
 
 #[cfg(unix)]
@@ -474,5 +621,99 @@ impl Drop for ParentSignalGuard {
                 libc::sigaction(*signal, old_action, std::ptr::null_mut());
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::forward_signal_to_process_tree_with;
+    use std::{collections::VecDeque, io};
+
+    #[test]
+    fn forwards_descendants_found_in_later_snapshots_before_and_after_root() {
+        let root_pid = 100;
+        let first_child = 101;
+        let later_grandchild = 102;
+        let signal_handler_child = 103;
+        let stable_tree = vec![
+            (root_pid, 1),
+            (first_child, root_pid),
+            (later_grandchild, first_child),
+        ];
+        let mut snapshots = VecDeque::from([
+            vec![(root_pid, 1), (first_child, root_pid)],
+            stable_tree.clone(),
+            {
+                let mut tree = stable_tree.clone();
+                tree.push((signal_handler_child, root_pid));
+                tree
+            },
+            {
+                let mut tree = stable_tree.clone();
+                tree.push((signal_handler_child, root_pid));
+                tree
+            },
+            {
+                let mut tree = stable_tree.clone();
+                tree.push((signal_handler_child, root_pid));
+                tree
+            },
+            {
+                let mut tree = stable_tree.clone();
+                tree.push((signal_handler_child, root_pid));
+                tree
+            },
+        ]);
+        let mut sent = Vec::new();
+        let mut snapshot = || Ok(snapshots.pop_front().unwrap_or_else(|| stable_tree.clone()));
+        let mut send_signal = |pid, signal| {
+            sent.push((pid, signal));
+            Ok(())
+        };
+
+        forward_signal_to_process_tree_with(
+            root_pid,
+            libc::SIGTERM,
+            &mut snapshot,
+            &mut send_signal,
+        )
+        .unwrap();
+
+        assert_eq!(
+            sent,
+            [
+                (first_child, libc::SIGTERM),
+                (root_pid, libc::SIGTERM),
+                (later_grandchild, libc::SIGTERM),
+                (signal_handler_child, libc::SIGTERM),
+            ]
+        );
+    }
+
+    #[test]
+    fn still_signals_root_when_process_discovery_fails() {
+        let root_pid = 200;
+        let mut sent = Vec::new();
+        let mut snapshot = || {
+            Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "simulated process snapshot failure",
+            ))
+        };
+        let mut send_signal = |pid, signal| {
+            sent.push((pid, signal));
+            Ok(())
+        };
+
+        assert!(
+            forward_signal_to_process_tree_with(
+                root_pid,
+                libc::SIGTERM,
+                &mut snapshot,
+                &mut send_signal,
+            )
+            .is_err()
+        );
+        assert_eq!(sent, [(root_pid, libc::SIGTERM)]);
     }
 }

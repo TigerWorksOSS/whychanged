@@ -1784,7 +1784,14 @@ fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
     let (status, output) =
         interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
     assert!(status.success(), "{}", String::from_utf8_lossy(&output));
-    assert_eq!(fs::read_to_string(status_file).unwrap(), "143");
+    assert_eq!(
+        fs::read_to_string(status_file).unwrap(),
+        "143",
+        "child={}, grandchild={}, interactive Fish output: {}",
+        fs::read_to_string(&child_interrupted).unwrap_or_default(),
+        fs::read_to_string(&grandchild_interrupted).unwrap_or_default(),
+        String::from_utf8_lossy(&output)
+    );
     assert_eq!(fs::read_to_string(child_interrupted).unwrap(), "child");
     assert_eq!(
         fs::read_to_string(grandchild_interrupted).unwrap(),
