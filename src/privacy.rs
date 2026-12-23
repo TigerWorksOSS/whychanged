@@ -120,6 +120,26 @@ pub fn selected_env_fingerprints(key: &[u8; 32]) -> std::collections::BTreeMap<S
         .collect()
 }
 
+pub(crate) fn selected_env_fingerprints_with_inputs(
+    key: &[u8; 32],
+    additional: &[String],
+) -> std::collections::BTreeMap<String, String> {
+    let mut fingerprints = selected_env_fingerprints(key);
+    for name in additional.iter().filter(|name| !is_sensitive_name(name)) {
+        let canonical = if cfg!(windows) {
+            name.to_ascii_uppercase()
+        } else {
+            name.clone()
+        };
+        if let std::collections::btree_map::Entry::Vacant(entry) = fingerprints.entry(canonical) {
+            if let Some(value) = std::env::var_os(name) {
+                entry.insert(environment_value_fingerprint(key, &value));
+            }
+        }
+    }
+    fingerprints
+}
+
 fn environment_value_fingerprint(key: &[u8; 32], value: &std::ffi::OsStr) -> String {
     fingerprint(key, value.as_encoded_bytes())
 }

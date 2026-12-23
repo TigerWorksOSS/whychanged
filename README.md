@@ -142,6 +142,30 @@ Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 list of additional supported probes. See [architecture](docs/architecture.md)
 and [local performance measurements](docs/performance.md).
 
+### Project-specific snapshot inputs
+
+Create `.whychanged/snapshot.json` at the project root to add files and
+environment variables to the default snapshot inputs. This applies to explicit
+runs and automatic shell tracking, including runs started in subdirectories.
+
+```json
+{
+  "files": ["Makefile", "config/build.toml"],
+  "environment": ["BUILD_PROFILE", "FEATURE_FLAGS"]
+}
+```
+
+Both lists are optional. Use literal project-relative paths with `/` separators
+and environment variable names such as `BUILD_PROFILE`. WhyChanged skips invalid
+entries, missing inputs, symlinks, and files larger than 4 MiB. Environment
+variable names containing common secret markers such as `TOKEN` or `PASSWORD`
+are also skipped. The snapshots retain the input names and keyed fingerprints.
+Adding or removing an input can appear in comparisons with earlier snapshots.
+
+The JSON file must be a regular file no larger than 16 KiB, with at most 32 file
+entries and 64 environment entries. If it is unreadable, malformed, contains
+unknown fields, or exceeds these limits, WhyChanged uses the default inputs.
+
 ## Automatic shell tracking
 
 Optional hooks are available in interactive **Zsh** and **Fish**. Run the

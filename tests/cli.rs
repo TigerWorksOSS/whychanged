@@ -273,6 +273,86 @@ fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn configured_snapshot_inputs_are_compared_without_persisting_raw_values() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let data = tempfile::tempdir().unwrap();
+    let data = data.path();
+    assert!(invoke(data, root, &["init"]).status.success());
+    fs::create_dir(root.join("settings")).unwrap();
+    fs::write(
+        root.join(".whychanged/snapshot.json"),
+        r#"{"files":["settings/build.cfg"],"environment":["BUILD_PROFILE","BUILD_TOKEN","BAD=value"]}"#,
+    )
+    .unwrap();
+
+    let run = |profile, token| {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["run", "--", "sh", "-c", "test ! -f fail"])
+            .current_dir(root.join("settings"))
+            .env("WHICHANGED_DATA_DIR", data)
+            .env("BUILD_PROFILE", profile)
+            .env("BUILD_TOKEN", token)
+            .output()
+            .unwrap()
+    };
+    let settings = root.join("settings/build.cfg");
+    fs::write(&settings, "fixture-file-contents-before").unwrap();
+    assert!(
+        run("fixture-profile-before", "fixture-token-before")
+            .status
+            .success()
+    );
+    fs::write(&settings, "fixture-file-contents-after").unwrap();
+    fs::write(root.join("settings/fail"), "").unwrap();
+    assert_eq!(
+        run("fixture-profile-after", "fixture-token-after")
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let nested = root.join("settings");
+    let diff = invoke(data, &nested, &["diff", "--json"]);
+    assert!(diff.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    for (category, item, detail) in [
+        ("dependency/configuration", "settings/build.cfg", "changed"),
+        ("environment", "BUILD_PROFILE", "fingerprint changed"),
+    ] {
+        assert!(changes.iter().any(|change| {
+            change["category"] == category && change["item"] == item && change["after"] == detail
+        }));
+    }
+
+    let environment = report["latest"]["snapshot"]["state"]["environment"]
+        .as_object()
+        .unwrap();
+    assert_eq!(environment["BUILD_PROFILE"].as_str().unwrap().len(), 64);
+    assert!(!environment.contains_key("BUILD_TOKEN"));
+
+    let database = fs::read(data.join("whychanged.sqlite3")).unwrap();
+    for output in [&diff.stdout, &database] {
+        for raw in [
+            "fixture-profile-before",
+            "fixture-profile-after",
+            "fixture-token-before",
+            "fixture-token-after",
+            "fixture-file-contents-before",
+            "fixture-file-contents-after",
+        ] {
+            assert!(
+                !output
+                    .windows(raw.len())
+                    .any(|bytes| bytes == raw.as_bytes())
+            );
+        }
+    }
+}
+
 #[test]
 fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
     let temp = tempfile::tempdir().unwrap();
