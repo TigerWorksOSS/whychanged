@@ -1,4 +1,4 @@
-use std::io::IsTerminal;
+use std::{collections::BTreeMap, io::IsTerminal};
 
 use crate::{comparison::Change, snapshot, storage::StoredExecution};
 
@@ -52,25 +52,41 @@ pub fn print_changes(changes: &[Change]) {
         println!("No environment changes were detected between these executions.");
         return;
     }
-    println!("{}", heading("Environment changes"));
+    let mut groups = BTreeMap::<_, Vec<_>>::new();
     for change in changes {
-        let before_after = match (&change.before, &change.after) {
-            (Some(before), Some(after)) if change.category == "runtime" => {
-                format!("{} -> {}", shorten(before, 28), shorten(after, 28))
-            }
-            (Some(_), None) => "removed".to_owned(),
-            (None, Some(_)) => "added".to_owned(),
-            (Some(before), Some(after)) if change.category == "git" => {
-                format!("{before} -> {after}")
-            }
-            (Some(_), Some(after)) => after.clone(),
-            (None, None) => "changed".to_owned(),
+        let label = match change.category.as_str() {
+            "runtime" => "Runtime",
+            "dependency/configuration" => "Project files",
+            "git" => "Git state",
+            "environment" => "Environment",
+            "platform" => "Platform",
+            category => category,
         };
-        println!(
-            "  {:<24} {}",
-            shorten(&change.item, 24),
-            shorten(&before_after, 52)
-        );
+        groups.entry(label).or_default().push(change);
+    }
+
+    println!("{}", heading("Detected changes"));
+    for (label, group) in groups {
+        println!("\n{}", heading(&sanitize_text(label)));
+        for change in group {
+            let before_after = match (&change.before, &change.after) {
+                (Some(before), Some(after)) if change.category == "runtime" => {
+                    format!("{} -> {}", shorten(before, 28), shorten(after, 28))
+                }
+                (Some(_), None) => "removed".to_owned(),
+                (None, Some(_)) => "added".to_owned(),
+                (Some(before), Some(after)) if change.category == "git" => {
+                    format!("{before} -> {after}")
+                }
+                (Some(_), Some(after)) => after.clone(),
+                (None, None) => "changed".to_owned(),
+            };
+            println!(
+                "  {:<24} {}",
+                shorten(&change.item, 24),
+                shorten(&before_after, 52)
+            );
+        }
     }
     println!(
         "\n{} change{} detected.",

@@ -22,10 +22,16 @@ Command: cargo
 Last successful run: 2026-12-20 10:00:00 UTC (2h ago)
 Latest run: failed (exit 101)
 
-Environment changes
-  rustc                    1.91.0 -> 1.92.0
-  Cargo.lock               changed
+Detected changes
+
+Environment
   PATH                     fingerprint changed
+
+Project files
+  Cargo.lock               changed
+
+Runtime
+  rustc                    1.91.0 -> 1.92.0
 
 3 changes detected.
 These changes may be relevant to the failure.
