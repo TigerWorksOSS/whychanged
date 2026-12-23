@@ -127,11 +127,19 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             #[cfg(debug_assertions)]
             let mut signal_forward_hold =
                 std::env::var_os("WHICHANGED_TEST_SIGNAL_HOLD").map(std::path::PathBuf::from);
+            #[cfg(debug_assertions)]
+            let mut signal_forward_captured =
+                std::env::var_os("WHICHANGED_TEST_SIGNAL_CAPTURED").map(std::path::PathBuf::from);
             use std::os::unix::process::ExitStatusExt;
             loop {
                 #[cfg(debug_assertions)]
                 if let Some(path) = signal_forward_hold.take() {
                     while !path.exists() {
+                        if PENDING_WRAPPER_SIGNALS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+                            if let Some(captured_path) = signal_forward_captured.take() {
+                                let _ = std::fs::write(captured_path, b"captured");
+                            }
+                        }
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 }
@@ -287,8 +295,6 @@ static PENDING_WRAPPER_SIGNALS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 #[cfg(all(unix, target_vendor = "apple"))]
 static WRAPPER_SESSION_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-#[cfg(all(unix, target_vendor = "apple"))]
-static WRAPPER_EFFECTIVE_UID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[cfg(unix)]
 extern "C" fn forward_signal_to_child(
@@ -316,16 +322,7 @@ extern "C" fn forward_signal_to_child(
                     let sender_session = unsafe { libc::getsid(sender_pid) };
                     let wrapper_session =
                         WRAPPER_SESSION_ID.load(std::sync::atomic::Ordering::Relaxed);
-                    if sender_session > 0 {
-                        sender_session == wrapper_session
-                    } else {
-                        // A short-lived sender can be reaped before the wait loop
-                        // checks its session. Keep a same-user signal in that case;
-                        // unknown senders from other users remain excluded.
-                        let sender_uid = unsafe { (*info).si_uid };
-                        sender_uid
-                            == WRAPPER_EFFECTIVE_UID.load(std::sync::atomic::Ordering::Relaxed)
-                    }
+                    sender_session > 0 && sender_session == wrapper_session
                 } else {
                     true
                 }
@@ -588,10 +585,6 @@ impl ParentSignalGuard {
                 return Err(std::io::Error::last_os_error());
             }
             WRAPPER_SESSION_ID.store(wrapper_session, std::sync::atomic::Ordering::Relaxed);
-            WRAPPER_EFFECTIVE_UID.store(
-                unsafe { libc::geteuid() },
-                std::sync::atomic::Ordering::Relaxed,
-            );
         }
         TRACKED_CHILD_PID.store(child_pid as i32, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(forward_group, std::sync::atomic::Ordering::Relaxed);
@@ -620,8 +613,6 @@ impl ParentSignalGuard {
                 FORWARD_SIGNALS_TO_CHILD_GROUP.store(false, std::sync::atomic::Ordering::Relaxed);
                 #[cfg(target_vendor = "apple")]
                 WRAPPER_SESSION_ID.store(0, std::sync::atomic::Ordering::Relaxed);
-                #[cfg(target_vendor = "apple")]
-                WRAPPER_EFFECTIVE_UID.store(0, std::sync::atomic::Ordering::Relaxed);
                 return Err(error);
             }
             old_actions.push((signal, old_action));
@@ -638,8 +629,6 @@ impl Drop for ParentSignalGuard {
         PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
         #[cfg(target_vendor = "apple")]
         WRAPPER_SESSION_ID.store(0, std::sync::atomic::Ordering::Relaxed);
-        #[cfg(target_vendor = "apple")]
-        WRAPPER_EFFECTIVE_UID.store(0, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             for (signal, old_action) in self.old_actions.iter().rev() {
                 libc::sigaction(*signal, old_action, std::ptr::null_mut());

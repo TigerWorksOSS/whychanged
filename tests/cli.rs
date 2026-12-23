@@ -1945,6 +1945,7 @@ fn wrapper_and_terminal_sigint_are_both_preserved_on_macos() {
     let data = temp.path().join("data");
     let child_info = temp.path().join("child-info");
     let wrapper_ready = temp.path().join("wrapper-ready");
+    let wrapper_signal_captured = temp.path().join("wrapper-signal-captured");
     let wrapper_signal_sent = temp.path().join("wrapper-signal-sent");
     let release_forwarding = temp.path().join("release-forwarding");
     let terminal_interrupt_received = temp.path().join("terminal-interrupt-received");
@@ -1960,21 +1961,28 @@ fn wrapper_and_terminal_sigint_are_both_preserved_on_macos() {
         sh_quote(&child_info.display().to_string()),
     );
     let sender_script = format!(
-        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; i=0; while [ \"$i\" -lt 500 ]; do pid=$(awk '{{print $2}}' {}); [ -n \"$pid\" ] && break; sleep 0.01; i=$((i + 1)); done; [ -n \"$pid\" ] || exit 15; /bin/kill -INT \"$pid\" || exit 16; touch {}",
+        "i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 14; i=0; while [ \"$i\" -lt 500 ]; do pid=$(awk '{{print $2}}' {}); [ -n \"$pid\" ] && break; sleep 0.01; i=$((i + 1)); done; [ -n \"$pid\" ] || exit 15; kill -INT \"$pid\" || exit 16; touch {}; i=0; while [ ! -e {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -e {} ] || exit 17",
         sh_quote(&wrapper_ready.display().to_string()),
         sh_quote(&wrapper_ready.display().to_string()),
         sh_quote(&child_info.display().to_string()),
         sh_quote(&wrapper_signal_sent.display().to_string()),
+        sh_quote(&wrapper_signal_captured.display().to_string()),
+        sh_quote(&wrapper_signal_captured.display().to_string()),
     );
     let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
+    let captured_assignment = format!(
+        "WHICHANGED_TEST_SIGNAL_CAPTURED={}",
+        wrapper_signal_captured.display()
+    );
     let hold_assignment = format!(
         "WHICHANGED_TEST_SIGNAL_HOLD={}",
         release_forwarding.display()
     );
     let commands = format!(
-        "/bin/sh -c {} &\nenv {} {} {} run -- /bin/sh -c {}\nexit 0\n",
+        "/bin/sh -c {} &\nenv {} {} {} {} run -- /bin/sh -c {}\nexit 0\n",
         sh_quote(&sender_script),
         shell_quote(&ready_assignment),
+        shell_quote(&captured_assignment),
         shell_quote(&hold_assignment),
         shell_quote(binary),
         sh_quote(&child_script),
