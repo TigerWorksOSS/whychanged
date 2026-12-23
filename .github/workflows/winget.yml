@@ -1,0 +1,52 @@
+name: WinGet packaging
+
+on:
+  pull_request:
+    paths:
+      - 'packaging/winget/**'
+      - '.github/workflows/winget.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install WinGet if needed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
+            Install-Module -Name Microsoft.WinGet.Client -Scope CurrentUser -Force
+            Repair-WinGetPackageManager -Force -Latest
+          }
+      - name: Validate manifests and smoke-test the Windows release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $package = 'packaging/winget/manifests/t/TigerWorksOSS/WhyChanged'
+          foreach ($version in Get-ChildItem $package -Directory) {
+            winget validate --manifest $version.FullName --disable-interactivity
+            $archive = 'whychanged-x86_64-pc-windows-msvc.zip'
+            $release = "https://github.com/TigerWorksOSS/whychanged/releases/download/v$($version.Name)"
+            $zip = Join-Path $env:RUNNER_TEMP $archive
+            Invoke-WebRequest "$release/$archive" -OutFile $zip
+            $checksum = (Invoke-RestMethod "$release/$archive.sha256").Trim().Split(' ')[0]
+            $actual = (Get-FileHash $zip -Algorithm SHA256).Hash
+            $manifest = Get-Content (Join-Path $version.FullName 'TigerWorksOSS.WhyChanged.installer.yaml') -Raw
+            if ($actual -ne $checksum -or $manifest -notmatch "(?m)^    InstallerSha256: $actual\r?$" -or
+                $manifest -notmatch "(?m)^    InstallerUrl: $([regex]::Escape("$release/$archive"))\r?$") {
+              throw "Release checksum or manifest mismatch for $($version.Name)"
+            }
+            $extracted = Join-Path $env:RUNNER_TEMP "whychanged-$($version.Name)"
+            Expand-Archive $zip $extracted -Force
+            $reportedVersion = & (Join-Path $extracted 'whychanged.exe') --version
+            if ($reportedVersion -ne "whychanged $($version.Name)") {
+              throw "Unexpected release version: $reportedVersion"
+            }
+          }

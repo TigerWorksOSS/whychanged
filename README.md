@@ -142,6 +142,26 @@ tracking is wanted. To remove integration from a project, run
 `whychanged disable`; to remove the binary, run `brew uninstall whychanged`.
 WhyChanged does not edit shell startup files.
 
+### Windows x64
+
+On Windows x64, download the Windows ZIP and its SHA-256 checksum from
+[GitHub Releases](https://github.com/TigerWorksOSS/whychanged/releases).
+Compare the published checksum with the output of
+`Get-FileHash .\whychanged-x86_64-pc-windows-msvc.zip -Algorithm SHA256`,
+then extract the ZIP and run `.\whychanged.exe --version` in PowerShell.
+
+Once `TigerWorksOSS.WhyChanged` appears in the WinGet community source, use:
+
+```powershell
+winget install --id TigerWorksOSS.WhyChanged --exact --source winget
+winget upgrade --id TigerWorksOSS.WhyChanged --exact --source winget
+winget uninstall --id TigerWorksOSS.WhyChanged --exact --source winget
+```
+
+WinGet installs the portable executable and exposes it as `whychanged`.
+Open a new terminal after installation if the command is unavailable in the
+current session.
+
 ### Build from source
 
 Until a release is available, build from this repository:
