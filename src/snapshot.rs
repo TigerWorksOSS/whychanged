@@ -73,13 +73,41 @@ pub struct SnapshotState {
     pub git: Option<GitState>,
 }
 
+#[cfg(unix)]
+#[derive(Clone, Copy)]
+struct ProbeChildSignalMask(libc::sigset_t);
+
+#[cfg(not(unix))]
+#[derive(Clone, Copy)]
+struct ProbeChildSignalMask;
+
 pub fn capture(project: &Project, key: &[u8; 32]) -> SnapshotState {
+    capture_with_child_signal_mask(project, key, None)
+}
+
+#[cfg(unix)]
+pub fn capture_with_probe_signal_mask(
+    project: &Project,
+    key: &[u8; 32],
+    child_signal_mask: libc::sigset_t,
+) -> SnapshotState {
+    capture_with_child_signal_mask(project, key, Some(ProbeChildSignalMask(child_signal_mask)))
+}
+
+fn capture_with_child_signal_mask(
+    project: &Project,
+    key: &[u8; 32],
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> SnapshotState {
     let files = file_fingerprints(&project.root, key);
     let relevant = relevant_runtimes(&project.root, &files);
     let environment = privacy::selected_env_fingerprints(key);
     let (runtimes, git) = std::thread::scope(|scope| {
-        let runtime_probes = scope.spawn(|| probe_runtimes(&relevant));
-        let git_probe = scope.spawn(|| git_state(&project.root, key));
+        let runtime_mask = child_signal_mask;
+        let git_mask = child_signal_mask;
+        let runtime_probes = scope.spawn(move || probe_runtimes_with_mask(&relevant, runtime_mask));
+        let root = project.root.as_path();
+        let git_probe = scope.spawn(move || git_state_with_mask(root, key, git_mask));
         (
             runtime_probes.join().unwrap_or_default(),
             git_probe.join().ok().flatten(),
@@ -194,7 +222,15 @@ fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'sta
     relevant
 }
 
+#[cfg(test)]
 fn probe_runtimes(names: &[&str]) -> BTreeMap<String, Runtime> {
+    probe_runtimes_with_mask(names, None)
+}
+
+fn probe_runtimes_with_mask(
+    names: &[&str],
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> BTreeMap<String, Runtime> {
     let mut result = BTreeMap::new();
     for batch in names.chunks(4) {
         let probed = std::thread::scope(|scope| {
@@ -202,7 +238,8 @@ fn probe_runtimes(names: &[&str]) -> BTreeMap<String, Runtime> {
                 .iter()
                 .map(|name| {
                     let name = *name;
-                    scope.spawn(move || probe_runtime(name))
+                    let child_mask = child_signal_mask;
+                    scope.spawn(move || probe_runtime_with_mask(name, child_mask))
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -216,9 +253,12 @@ fn probe_runtimes(names: &[&str]) -> BTreeMap<String, Runtime> {
     result
 }
 
-fn probe_runtime(name: &str) -> Option<(String, Runtime)> {
+fn probe_runtime_with_mask(
+    name: &str,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<(String, Runtime)> {
     let path = find_executable(name)?;
-    let output = run_bounded(&path, &["--version"], PROBE_TIMEOUT)?;
+    let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
     let version = String::from_utf8_lossy(&output)
         .lines()
         .next()
@@ -266,35 +306,74 @@ fn find_executable(name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(all(test, unix))]
 fn run_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     run_bounded_with_git_lock_mode(program, args, timeout, false)
 }
 
+#[cfg(all(test, unix))]
 fn run_git_bounded(program: &Path, args: &[&str], timeout: Duration) -> Option<Vec<u8>> {
     run_bounded_with_git_lock_mode(program, args, timeout, true)
 }
 
+fn run_git_bounded_with_mask(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<Vec<u8>> {
+    run_bounded_with_git_lock_mode_and_mask(program, args, timeout, true, child_signal_mask)
+}
+
+#[cfg(all(test, unix))]
 fn run_bounded_with_git_lock_mode(
     program: &Path,
     args: &[&str],
     timeout: Duration,
     disable_git_optional_locks: bool,
 ) -> Option<Vec<u8>> {
-    run_bounded_with_stdin(
+    run_bounded_with_git_lock_mode_and_mask(
+        program,
+        args,
+        timeout,
+        disable_git_optional_locks,
+        None,
+    )
+}
+
+fn run_bounded_with_mask(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<Vec<u8>> {
+    run_bounded_with_git_lock_mode_and_mask(program, args, timeout, false, child_signal_mask)
+}
+
+fn run_bounded_with_git_lock_mode_and_mask(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    disable_git_optional_locks: bool,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<Vec<u8>> {
+    run_bounded_with_stdin_and_mask(
         program,
         args,
         timeout,
         Stdio::null(),
         disable_git_optional_locks,
+        child_signal_mask,
     )
 }
 
-fn run_bounded_with_stdin(
+fn run_bounded_with_stdin_and_mask(
     program: &Path,
     args: &[&str],
     timeout: Duration,
     stdin: Stdio,
     disable_git_optional_locks: bool,
+    child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<Vec<u8>> {
     let mut command = Command::new(program);
     command
@@ -309,6 +388,26 @@ fn run_bounded_with_stdin(
     if disable_git_optional_locks {
         command.env("GIT_OPTIONAL_LOCKS", "0");
     }
+    #[cfg(unix)]
+    if let Some(child_signal_mask) = child_signal_mask {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || {
+                let result = libc::pthread_sigmask(
+                    libc::SIG_SETMASK,
+                    &child_signal_mask.0,
+                    std::ptr::null_mut(),
+                );
+                if result == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(result))
+                }
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = child_signal_mask;
     let mut child = command.spawn().ok()?;
     let started = Instant::now();
     let Some(stdout) = child.stdout.take() else {
@@ -634,12 +733,16 @@ fn windows_final_path(file: &File) -> std::io::Result<PathBuf> {
     )))
 }
 
-fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
+fn git_state_with_mask(
+    root: &Path,
+    key: &[u8; 32],
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<GitState> {
     if !crate::project::has_git_metadata(root) {
         return None;
     }
     let git = find_executable("git")?;
-    let config_keys = run_bounded(
+    let config_keys = run_bounded_with_mask(
         &git,
         &[
             "-C",
@@ -650,20 +753,32 @@ fn git_state(root: &Path, key: &[u8; 32]) -> Option<GitState> {
             "--list",
         ],
         PROBE_TIMEOUT,
+        child_signal_mask,
     )?;
-    git_state_with_config(root, key, &git, &config_keys)
+    git_state_with_config_and_mask(root, key, &git, &config_keys, child_signal_mask)
 }
 
+#[cfg(test)]
 fn git_state_with_config(
     root: &Path,
     key: &[u8; 32],
     git: &Path,
     config_keys: &[u8],
 ) -> Option<GitState> {
+    git_state_with_config_and_mask(root, key, git, config_keys, None)
+}
+
+fn git_state_with_config_and_mask(
+    root: &Path,
+    key: &[u8; 32],
+    git: &Path,
+    config_keys: &[u8],
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<GitState> {
     if has_configured_filter_commands(config_keys) {
         return None;
     }
-    let status = run_git_bounded(
+    let status = run_git_bounded_with_mask(
         git,
         &[
             "-c",
@@ -679,6 +794,7 @@ fn git_state_with_config(
             "--ignore-submodules=all",
         ],
         PROBE_TIMEOUT,
+        child_signal_mask,
     )?;
     let output = String::from_utf8_lossy(&status);
     let commit = output
@@ -708,7 +824,7 @@ fn git_state_with_config(
     if !working_tree.is_empty() {
         // Porcelain status filters stat-only differences. With optional locks
         // disabled, its refresh stays in memory.
-        let dirty_paths = run_git_bounded(
+        let dirty_paths = run_git_bounded_with_mask(
             git,
             &[
                 "-c",
@@ -724,6 +840,7 @@ fn git_state_with_config(
                 "--ignore-submodules=all",
             ],
             PROBE_TIMEOUT,
+            child_signal_mask,
         );
         let mut paths = BTreeSet::new();
         if let Some(output) = dirty_paths {
@@ -815,7 +932,7 @@ fn git_state_with_config(
             let content_hash = if remaining.is_zero() {
                 None
             } else {
-                git_hash_open_file(git, root, file, remaining)
+                git_hash_open_file(git, root, file, remaining, child_signal_mask)
             };
             match content_hash {
                 Some(content_hash) => {
@@ -857,8 +974,14 @@ fn git_state_with_config(
     })
 }
 
-fn git_hash_open_file(git: &Path, root: &Path, file: File, timeout: Duration) -> Option<Vec<u8>> {
-    let output = run_bounded_with_stdin(
+fn git_hash_open_file(
+    git: &Path,
+    root: &Path,
+    file: File,
+    timeout: Duration,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<Vec<u8>> {
+    let output = run_bounded_with_stdin_and_mask(
         git,
         &[
             "-c",
@@ -874,6 +997,7 @@ fn git_hash_open_file(git: &Path, root: &Path, file: File, timeout: Duration) ->
         timeout,
         Stdio::from(file),
         true,
+        child_signal_mask,
     )?;
     let hash = output
         .split(|byte| byte.is_ascii_whitespace())
@@ -1067,6 +1191,56 @@ mod tests {
         let started = Instant::now();
         assert!(run_bounded(&program, &[], Duration::from_millis(100)).is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_probe_restores_the_original_signal_mask_before_exec() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("signal-mask-probe");
+        fs::write(
+            &program,
+            "#!/bin/sh\ntrap 'printf interrupted; exit 23' INT\nkill -INT $$\nexit 0\n",
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut original_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut original_mask)
+            },
+            0
+        );
+        let mut blocked_mask = original_mask;
+        unsafe {
+            libc::sigaddset(&mut blocked_mask, libc::SIGINT);
+        }
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &blocked_mask, std::ptr::null_mut())
+            },
+            0
+        );
+
+        let output = run_bounded_with_mask(
+            &program,
+            &[],
+            Duration::from_secs(2),
+            Some(ProbeChildSignalMask(original_mask)),
+        );
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut())
+            },
+            0
+        );
+        assert!(
+            output.is_none(),
+            "probe did not handle its unblocked SIGINT"
+        );
     }
 
     #[test]

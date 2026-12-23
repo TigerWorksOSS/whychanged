@@ -39,6 +39,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             Ok(storage) => {
                 let command_key = privacy::command_fingerprint(&storage.key, &argv);
                 let cwd_key = privacy::cwd_fingerprint(&storage.key, &project.relative_cwd);
+                #[cfg(unix)]
+                let state =
+                    snapshot::capture_with_probe_signal_mask(&project, &storage.key, original_mask);
+                #[cfg(not(unix))]
                 let state = snapshot::capture(&project, &storage.key);
                 Some((storage, project, command_key, cwd_key, state))
             }
@@ -120,8 +124,17 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
             }
             let _signal_guard = signal_guard;
+            #[cfg(debug_assertions)]
+            let mut signal_forward_hold =
+                std::env::var_os("WHICHANGED_TEST_SIGNAL_HOLD").map(std::path::PathBuf::from);
             use std::os::unix::process::ExitStatusExt;
             loop {
+                #[cfg(debug_assertions)]
+                if let Some(path) = signal_forward_hold.take() {
+                    while !path.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                }
                 if has_tty {
                     forward_pending_wrapper_signals(child.id() as libc::pid_t);
                 }
@@ -273,11 +286,13 @@ static FORWARD_SIGNALS_TO_CHILD_GROUP: std::sync::atomic::AtomicBool =
 static PENDING_WRAPPER_SIGNALS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 #[cfg(unix)]
-static PENDING_SIGINT_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-#[cfg(unix)]
-static PENDING_SIGTERM_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
-#[cfg(unix)]
-static PENDING_SIGHUP_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+const PENDING_SIGINT_SENDER_SLOTS: usize = 8;
+#[cfg(all(unix, target_vendor = "apple"))]
+static PENDING_SIGINT_SENDERS: [std::sync::atomic::AtomicI32; PENDING_SIGINT_SENDER_SLOTS] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; PENDING_SIGINT_SENDER_SLOTS];
+#[cfg(all(unix, target_vendor = "apple"))]
+static PENDING_SIGINT_SENDERS_OVERFLOW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(unix)]
 extern "C" fn forward_signal_to_child(
@@ -295,13 +310,9 @@ extern "C" fn forward_signal_to_child(
             #[cfg(target_vendor = "apple")]
             {
                 let sender_pid = unsafe { (*info).si_pid() };
-                let sender = match signal {
-                    libc::SIGINT => &PENDING_SIGINT_SENDER,
-                    libc::SIGTERM => &PENDING_SIGTERM_SENDER,
-                    libc::SIGHUP => &PENDING_SIGHUP_SENDER,
-                    _ => return,
-                };
-                sender.store(sender_pid, std::sync::atomic::Ordering::Relaxed);
+                if signal == libc::SIGINT {
+                    remember_sigint_sender(sender_pid);
+                }
                 sender_pid > 0
             }
             #[cfg(not(target_vendor = "apple"))]
@@ -314,6 +325,16 @@ extern "C" fn forward_signal_to_child(
                 libc::kill(-child_pid, signal);
             }
         } else if is_process_directed {
+            if matches!(signal, libc::SIGTSTP | libc::SIGTTIN | libc::SIGTTOU) {
+                let mut default_action: libc::sigaction = unsafe { std::mem::zeroed() };
+                default_action.sa_sigaction = libc::SIG_DFL;
+                unsafe {
+                    libc::sigemptyset(&mut default_action.sa_mask);
+                    libc::sigaction(signal, &default_action, std::ptr::null_mut());
+                    libc::raise(signal);
+                }
+                return;
+            }
             // The child shares the shell's job group when a tty is present.
             // Kernel-generated tty signals already reach it; forward only
             // process-directed signals sent to the wrapper itself. Defer this
@@ -335,7 +356,7 @@ fn forward_pending_wrapper_signals(child_pid: libc::pid_t) {
     for (signal, bit) in [(libc::SIGINT, 1), (libc::SIGTERM, 2), (libc::SIGHUP, 4)] {
         if pending & bit != 0 {
             #[cfg(target_vendor = "apple")]
-            if !signal_sender_is_in_wrapper_session(signal) {
+            if signal == libc::SIGINT && !signal_sender_is_in_wrapper_session() {
                 continue;
             }
             forward_signal_to_process_tree(child_pid, signal);
@@ -344,25 +365,48 @@ fn forward_pending_wrapper_signals(child_pid: libc::pid_t) {
 }
 
 #[cfg(all(unix, target_vendor = "apple"))]
-fn signal_sender_is_in_wrapper_session(signal: libc::c_int) -> bool {
-    let sender = match signal {
-        libc::SIGINT => &PENDING_SIGINT_SENDER,
-        libc::SIGTERM => &PENDING_SIGTERM_SENDER,
-        libc::SIGHUP => &PENDING_SIGHUP_SENDER,
-        _ => return false,
-    }
-    .swap(0, std::sync::atomic::Ordering::Relaxed);
-    if sender <= 0 {
-        return false;
+fn remember_sigint_sender(sender_pid: libc::pid_t) {
+    if sender_pid <= 0 {
+        return;
     }
 
-    // Darwin uses si_code == 0 for both kill(2) and tty-generated signals.
-    // PTY input can also set si_pid to the process writing the master side, so
-    // classify in normal context by session: wrapper-directed shell signals
-    // come from its session, while terminal-emulator input comes from outside.
+    for slot in &PENDING_SIGINT_SENDERS {
+        let current = slot.load(std::sync::atomic::Ordering::Relaxed);
+        if current == sender_pid {
+            return;
+        }
+        if current == 0
+            && slot
+                .compare_exchange(
+                    0,
+                    sender_pid,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            return;
+        }
+    }
+    PENDING_SIGINT_SENDERS_OVERFLOW.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn signal_sender_is_in_wrapper_session() -> bool {
     let wrapper_session = unsafe { libc::getsid(0) };
-    let sender_session = unsafe { libc::getsid(sender) };
-    sender_session == wrapper_session || sender_session == -1
+    let mut has_wrapper_sender = false;
+    for slot in &PENDING_SIGINT_SENDERS {
+        let sender = slot.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if sender > 0 {
+            let sender_session = unsafe { libc::getsid(sender) };
+            if wrapper_session > 0 && sender_session == wrapper_session {
+                has_wrapper_sender = true;
+            }
+        }
+    }
+    let overflow =
+        PENDING_SIGINT_SENDERS_OVERFLOW.swap(false, std::sync::atomic::Ordering::Relaxed);
+    has_wrapper_sender || overflow
 }
 
 #[cfg(unix)]
@@ -571,9 +615,13 @@ impl ParentSignalGuard {
         handle_job_control: bool,
     ) -> std::io::Result<Self> {
         PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGINT_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGTERM_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGHUP_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_vendor = "apple")]
+        {
+            for sender in &PENDING_SIGINT_SENDERS {
+                sender.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+            PENDING_SIGINT_SENDERS_OVERFLOW.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         TRACKED_CHILD_PID.store(child_pid as i32, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(forward_group, std::sync::atomic::Ordering::Relaxed);
         let mut forward: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -613,9 +661,13 @@ impl Drop for ParentSignalGuard {
         TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(false, std::sync::atomic::Ordering::Relaxed);
         PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGINT_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGTERM_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
-        PENDING_SIGHUP_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(target_vendor = "apple")]
+        {
+            for sender in &PENDING_SIGINT_SENDERS {
+                sender.store(0, std::sync::atomic::Ordering::Relaxed);
+            }
+            PENDING_SIGINT_SENDERS_OVERFLOW.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         unsafe {
             for (signal, old_action) in self.old_actions.iter().rev() {
                 libc::sigaction(*signal, old_action, std::ptr::null_mut());
