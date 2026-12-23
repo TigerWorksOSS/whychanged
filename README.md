@@ -141,6 +141,23 @@ cargo build --locked --release
 ```
 
 
+## Filter execution history
+
+```sh
+whychanged timeline --command cargo --result failure --since 2026-12-01 --until 2026-12-23 --changed
+```
+
+Combine filters to search retained project history. `--command` matches a
+substring of the stored command identity or display label, ignoring ASCII case.
+`--result` accepts `success` or `failure`, which includes interrupted runs.
+Dates are inclusive UTC calendar dates. `--changed` requires at least one
+detected change from the run's successful baseline.
+
+`--limit` caps matching entries (20 by default, up to 100). With filters,
+`--json` returns an object with `filters` and `items`. Without filters,
+`--json` returns the existing array of timeline entries.
+
+
 ## Exit codes
 
 - Tracked commands return the child process exit code. If the child is terminated by a signal on Unix, WhyChanged returns `128 + signal`.
