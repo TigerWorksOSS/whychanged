@@ -1797,6 +1797,40 @@ fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
     assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 143);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn terminal_interrupt_is_not_forwarded_twice_on_macos() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let ready = temp.path().join("child-ready");
+    let interrupt_count = temp.path().join("interrupt-count");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let script = format!(
+        "count=0; interrupted=0; on_int() {{ count=$((count + 1)); interrupted=1; }}; trap on_int INT; touch {}; while [ \"$interrupted\" -eq 0 ]; do :; done; i=0; while [ \"$i\" -lt 300000 ]; do i=$((i + 1)); done; printf '%s' \"$count\" > {}",
+        sh_quote(&ready.display().to_string()),
+        sh_quote(&interrupt_count.display().to_string())
+    );
+    let commands = format!(
+        "{} run -- /bin/sh -c {}\n",
+        shell_quote(binary),
+        shell_quote(&script)
+    );
+    let (status, output) = interactive_fish_with_input_after(
+        &data,
+        &root,
+        &fish_path(temp.path(), binary),
+        &commands,
+        Some((&ready, "\u{3}exit 0\n")),
+    );
+
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(interrupt_count).unwrap(), "1");
+}
+
 #[test]
 fn separate_non_git_projects_get_separate_histories() {
     let temp = tempfile::tempdir().unwrap();

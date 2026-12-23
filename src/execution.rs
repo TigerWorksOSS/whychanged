@@ -272,6 +272,12 @@ static FORWARD_SIGNALS_TO_CHILD_GROUP: std::sync::atomic::AtomicBool =
 #[cfg(unix)]
 static PENDING_WRAPPER_SIGNALS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+#[cfg(unix)]
+static PENDING_SIGINT_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(unix)]
+static PENDING_SIGTERM_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+#[cfg(unix)]
+static PENDING_SIGHUP_SENDER: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
 #[cfg(unix)]
 extern "C" fn forward_signal_to_child(
@@ -283,16 +289,31 @@ extern "C" fn forward_signal_to_child(
     if child_pid > 0 {
         let forward_group =
             FORWARD_SIGNALS_TO_CHILD_GROUP.load(std::sync::atomic::Ordering::Relaxed);
-        let signal_code = if info.is_null() {
-            i32::MAX
+        let is_process_directed = if info.is_null() {
+            false
         } else {
-            unsafe { (*info).si_code }
+            #[cfg(target_vendor = "apple")]
+            {
+                let sender_pid = unsafe { (*info).si_pid() };
+                let sender = match signal {
+                    libc::SIGINT => &PENDING_SIGINT_SENDER,
+                    libc::SIGTERM => &PENDING_SIGTERM_SENDER,
+                    libc::SIGHUP => &PENDING_SIGHUP_SENDER,
+                    _ => return,
+                };
+                sender.store(sender_pid, std::sync::atomic::Ordering::Relaxed);
+                sender_pid > 0
+            }
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                unsafe { (*info).si_code <= 0 }
+            }
         };
         if forward_group {
             unsafe {
                 libc::kill(-child_pid, signal);
             }
-        } else if signal_code <= 0 {
+        } else if is_process_directed {
             // The child shares the shell's job group when a tty is present.
             // Kernel-generated tty signals already reach it; forward only
             // process-directed signals sent to the wrapper itself. Defer this
@@ -313,9 +334,35 @@ fn forward_pending_wrapper_signals(child_pid: libc::pid_t) {
     let pending = PENDING_WRAPPER_SIGNALS.swap(0, std::sync::atomic::Ordering::Relaxed);
     for (signal, bit) in [(libc::SIGINT, 1), (libc::SIGTERM, 2), (libc::SIGHUP, 4)] {
         if pending & bit != 0 {
+            #[cfg(target_vendor = "apple")]
+            if !signal_sender_is_in_wrapper_session(signal) {
+                continue;
+            }
             forward_signal_to_process_tree(child_pid, signal);
         }
     }
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn signal_sender_is_in_wrapper_session(signal: libc::c_int) -> bool {
+    let sender = match signal {
+        libc::SIGINT => &PENDING_SIGINT_SENDER,
+        libc::SIGTERM => &PENDING_SIGTERM_SENDER,
+        libc::SIGHUP => &PENDING_SIGHUP_SENDER,
+        _ => return false,
+    }
+    .swap(0, std::sync::atomic::Ordering::Relaxed);
+    if sender <= 0 {
+        return false;
+    }
+
+    // Darwin uses si_code == 0 for both kill(2) and tty-generated signals.
+    // PTY input can also set si_pid to the process writing the master side, so
+    // classify in normal context by session: wrapper-directed shell signals
+    // come from its session, while terminal-emulator input comes from outside.
+    let wrapper_session = unsafe { libc::getsid(0) };
+    let sender_session = unsafe { libc::getsid(sender) };
+    sender_session == wrapper_session || sender_session == -1
 }
 
 #[cfg(unix)]
@@ -377,6 +424,9 @@ impl ParentSignalGuard {
         handle_job_control: bool,
     ) -> std::io::Result<Self> {
         PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGINT_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGTERM_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGHUP_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
         TRACKED_CHILD_PID.store(child_pid as i32, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(forward_group, std::sync::atomic::Ordering::Relaxed);
         let mut forward: libc::sigaction = unsafe { std::mem::zeroed() };
@@ -416,6 +466,9 @@ impl Drop for ParentSignalGuard {
         TRACKED_CHILD_PID.store(0, std::sync::atomic::Ordering::Relaxed);
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(false, std::sync::atomic::Ordering::Relaxed);
         PENDING_WRAPPER_SIGNALS.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGINT_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGTERM_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
+        PENDING_SIGHUP_SENDER.store(0, std::sync::atomic::Ordering::Relaxed);
         unsafe {
             for (signal, old_action) in self.old_actions.iter().rev() {
                 libc::sigaction(*signal, old_action, std::ptr::null_mut());
