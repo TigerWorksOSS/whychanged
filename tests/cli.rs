@@ -592,6 +592,16 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
         1,
         "only the final plain cargo command should be recorded"
     );
+    let key: [u8; 32] = fs::read(data.join("fingerprint.key"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let expected_command_key = blake3::keyed_hash(&key, b"cargo test").to_hex().to_string();
+    assert_eq!(
+        timeline[0]["execution"]["execution"]["command_key"].as_str(),
+        Some(expected_command_key.as_str()),
+        "the Zsh hook must track the exact plain cargo test command"
+    );
 }
 
 #[cfg(unix)]
@@ -666,11 +676,17 @@ fn running_background_job_can_be_foregrounded_before_terminal_read() {
         sh_quote(&child_pid.display().to_string()),
         sh_quote(&release_child.display().to_string())
     );
+    let wait_for_child = format!(
+        "i=0; while [ ! -s {} ] && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -s {} ] || exit 11",
+        sh_quote(&child_pid.display().to_string()),
+        sh_quote(&child_pid.display().to_string())
+    );
     let commands = format!(
-        "/bin/sh -c {} &\n{} run -- /bin/sh -c {} &\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
+        "/bin/sh -c {} &\n{} run -- /bin/sh -c {} &\n/bin/sh -c {}\nfg\nterminal-input\nread -l value\nshell-input\nbuiltin printf '%s' $value > {}\nexit\n",
         sh_quote(&foreground_handshake),
         shell_quote(binary),
         shell_quote(&script),
+        sh_quote(&wait_for_child),
         shell_quote(&shell_result.display().to_string())
     );
     let (status, output) =
@@ -1670,6 +1686,49 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         value[0]["execution"]["execution"]["exit_code"], 130,
         "{value}"
     );
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    let child_info = temp.path().join("child-info");
+    let wrapper_ready = temp.path().join("wrapper-ready");
+    let status_file = temp.path().join("wrapper-status");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let binary = env!("CARGO_BIN_EXE_whychanged");
+    let child_script = format!(
+        "printf '%s %s' \"$$\" \"$PPID\" > {}; exec sleep 30",
+        sh_quote(&child_info.display().to_string())
+    );
+    let sender = format!(
+        "i=0; while {{ [ ! -s {} ] || [ ! -e {} ]; }} && [ \"$i\" -lt 500 ]; do sleep 0.01; i=$((i + 1)); done; [ -s {} ] && [ -e {} ] || exit 12; set -- $(cat {}); [ \"$#\" -eq 2 ] || exit 13; kill -TERM \"$2\"",
+        sh_quote(&child_info.display().to_string()),
+        sh_quote(&wrapper_ready.display().to_string()),
+        sh_quote(&child_info.display().to_string()),
+        sh_quote(&wrapper_ready.display().to_string()),
+        sh_quote(&child_info.display().to_string())
+    );
+    let ready_assignment = format!("WHICHANGED_TEST_SIGNAL_READY={}", wrapper_ready.display());
+    let commands = format!(
+        "/bin/sh -c {} &\nenv {} {} run -- /bin/sh -c {}\nbuiltin printf '%s' $status > {}\nexit\n",
+        sh_quote(&sender),
+        shell_quote(&ready_assignment),
+        shell_quote(binary),
+        shell_quote(&child_script),
+        shell_quote(&status_file.display().to_string())
+    );
+    let (status, output) =
+        interactive_fish(&data, &root, &fish_path(temp.path(), binary), &commands);
+    assert!(status.success(), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(fs::read_to_string(status_file).unwrap(), "143");
+
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline[0]["execution"]["execution"]["exit_code"], 143);
 }
 
 #[test]

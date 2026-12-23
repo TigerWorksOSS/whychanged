@@ -11,6 +11,23 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         return 2;
     }
 
+    #[cfg(unix)]
+    let original_mask = {
+        let mut original: libc::sigset_t = unsafe { std::mem::zeroed() };
+        let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGINT);
+            libc::sigaddset(&mut blocked, libc::SIGHUP);
+            libc::sigaddset(&mut blocked, libc::SIGTERM);
+        }
+        let result = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut original) };
+        if result != 0 {
+            return 1;
+        }
+        original
+    };
+
     let executable = &argv[0];
     let command_label = std::path::Path::new(executable)
         .file_name()
@@ -49,17 +66,6 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     #[cfg(unix)]
     let status = {
         use std::os::unix::process::CommandExt;
-        let mut original_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
-        let mut blocked_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
-        unsafe {
-            libc::sigemptyset(&mut blocked_mask);
-            libc::sigaddset(&mut blocked_mask, libc::SIGINT);
-            libc::sigaddset(&mut blocked_mask, libc::SIGHUP);
-            libc::sigaddset(&mut blocked_mask, libc::SIGTERM);
-        }
-        let mask_result =
-            unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &blocked_mask, &mut original_mask) };
-        let blocked = mask_result == 0;
         let tty = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -68,21 +74,17 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         use std::os::fd::AsRawFd;
         let tty_fd = tty.as_ref().map_or(-1, |file| file.as_raw_fd());
         let has_tty = tty_fd >= 0;
-        if blocked {
-            let child_mask = original_mask;
-            unsafe {
-                command.pre_exec(move || {
-                    let result =
-                        libc::pthread_sigmask(libc::SIG_SETMASK, &child_mask, std::ptr::null_mut());
-                    if result == 0 {
-                        Ok(())
-                    } else {
-                        Err(std::io::Error::from_raw_os_error(result))
-                    }
-                });
-            }
-        } else {
-            return 1;
+        let child_mask = original_mask;
+        unsafe {
+            command.pre_exec(move || {
+                let result =
+                    libc::pthread_sigmask(libc::SIG_SETMASK, &child_mask, std::ptr::null_mut());
+                if result == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::from_raw_os_error(result))
+                }
+            });
         }
         // Keep terminal-backed runs in the shell's job group. This preserves
         // access for pipeline siblings and lets the shell manage the whole job.
@@ -108,16 +110,14 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     return Err(error);
                 }
             };
-            #[cfg(all(unix, debug_assertions))]
+            #[cfg(debug_assertions)]
             {
                 if let Some(path) = std::env::var_os("WHICHANGED_TEST_SIGNAL_READY") {
                     let _ = std::fs::File::create_new(path);
                 }
             }
-            if blocked {
-                unsafe {
-                    libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
-                }
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
             }
             let _signal_guard = signal_guard;
             use std::os::unix::process::ExitStatusExt;
@@ -149,10 +149,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 break Ok(std::process::ExitStatus::from_raw(raw));
             }
         });
-        if blocked {
-            unsafe {
-                libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
-            }
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut());
         }
         status
     };
@@ -266,11 +264,31 @@ static FORWARD_SIGNALS_TO_CHILD_GROUP: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(unix)]
-extern "C" fn forward_signal_to_child(signal: libc::c_int) {
+extern "C" fn forward_signal_to_child(
+    signal: libc::c_int,
+    info: *mut libc::siginfo_t,
+    _context: *mut libc::c_void,
+) {
     let child_pid = TRACKED_CHILD_PID.load(std::sync::atomic::Ordering::Relaxed);
-    if child_pid > 0 && FORWARD_SIGNALS_TO_CHILD_GROUP.load(std::sync::atomic::Ordering::Relaxed) {
-        unsafe {
-            libc::kill(-child_pid, signal);
+    if child_pid > 0 {
+        let forward_group =
+            FORWARD_SIGNALS_TO_CHILD_GROUP.load(std::sync::atomic::Ordering::Relaxed);
+        let signal_code = if info.is_null() {
+            i32::MAX
+        } else {
+            unsafe { (*info).si_code }
+        };
+        if forward_group {
+            unsafe {
+                libc::kill(-child_pid, signal);
+            }
+        } else if signal_code <= 0 {
+            // The child shares the shell's job group when a tty is present.
+            // Kernel-generated tty signals already reach it; forward only
+            // process-directed signals sent to the wrapper itself.
+            unsafe {
+                libc::kill(child_pid, signal);
+            }
         }
     }
 }
@@ -286,7 +304,7 @@ impl ParentSignalGuard {
         FORWARD_SIGNALS_TO_CHILD_GROUP.store(forward_group, std::sync::atomic::Ordering::Relaxed);
         let mut forward: libc::sigaction = unsafe { std::mem::zeroed() };
         forward.sa_sigaction = forward_signal_to_child as *const () as usize;
-        forward.sa_flags = 0;
+        forward.sa_flags = libc::SA_SIGINFO;
         unsafe {
             libc::sigemptyset(&mut forward.sa_mask);
         }
