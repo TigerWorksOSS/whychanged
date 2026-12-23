@@ -720,7 +720,7 @@ fn git_state_with_config(
                 "status",
                 "--porcelain=v2",
                 "-z",
-                "--untracked-files=all",
+                "--untracked-files=no",
                 "--ignore-submodules=all",
             ],
             PROBE_TIMEOUT,
@@ -729,14 +729,6 @@ fn git_state_with_config(
         if let Some(output) = dirty_paths {
             let mut records = output.split(|byte| *byte == 0);
             while let Some(record) = records.next() {
-                if let Some(path) = record.strip_prefix(b"? ") {
-                    if path.is_empty() {
-                        content_complete = false;
-                    } else {
-                        paths.insert(path.to_vec());
-                    }
-                    continue;
-                }
                 let field_count = match record.first() {
                     Some(b'1') => 9,
                     Some(b'2') => {
@@ -767,10 +759,35 @@ fn git_state_with_config(
         } else {
             content_complete = false;
         }
+        let mut untracked_paths = BTreeSet::new();
+        if working_tree.lines().any(|line| line.starts_with("? ")) {
+            // Keep tracked paths available if enumerating untracked files exceeds a probe limit.
+            if let Some(output) = run_git_bounded(
+                git,
+                &[
+                    "-C",
+                    root.to_str()?,
+                    "ls-files",
+                    "--others",
+                    "--exclude-standard",
+                    "-z",
+                ],
+                PROBE_TIMEOUT,
+            ) {
+                untracked_paths.extend(
+                    output
+                        .split(|byte| *byte == 0)
+                        .filter(|path| !path.is_empty())
+                        .map(<[u8]>::to_vec),
+                );
+            } else {
+                content_complete = false;
+            }
+        }
         let hash_deadline = Instant::now() + PROBE_TIMEOUT;
         #[cfg(windows)]
         let mut directory_names = BTreeMap::new();
-        for path in paths {
+        for path in paths.into_iter().chain(untracked_paths) {
             if Instant::now() >= hash_deadline {
                 content_complete = false;
                 break;
