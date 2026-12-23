@@ -242,7 +242,9 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
   typeset -g __whychanged_pending=''
   function __whychanged_preexec {
     __whychanged_pending=''
-    local cmd="$1" word=${1%%[ $'\t\n']*}
+    local cmd="$1"
+    while [[ "$cmd" == [[:space:]]* ]]; do cmd=${cmd#?}; done
+    local word=${cmd%%[ $'\t\n']*}
     if [[ "$word" == command ]]; then
       local remainder=${cmd#command}
       while [[ "$remainder" == [[:space:]]* ]]; do

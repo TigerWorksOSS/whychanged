@@ -622,9 +622,10 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
     assert!(invoke(&data, &root, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
-        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\n  cargo test\n\"{}\" test\ncargo test\nexit\n",
         sh_quote(binary),
-        sh_quote(&root.display().to_string())
+        sh_quote(&root.display().to_string()),
+        fake.display()
     );
     let mut path = bin.as_os_str().to_owned();
     path.push(":");
@@ -655,8 +656,8 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(
         timeline.as_array().unwrap().len(),
-        1,
-        "only the final plain cargo command should be recorded"
+        3,
+        "leading whitespace, quoted paths, and the final plain command should be recorded"
     );
     let key: [u8; 32] = fs::read(data.join("fingerprint.key"))
         .unwrap()
