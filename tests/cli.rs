@@ -1346,6 +1346,37 @@ fn init_run_preserve_output_and_exit_status_then_expose_json_history() {
     let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
     assert_eq!(value.as_array().unwrap().len(), 2);
 
+    let first_run = &value[1]["execution"];
+    let run_id = first_run["execution"]["id"].as_i64().unwrap().to_string();
+    let history = invoke(&data, &root, &["timeline"]);
+    assert!(String::from_utf8_lossy(&history.stdout).contains(&format!("#{run_id} ")));
+
+    let show = invoke(&data, &root, &["show", &run_id, "--json"]);
+    assert!(show.status.success());
+    let snapshot: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(&snapshot, first_run);
+    assert_eq!(snapshot["execution"]["exit_code"], 0);
+    assert!(!String::from_utf8_lossy(&show.stdout).contains("whychanged-test-argument-secret"));
+
+    let show = invoke(&data, &root, &["show", &run_id]);
+    assert!(show.status.success());
+    let output = String::from_utf8_lossy(&show.stdout);
+    assert!(output.contains(&format!("#{run_id} ")));
+    assert!(output.contains("Platform:"));
+    assert!(output.contains("Working directory:"));
+
+    let other = temp.path().join("other-project");
+    fs::create_dir(&other).unwrap();
+    assert!(invoke(&data, &other, &["init"]).status.success());
+    for (directory, missing_id) in [(&root, "9223372036854775807"), (&other, run_id.as_str())] {
+        let missing = invoke(&data, directory, &["show", missing_id, "--json"]);
+        assert_eq!(missing.status.code(), Some(2));
+        assert!(missing.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains(&format!(
+            "Run {missing_id} was not found in this project's retained history"
+        )));
+    }
+
     let doctor = invoke(&data, &root, &["doctor", "--json"]);
     assert!(doctor.status.success());
     let value: serde_json::Value = serde_json::from_slice(&doctor.stdout).unwrap();
