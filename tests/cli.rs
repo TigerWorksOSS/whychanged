@@ -2041,7 +2041,7 @@ fn help_and_version_are_available_without_project_initialization() {
     assert!(String::from_utf8_lossy(&help.stdout).contains("It worked yesterday. What changed?"));
     let version = invoke(&data, temp.path(), &["--version"]);
     assert!(version.status.success());
-    assert!(String::from_utf8_lossy(&version.stdout).contains("whychanged 0.1.0"));
+    assert!(String::from_utf8_lossy(&version.stdout).contains("whychanged 0.1.1"));
 }
 
 #[test]
