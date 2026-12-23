@@ -191,12 +191,22 @@ impl Storage {
         failed: &ExecutionRecord,
         project_id: &str,
     ) -> Result<Option<StoredExecution>> {
+        self.find_baseline(failed, project_id, None)
+    }
+
+    pub(crate) fn find_baseline(
+        &self,
+        failed: &ExecutionRecord,
+        project_id: &str,
+        baseline_id: Option<i64>,
+    ) -> Result<Option<StoredExecution>> {
         let row = self.conn.query_row(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
              s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 AND e.command_key=?2 AND e.cwd_key=?3 AND e.exit_code=0 AND e.id<?4 \
+             AND (?5 IS NULL OR e.id=?5) \
              ORDER BY e.id DESC LIMIT 1",
-            params![project_id, failed.command_key, failed.cwd_key, failed.id],
+            params![project_id, failed.command_key, failed.cwd_key, failed.id, baseline_id],
             decode_stored,
         ).optional()?;
         Ok(row)
