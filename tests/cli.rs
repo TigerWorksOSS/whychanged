@@ -622,7 +622,7 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
     assert!(invoke(&data, &root, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
-        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
         sh_quote(binary),
         sh_quote(&root.display().to_string())
     );
@@ -2387,6 +2387,20 @@ fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
     assert!(!check(b"cargo test").status.success());
     fs::write(&config, "cargo test\n").unwrap();
     assert!(!check(b"cargo test").status.success());
+    assert!(invoke(data.path(), root, &["disable"]).status.success());
+    assert!(!invoke(data.path(), root, &["enable"]).status.success());
+    let output = invoke(data.path(), &nested, &["status", "--json"]);
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["automatic_tracking"], false);
+    assert!(report["tracking_commands"].is_null());
+    assert!(
+        report["tracking_commands_error"]
+            .as_str()
+            .unwrap()
+            .contains(".whychanged/commands")
+    );
     fs::remove_file(config).unwrap();
+    assert!(invoke(data.path(), root, &["enable"]).status.success());
     assert!(check(b"cargo test").status.success());
 }
