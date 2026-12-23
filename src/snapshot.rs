@@ -765,6 +765,10 @@ fn git_state_with_config(
             if let Some(output) = run_git_bounded(
                 git,
                 &[
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.untrackedCache=false",
                     "-C",
                     root.to_str()?,
                     "ls-files",
@@ -1431,6 +1435,56 @@ mod tests {
             first.working_tree_fingerprint, second.working_tree_fingerprint,
             "repeated unavailable content probes must have a stable marker"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untracked_probe_does_not_run_configured_fsmonitor_hook() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let git = find_executable("git").unwrap();
+        let git_in_repo = |args: &[&str]| {
+            assert!(
+                Command::new(&git)
+                    .current_dir(&root)
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        git_in_repo(&["init", "-q", "--template="]);
+        fs::write(root.join("tracked.txt"), "tracked\n").unwrap();
+        git_in_repo(&["add", "tracked.txt"]);
+        let hook = root.join(".git/fsmonitor-hook");
+        fs::write(
+            &hook,
+            "#!/bin/sh\ntouch .git/fsmonitor-ran\nprintf 'token\\000'\n",
+        )
+        .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        git_in_repo(&["config", "core.fsmonitor", ".git/fsmonitor-hook"]);
+        git_in_repo(&["config", "core.untrackedCache", "true"]);
+        git_in_repo(&["update-index", "--fsmonitor"]);
+        let marker = root.join(".git/fsmonitor-ran");
+        fs::remove_file(&marker).unwrap();
+        fs::write(root.join("untracked.txt"), "untracked\n").unwrap();
+
+        let key = [13; 32];
+        let snapshot = git_state_with_config(&root, &key, &git, b"").unwrap();
+        let untracked_key = blake3::keyed_hash(&key, b"untracked.txt")
+            .to_hex()
+            .to_string();
+        assert!(
+            snapshot
+                .working_tree_content_fingerprints
+                .contains_key(&untracked_key)
+        );
+        assert_eq!(snapshot.working_tree_content_complete, Some(true));
+        assert!(!marker.exists());
     }
 
     #[cfg(unix)]
