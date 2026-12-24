@@ -3,7 +3,10 @@
 set -eu
 
 demo=$(mktemp -d "${TMPDIR:-/tmp}/whychanged-demo.XXXXXX")
-trap 'rm -rf "$demo"' EXIT HUP INT TERM
+trap 'rm -rf "$demo"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 export WHICHANGED_DATA_DIR="$demo/data"
 mkdir "$demo/project"
 cd "$demo/project"
