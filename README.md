@@ -11,7 +11,7 @@ environment.
 
 ![Terminal demo still showing WhyChanged detecting a changed .node-version file](assets/terminal-demo-preview.png)
 
-**[Quick start](#quick-start)** · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
+**[Website](https://whychanged.vercel.app)** · [Quick start](#quick-start) · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
 
 ## Installation
 
