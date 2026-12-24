@@ -9,6 +9,8 @@ environment.
 
 ![Terminal demo: a tracked command passes, fails after .node-version changes, and WhyChanged reports the changed file](assets/terminal-demo.gif)
 
+![Terminal demo still showing WhyChanged detecting a changed .node-version file](assets/terminal-demo-preview.png)
+
 **[Quick start](#quick-start)** · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
 
 ## Installation
