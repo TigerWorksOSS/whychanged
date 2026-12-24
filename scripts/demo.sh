@@ -10,12 +10,12 @@ cd "$demo/project"
 
 whychanged init
 printf '22\n' > .node-version
-printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version"\n'
-whychanged run -- sh -c 'grep -qx 22 .node-version'
+printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version && echo check-passed"\n'
+whychanged run -- sh -c 'grep -qx 22 .node-version && echo check-passed'
 printf '%s\n' "$ printf '24\\n' > .node-version"
 printf '24\n' > .node-version
-printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version"\n'
-if whychanged run -- sh -c 'grep -qx 22 .node-version'; then
+printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version && echo check-passed"\n'
+if whychanged run -- sh -c 'grep -qx 22 .node-version && echo check-passed'; then
   echo 'Expected the tracked command to fail.' >&2
   exit 1
 else
