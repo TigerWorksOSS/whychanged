@@ -1,0 +1,26 @@
+#!/bin/sh
+# Run with an installed whychanged binary from any directory.
+set -eu
+
+demo=$(mktemp -d "${TMPDIR:-/tmp}/whychanged-demo.XXXXXX")
+trap 'rm -rf "$demo"' EXIT HUP INT TERM
+export WHICHANGED_DATA_DIR="$demo/data"
+mkdir "$demo/project"
+cd "$demo/project"
+
+whychanged init
+printf '22\n' > .node-version
+printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version"\n'
+whychanged run -- sh -c 'grep -qx 22 .node-version'
+printf '%s\n' "$ printf '24\\n' > .node-version"
+printf '24\n' > .node-version
+printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version"\n'
+if whychanged run -- sh -c 'grep -qx 22 .node-version'; then
+  echo 'Expected the tracked command to fail.' >&2
+  exit 1
+else
+  status=$?
+  [ "$status" -eq 1 ] || exit "$status"
+fi
+printf '\n$ whychanged diff\n'
+whychanged diff

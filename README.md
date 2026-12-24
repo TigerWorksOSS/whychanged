@@ -7,6 +7,8 @@ and scripts. It compares the environment of a failed command with its last
 successful run and shows what changed in your toolchain, project, or shell
 environment.
 
+![Terminal demo: a tracked command passes, fails after .node-version changes, and WhyChanged reports the changed file](assets/terminal-demo.gif)
+
 **[Quick start](#quick-start)** · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
 
 ## Installation
