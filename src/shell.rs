@@ -279,7 +279,10 @@ mod tests {
         assert_eq!(label("../tools/cargo test").unwrap(), "cargo");
         assert_eq!(label("command /usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("command  /usr/bin/cargo test").unwrap(), "cargo");
-        assert_eq!(label("command \"./my tools/git\" --version").unwrap(), "git");
+        assert_eq!(
+            label("command \"./my tools/git\" --version").unwrap(),
+            "git"
+        );
         assert_eq!(label("command './my tools/cargo' test").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/'cargo' test").unwrap(), "cargo");
         assert!(label("command cargo & echo x").is_err());
