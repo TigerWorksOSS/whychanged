@@ -149,6 +149,9 @@ pub fn print_execution(execution: &StoredExecution) {
             .exit_code
             .map_or_else(|| "signal".into(), |code| code.to_string()),
     );
+    if let Some(annotation) = &execution.annotation {
+        println!("  Annotation: {}", sanitize_text(annotation));
+    }
 }
 
 pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
@@ -255,6 +258,14 @@ pub fn print_runtime_diagnostics(
                 );
             }
         }
+    }
+}
+
+pub fn print_environment_format_warning(formats_differ: bool) {
+    if formats_differ {
+        println!(
+            "Environment value comparison skipped for variables with different fingerprint formats."
+        );
     }
 }
 
