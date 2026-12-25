@@ -7,15 +7,21 @@ description = "A local-first CLI that explains what changed since your last succ
 repository = "https://github.com/TigerWorksOSS/whychanged"
 rust-version = "1.85"
 
+[features]
+# Opt-in for integration-test binaries. Release builds ignore the fixture.
+test-key-store = []
+
 [dependencies]
 blake3 = "1.8"
 clap = { version = "4.5", features = ["derive"] }
 fs2 = "0.4"
 getrandom = "0.4"
+hmac = "0.12"
 libc = "0.2"
 rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 thiserror = "2"
 
 tempfile = "3"

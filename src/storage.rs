@@ -10,7 +10,7 @@ use crate::{
     snapshot::{SnapshotState, now_epoch_seconds},
 };
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Serialize)]
 pub(crate) struct RetentionLimits {
@@ -184,6 +184,8 @@ pub struct StoredSnapshot {
 pub struct StoredExecution {
     pub execution: ExecutionRecord,
     pub snapshot: StoredSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub annotation: Option<String>,
 }
 
 pub struct NewExecution<'a> {
@@ -327,11 +329,11 @@ impl Storage {
     ) -> Result<Option<StoredExecution>> {
         let sql = if cwd_key.is_some() {
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 AND e.cwd_key=?2 ORDER BY e.id DESC LIMIT 1"
         } else {
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 ORDER BY e.id DESC LIMIT 1"
         };
         let row = if let Some(cwd) = cwd_key {
@@ -362,7 +364,7 @@ impl Storage {
     ) -> Result<Option<StoredExecution>> {
         let row = self.conn.query_row(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 AND e.command_key=?2 AND e.cwd_key=?3 AND e.exit_code=0 AND e.id<?4 \
              AND (?5 IS NULL OR e.id=?5) \
              ORDER BY e.id DESC LIMIT 1",
@@ -389,7 +391,7 @@ impl Storage {
     ) -> Result<()> {
         let mut statement = self.conn.prepare(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 ORDER BY e.id DESC LIMIT ?2",
         )?;
         let rows = statement.query_map(
@@ -418,12 +420,25 @@ impl Storage {
     pub fn execution_by_id(&self, project_id: &str, id: i64) -> Result<Option<StoredExecution>> {
         let row = self.conn.query_row(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.project_id=?1 AND e.id=?2",
             params![project_id, id],
             decode_stored,
         ).optional()?;
         Ok(row)
+    }
+
+    pub(crate) fn set_annotation(
+        &self,
+        project_id: &str,
+        id: i64,
+        annotation: Option<&str>,
+    ) -> Result<bool> {
+        let updated = self.conn.execute(
+            "UPDATE executions SET annotation=?3 WHERE project_id=?1 AND id=?2",
+            params![project_id, id, annotation],
+        )?;
+        Ok(updated != 0)
     }
 
     pub(crate) fn executions_for_comparison(
@@ -433,7 +448,7 @@ impl Storage {
     ) -> Result<Vec<StoredExecution>> {
         let mut statement = self.conn.prepare(
             "SELECT e.id,e.snapshot_id,e.command_key,e.command_label,e.cwd_key,e.started_at,e.duration_ms,e.exit_code, \
-             s.captured_at,s.payload FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
+             s.captured_at,s.payload,e.annotation FROM executions e JOIN snapshots s ON s.id=e.snapshot_id \
              WHERE e.id IN (?1, ?2)",
         )?;
         let rows = statement.query_map(params![before_id, after_id], decode_stored)?;
@@ -502,6 +517,7 @@ fn decode_stored(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredExecution> {
             state,
         },
         execution,
+        annotation: row.get(10)?,
     })
 }
 
@@ -582,6 +598,12 @@ fn migrate(conn: &Connection) -> Result<()> {
                 total_limit INTEGER NOT NULL
              );
              PRAGMA user_version=3;",
+        )?;
+    }
+    if version < 4 {
+        tx.execute_batch(
+            "ALTER TABLE executions ADD COLUMN annotation TEXT;
+             PRAGMA user_version=4;",
         )?;
     }
     tx.commit()?;

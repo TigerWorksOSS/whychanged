@@ -80,6 +80,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Add, replace, or remove a local note on a retained run.
+    Annotate {
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        run_id: i64,
+        /// Note text. Quote it if it contains spaces.
+        #[arg(required_unless_present = "remove")]
+        note: Option<String>,
+        /// Remove the note from this run.
+        #[arg(long, conflicts_with = "note")]
+        remove: bool,
+    },
     /// Preview which stored executions are eligible for retention cleanup.
     Retention {
         #[arg(long)]
@@ -148,6 +159,7 @@ struct DiffReport {
     baseline: Option<StoredExecution>,
     changes: Vec<Change>,
     git_content_coverage_incomplete: bool,
+    environment_fingerprint_formats_differ: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Args, Serialize)]
@@ -181,6 +193,7 @@ struct TimelineItem {
     execution: StoredExecution,
     changes_from_successful_baseline: Vec<Change>,
     git_content_coverage_incomplete: bool,
+    environment_fingerprint_formats_differ: bool,
 }
 
 #[derive(Serialize)]
@@ -267,6 +280,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             filters,
         } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
+        Commands::Annotate { run_id, note, .. } => annotate(run_id, note.as_deref()),
         Commands::Retention { json } => retention(json),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
@@ -529,18 +543,17 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
         }
         _ => Vec::new(),
     };
-    let git_content_coverage_incomplete =
-        baseline
-            .as_ref()
-            .zip(latest.as_ref())
-            .is_some_and(|(baseline, latest)| {
-                comparison::git_content_coverage_incomplete(
-                    &baseline.snapshot.state,
-                    &latest.snapshot.state,
-                )
-            });
+    let states = baseline
+        .as_ref()
+        .zip(latest.as_ref())
+        .map(|(baseline, latest)| (&baseline.snapshot.state, &latest.snapshot.state));
     let report = DiffReport {
-        git_content_coverage_incomplete,
+        git_content_coverage_incomplete: states.is_some_and(|(before, after)| {
+            comparison::git_content_coverage_incomplete(before, after)
+        }),
+        environment_fingerprint_formats_differ: states.is_some_and(|(before, after)| {
+            comparison::environment_fingerprint_formats_differ(before, after)
+        }),
         latest,
         baseline,
         changes,
@@ -591,6 +604,9 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                     latest.execution.exit_code.unwrap_or(1)
                 );
                 diagnostics::print_changes(&report.changes);
+                diagnostics::print_environment_format_warning(
+                    report.environment_fingerprint_formats_differ,
+                );
                 diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
             }
         }
@@ -605,6 +621,7 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
         after: &'a StoredExecution,
         changes: Vec<Change>,
         git_content_coverage_incomplete: bool,
+        environment_fingerprint_formats_differ: bool,
     }
 
     let storage = Storage::open_history_default()?;
@@ -622,15 +639,18 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
     let after = find_run(after_id, "After")?;
     let before_state = &before.snapshot.state;
     let after_state = &after.snapshot.state;
-    let report = CompareReport {
-        before,
-        after,
-        changes: comparison::compare(before_state, after_state),
-        git_content_coverage_incomplete: comparison::git_content_coverage_incomplete(
-            before_state,
-            after_state,
-        ),
-    };
+    let report =
+        CompareReport {
+            before,
+            after,
+            changes: comparison::compare(before_state, after_state),
+            environment_fingerprint_formats_differ:
+                comparison::environment_fingerprint_formats_differ(before_state, after_state),
+            git_content_coverage_incomplete: comparison::git_content_coverage_incomplete(
+                before_state,
+                after_state,
+            ),
+        };
     if json {
         print_json(&report)?;
     } else {
@@ -641,6 +661,9 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
             println!();
         }
         diagnostics::print_comparison_changes(&report.changes);
+        diagnostics::print_environment_format_warning(
+            report.environment_fingerprint_formats_differ,
+        );
         diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
     }
     Ok(0)
@@ -686,13 +709,18 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
         } else {
             storage.baseline_for(&execution.execution, &project.id)?
         };
-        let (changes_from_successful_baseline, git_content_coverage_incomplete) = baseline
+        let (
+            changes_from_successful_baseline,
+            git_content_coverage_incomplete,
+            environment_fingerprint_formats_differ,
+        ) = baseline
             .map(|baseline| {
                 let before = &baseline.snapshot.state;
                 let after = &execution.snapshot.state;
                 (
                     comparison::compare(before, after),
                     comparison::git_content_coverage_incomplete(before, after),
+                    comparison::environment_fingerprint_formats_differ(before, after),
                 )
             })
             .unwrap_or_default();
@@ -703,6 +731,7 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
             execution,
             changes_from_successful_baseline,
             git_content_coverage_incomplete,
+            environment_fingerprint_formats_differ,
         });
         Ok(items.len() < limit)
     })?;
@@ -730,6 +759,9 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
         println!("WhyChanged timeline");
         for item in items {
             diagnostics::print_execution(&item.execution);
+            diagnostics::print_environment_format_warning(
+                item.environment_fingerprint_formats_differ,
+            );
             diagnostics::print_git_coverage_warning(item.git_content_coverage_incomplete);
             if !item.changes_from_successful_baseline.is_empty() {
                 println!(
@@ -750,16 +782,34 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
 fn show(run_id: i64, json: bool) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_history_default()?;
-    let run = storage.execution_by_id(&project.id, run_id)?.ok_or_else(|| {
-        crate::WhyChangedError::Message(format!(
-            "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
-        ))
-    })?;
+    let run = storage
+        .execution_by_id(&project.id, run_id)?
+        .ok_or_else(|| missing_run(run_id))?;
     if json {
         print_json(&run)?;
     } else {
         diagnostics::print_execution(&run);
         diagnostics::print_snapshot(&run.snapshot);
+    }
+    Ok(0)
+}
+
+fn annotate(run_id: i64, note: Option<&str>) -> Result<i32> {
+    let note = note.map(str::trim);
+    if note == Some("") {
+        return Err(crate::WhyChangedError::Message(
+            "Annotation text must not be empty. Use --remove to clear it.".into(),
+        ));
+    }
+    let project = current_project()?;
+    let storage = Storage::open_history_default()?;
+    if !storage.set_annotation(&project.id, run_id, note)? {
+        return Err(missing_run(run_id));
+    }
+    if note.is_some() {
+        println!("Saved annotation for run #{run_id}.");
+    } else {
+        println!("Removed annotation from run #{run_id}.");
     }
     Ok(0)
 }
@@ -801,6 +851,12 @@ fn retention(json: bool) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+fn missing_run(run_id: i64) -> crate::WhyChangedError {
+    crate::WhyChangedError::Message(format!(
+        "Run {run_id} was not found in this project's retained history. See `whychanged timeline`."
+    ))
 }
 
 fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {

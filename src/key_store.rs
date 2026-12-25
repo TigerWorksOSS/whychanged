@@ -93,8 +93,8 @@ pub(crate) fn restore_file(dir: &Path) -> Result<()> {
 }
 
 fn access(dir: &Path, operation: Operation) -> Result<Key> {
-    // Debug builds allow end-to-end fixtures without talking to the user's credential store.
-    #[cfg(debug_assertions)]
+    // Opt-in test builds allow end-to-end fixtures without talking to the user's credential store.
+    #[cfg(all(debug_assertions, feature = "test-key-store"))]
     if let Ok(fixture) = std::env::var("WHICHANGED_TEST_KEY_STORE") {
         return bounded(dir, operation, Fixture(fixture));
     }
@@ -360,10 +360,10 @@ fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "test-key-store"))]
 struct Fixture(String);
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, feature = "test-key-store"))]
 impl NativeStore for Fixture {
     fn read(&self, _: &str) -> Result<Option<Key>> {
         match self.0.as_str() {

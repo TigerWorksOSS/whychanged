@@ -88,7 +88,7 @@ jobs:
 
       - name: Run tests
         if: steps.scope.outputs.run_checks == 'true'
-        run: cargo test --locked
+        run: cargo test --locked --features test-key-store
 
       - name: Test release artifact validation
         if: steps.scope.outputs.run_checks == 'true'
