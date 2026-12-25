@@ -524,18 +524,34 @@ impl Storage {
 }
 
 fn configure_wal(conn: &Connection) -> Result<()> {
-    let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if mode.eq_ignore_ascii_case("wal") {
-        return Ok(());
-    }
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
+        let mode: String = match conn.pragma_query_value(None, "journal_mode", |row| row.get(0)) {
+            Ok(mode) => mode,
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    ErrorCode::DatabaseBusy
+                        | ErrorCode::DatabaseLocked
+                        | ErrorCode::FileLockingProtocolFailed
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
         match conn.pragma_update(None, "journal_mode", "WAL") {
             Ok(()) => return Ok(()),
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if matches!(
                     error.code,
-                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                    ErrorCode::DatabaseBusy
+                        | ErrorCode::DatabaseLocked
+                        | ErrorCode::FileLockingProtocolFailed
                 ) && Instant::now() < deadline =>
             {
                 std::thread::sleep(Duration::from_millis(10));
