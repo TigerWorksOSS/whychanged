@@ -192,6 +192,7 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
             );
         }
     }
+    print_runtime_diagnostics(&state.runtime_diagnostics);
     for (heading, fingerprints) in [
         ("Environment fingerprints", &state.environment),
         ("Project file fingerprints", &state.files),
@@ -211,6 +212,50 @@ pub(crate) fn print_snapshot_context(state: &snapshot::SnapshotState) {
         "Working directory: {}",
         sanitize_text(&state.working_directory)
     );
+}
+
+pub fn print_runtime_diagnostics(
+    probes: &BTreeMap<snapshot::DiagnosticProbe, snapshot::DiagnosticResult>,
+) {
+    use snapshot::DiagnosticResult;
+
+    if probes.is_empty() {
+        return;
+    }
+    println!("Runtime diagnostics:");
+    for (probe, result) in probes {
+        print!("  {}: ", probe.name());
+        match result {
+            DiagnosticResult::Unavailable => println!("unavailable"),
+            DiagnosticResult::Incomplete => println!("incomplete"),
+            DiagnosticResult::Version { version } => println!("{}", sanitize_text(version)),
+            DiagnosticResult::Modules { php, zend } => {
+                println!();
+                for (label, modules) in [("PHP", php), ("Zend", zend)] {
+                    print!("    {label}:");
+                    if modules.is_empty() {
+                        print!(" none");
+                    }
+                    for module in modules {
+                        print!(" {}", sanitize_text(module));
+                    }
+                    println!();
+                }
+            }
+            DiagnosticResult::Ini {
+                loaded,
+                scan_directory,
+                scanned_files,
+            } => {
+                let yes_no = |flag| if flag { "yes" } else { "no" };
+                println!(
+                    "configuration loaded: {}, scan directory configured: {}, additional files parsed: {scanned_files}",
+                    yes_no(*loaded),
+                    yes_no(*scan_directory),
+                );
+            }
+        }
+    }
 }
 
 pub fn print_git_coverage_warning(incomplete: bool) {
