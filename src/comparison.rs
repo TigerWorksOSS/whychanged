@@ -155,6 +155,38 @@ fn executable_changed(
     location(old, before) != location(new, after)
 }
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ComparisonOutcome {
+    NoRecordedChanges,
+    RecordedChanges,
+}
+
+impl ComparisonOutcome {
+    pub(crate) fn from_changes(changes: &[Change]) -> Self {
+        if changes.is_empty() {
+            Self::NoRecordedChanges
+        } else {
+            Self::RecordedChanges
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct ComparisonSummary {
+    outcome: ComparisonOutcome,
+    input_coverage: &'static str,
+}
+
+impl ComparisonSummary {
+    pub(crate) fn from_changes(changes: &[Change]) -> Self {
+        Self {
+            outcome: ComparisonOutcome::from_changes(changes),
+            input_coverage: "recorded_inputs_only",
+        }
+    }
+}
+
 pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
     let mut changes = Vec::new();
     add_if_changed(
@@ -387,6 +419,7 @@ mod tests {
             project_root: "/project".into(),
             working_directory: String::new(),
             runtimes: Default::default(),
+            runtime_diagnostics: Default::default(),
             environment: Default::default(),
             path: None,
             files: Default::default(),

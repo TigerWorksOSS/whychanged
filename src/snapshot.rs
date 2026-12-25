@@ -20,7 +20,10 @@ const MAX_ADDITIONAL_ENVIRONMENT: usize = 64;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
+const DIAGNOSTIC_CONFIG: &str = ".whychanged/runtime-probes.json";
+const MAX_DIAGNOSTIC_CONFIG_BYTES: u64 = 4096;
 const CONFIG_FILES: &[&str] = &[
+    DIAGNOSTIC_CONFIG,
     "Cargo.toml",
     "Cargo.lock",
     "package.json",
@@ -170,6 +173,49 @@ fn capture_path(path: Option<&std::ffi::OsStr>, key: &[u8; 32]) -> PathSnapshot 
     snapshot
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiagnosticProbe {
+    PhpVersion,
+    PhpModules,
+    PhpIni,
+}
+
+impl DiagnosticProbe {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PhpVersion => "php-version",
+            Self::PhpModules => "php-modules",
+            Self::PhpIni => "php-ini",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum DiagnosticResult {
+    Unavailable,
+    Incomplete,
+    Version {
+        version: String,
+    },
+    Modules {
+        php: BTreeSet<String>,
+        zend: BTreeSet<String>,
+    },
+    Ini {
+        loaded: bool,
+        scan_directory: bool,
+        scanned_files: usize,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiagnosticConfig {
+    probes: BTreeSet<DiagnosticProbe>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitState {
     pub commit: Option<String>,
@@ -193,6 +239,8 @@ pub struct SnapshotState {
     pub project_root: String,
     pub working_directory: String,
     pub runtimes: BTreeMap<String, Runtime>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runtime_diagnostics: BTreeMap<DiagnosticProbe, DiagnosticResult>,
     pub environment: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<PathSnapshot>,
@@ -231,15 +279,35 @@ fn capture_with_child_signal_mask(
     let relevant = relevant_runtimes(&project.root, &files);
     let environment = privacy::selected_env_fingerprints_with_inputs(key, &inputs.environment);
     let path = capture_path(std::env::var_os("PATH").as_deref(), key);
-    let (runtimes, git) = std::thread::scope(|scope| {
+    let configured = configured_diagnostics(&project.root);
+    let (runtimes, runtime_diagnostics, git) = std::thread::scope(|scope| {
         let runtime_mask = child_signal_mask;
         let git_mask = child_signal_mask;
         let runtime_probes =
             scope.spawn(move || probe_runtimes_with_mask(&relevant, key, runtime_mask));
+        let diagnostics = scope.spawn(move || {
+            std::thread::scope(|scope| {
+                configured
+                    .into_iter()
+                    .map(|probe| {
+                        (
+                            probe,
+                            scope.spawn(move || probe_diagnostic(probe, runtime_mask)),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|(probe, handle)| {
+                        (probe, handle.join().unwrap_or(DiagnosticResult::Incomplete))
+                    })
+                    .collect()
+            })
+        });
         let root = project.root.as_path();
         let git_probe = scope.spawn(move || git_state_with_mask(root, key, git_mask));
         (
             runtime_probes.join().unwrap_or_default(),
+            diagnostics.join().unwrap_or_default(),
             git_probe.join().ok().flatten(),
         )
     });
@@ -249,6 +317,7 @@ fn capture_with_child_signal_mask(
         project_root: project.root.to_string_lossy().into_owned(),
         working_directory: project.relative_cwd.to_string_lossy().into_owned(),
         runtimes,
+        runtime_diagnostics,
         environment,
         path: Some(path),
         files,
@@ -286,7 +355,12 @@ fn file_fingerprints(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .filter_map(|name| {
-            let bytes = read_project_file(root, Path::new(name), MAX_CONFIG_BYTES)?;
+            let limit = if name == DIAGNOSTIC_CONFIG {
+                MAX_DIAGNOSTIC_CONFIG_BYTES
+            } else {
+                MAX_CONFIG_BYTES
+            };
+            let bytes = read_project_file(root, Path::new(name), limit)?;
             Some((name.to_owned(), privacy::fingerprint(key, &bytes)))
         })
         .collect()
@@ -404,7 +478,7 @@ fn probe_runtime_with_mask(
     key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<(String, Runtime)> {
-    let (path, index, directory) = resolve_executable(name)?;
+    let (path, index, directory) = resolve_executable(name, false)?;
     let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
     let path = std::path::absolute(path).ok()?;
     let version = String::from_utf8_lossy(&output)
@@ -431,11 +505,150 @@ fn probe_runtime_with_mask(
     }
 }
 
-fn find_executable(name: &str) -> Option<PathBuf> {
-    resolve_executable(name).map(|(path, _, _)| path)
+fn configured_diagnostics(root: &Path) -> BTreeSet<DiagnosticProbe> {
+    read_project_file(
+        root,
+        Path::new(DIAGNOSTIC_CONFIG),
+        MAX_DIAGNOSTIC_CONFIG_BYTES,
+    )
+    .and_then(|bytes| serde_json::from_slice::<DiagnosticConfig>(&bytes).ok())
+    .map(|config| config.probes)
+    .unwrap_or_default()
 }
 
-fn resolve_executable(name: &str) -> Option<(PathBuf, usize, PathBuf)> {
+fn probe_diagnostic(
+    probe: DiagnosticProbe,
+    mask: Option<ProbeChildSignalMask>,
+) -> DiagnosticResult {
+    let Some(path) = find_executable_with_policy("php", true) else {
+        return DiagnosticResult::Unavailable;
+    };
+    let arg = match probe {
+        DiagnosticProbe::PhpVersion => "--version",
+        DiagnosticProbe::PhpModules => "-m",
+        DiagnosticProbe::PhpIni => "--ini",
+    };
+    run_probe_output(&path, &[arg], PROBE_TIMEOUT, Stdio::null(), false, mask)
+        .and_then(|(stdout, _)| parse_diagnostic(probe, std::str::from_utf8(&stdout).ok()?))
+        .unwrap_or(DiagnosticResult::Incomplete)
+}
+
+fn parse_diagnostic(probe: DiagnosticProbe, output: &str) -> Option<DiagnosticResult> {
+    match probe {
+        DiagnosticProbe::PhpVersion => {
+            let mut words = output.lines().next()?.split_ascii_whitespace();
+            if words.next()? != "PHP" {
+                return None;
+            }
+            let version = words.next()?;
+            let mut components = version.splitn(3, '.');
+            let numeric =
+                |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+            if version.len() > 64 || !numeric(components.next()?) || !numeric(components.next()?) {
+                return None;
+            }
+            let patch = components.next()?;
+            let digits = patch.bytes().take_while(u8::is_ascii_digit).count();
+            if digits == 0
+                || patch
+                    .bytes()
+                    .any(|byte| !byte.is_ascii_alphanumeric() && !b".+-~".contains(&byte))
+            {
+                return None;
+            }
+            Some(DiagnosticResult::Version {
+                version: version.to_owned(),
+            })
+        }
+        DiagnosticProbe::PhpModules => parse_php_modules(output),
+        DiagnosticProbe::PhpIni => parse_php_ini(output),
+    }
+}
+
+fn parse_php_modules(output: &str) -> Option<DiagnosticResult> {
+    let mut lines = output.lines().filter(|line| !line.trim().is_empty());
+    if lines.next()? != "[PHP Modules]" {
+        return None;
+    }
+    let mut php = BTreeSet::new();
+    let mut zend = BTreeSet::new();
+    let mut in_zend_section = false;
+    for line in lines {
+        if line == "[Zend Modules]" && !in_zend_section {
+            in_zend_section = true;
+            continue;
+        }
+        if line.len() > 80
+            || !line.as_bytes().first()?.is_ascii_alphabetic()
+            || line.trim_end() != line
+            || !line
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b" _-".contains(&byte))
+        {
+            return None;
+        }
+        if in_zend_section {
+            zend.insert(line.to_owned());
+        } else {
+            php.insert(line.to_owned());
+        }
+        if php.len() + zend.len() > 512 {
+            return None;
+        }
+    }
+    in_zend_section.then_some(DiagnosticResult::Modules { php, zend })
+}
+
+fn parse_php_ini(output: &str) -> Option<DiagnosticResult> {
+    let mut lines = output.trim_end_matches(['\r', '\n']).lines();
+    php_ini_field(lines.next()?, "Configuration File (php.ini) Path")?;
+    let loaded = php_ini_field(lines.next()?, "Loaded Configuration File")?;
+    let scan = php_ini_field(lines.next()?, "Scan for additional .ini files in")?;
+    let first_file = php_ini_field(lines.next()?, "Additional .ini files parsed")?;
+    let scanned_files = if first_file.is_empty() || first_file == "(none)" {
+        if lines.next().is_some() {
+            return None;
+        }
+        0
+    } else {
+        let mut files = std::iter::once(first_file).chain(lines).peekable();
+        let mut count = 0;
+        while let Some(file) = files.next() {
+            let file = file.trim();
+            let path = if files.peek().is_some() {
+                file.strip_suffix(',')?
+            } else {
+                file
+            };
+            if !path.to_ascii_lowercase().ends_with(".ini") || path.chars().any(char::is_control) {
+                return None;
+            }
+            count += 1;
+        }
+        count
+    };
+    Some(DiagnosticResult::Ini {
+        loaded: !loaded.is_empty() && loaded != "(none)",
+        scan_directory: !scan.is_empty() && scan != "(none)",
+        scanned_files,
+    })
+}
+
+fn php_ini_field<'a>(line: &'a str, expected_label: &str) -> Option<&'a str> {
+    let (label, value) = line.split_once(':')?;
+    (label.trim_end() == expected_label).then_some(value.trim())
+}
+
+fn find_executable(name: &str) -> Option<PathBuf> {
+    find_executable_with_policy(name, false)
+}
+
+fn find_executable_with_policy(name: &str, direct_only: bool) -> Option<PathBuf> {
+    resolve_executable(name, direct_only).map(|(path, _, _)| path)
+}
+
+fn resolve_executable(name: &str, direct_only: bool) -> Option<(PathBuf, usize, PathBuf)> {
+    let deadline = Instant::now() + PROBE_TIMEOUT;
     let path = std::env::var_os("PATH")?;
     #[cfg(windows)]
     let suffixes: Vec<String> = std::env::var("PATHEXT")
@@ -452,6 +665,13 @@ fn resolve_executable(name: &str) -> Option<(PathBuf, usize, PathBuf)> {
             &directory
         };
         for suffix in &suffixes {
+            if direct_only && Instant::now() >= deadline {
+                return None;
+            }
+            #[cfg(windows)]
+            if direct_only && !suffix.eq_ignore_ascii_case(".exe") {
+                continue;
+            }
             let candidate = search_directory.join(format!("{name}{suffix}"));
             let Ok(metadata) = candidate.metadata() else {
                 continue;
@@ -548,6 +768,28 @@ fn run_bounded_with_stdin_and_mask(
     disable_git_optional_locks: bool,
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<Vec<u8>> {
+    let (mut stdout, stderr) = run_probe_output(
+        program,
+        args,
+        timeout,
+        stdin,
+        disable_git_optional_locks,
+        child_signal_mask,
+    )?;
+    if let Some(stderr) = stderr {
+        stdout.extend(stderr);
+    }
+    Some(stdout)
+}
+
+fn run_probe_output(
+    program: &Path,
+    args: &[&str],
+    timeout: Duration,
+    stdin: Stdio,
+    disable_git_optional_locks: bool,
+    child_signal_mask: Option<ProbeChildSignalMask>,
+) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -581,7 +823,17 @@ fn run_bounded_with_stdin_and_mask(
     }
     #[cfg(not(unix))]
     let _ = child_signal_mask;
-    let mut child = command.spawn().ok()?;
+    let mut child = {
+        // macOS sets close-on-exec after creating the pipes. A simultaneous
+        // spawn can inherit a pipe and delay an unrelated probe's EOF.
+        #[cfg(target_os = "macos")]
+        static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        #[cfg(target_os = "macos")]
+        let _guard = SPAWN_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        command.spawn().ok()?
+    };
     let started = Instant::now();
     let Some(stdout) = child.stdout.take() else {
         stop_probe(&mut child);
@@ -658,11 +910,7 @@ fn run_bounded_with_stdin_and_mask(
     if !status?.success() || overflow || read_error {
         return None;
     }
-    let mut combined = stdout_output?;
-    if let Some(stderr) = stderr_output {
-        combined.extend(stderr);
-    }
-    Some(combined)
+    Some((stdout_output?, stderr_output))
 }
 
 fn read_probe_output(mut reader: impl Read) -> std::io::Result<(Vec<u8>, bool)> {
