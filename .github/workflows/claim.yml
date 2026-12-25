@@ -3,6 +3,8 @@ name: Claim issue
 on:
   issue_comment:
     types: [created]
+  schedule:
+    - cron: "23 * * * *"
 
 permissions:
   issues: write
@@ -10,7 +12,7 @@ permissions:
 
 jobs:
   claim:
-    if: ${{ !github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && contains(github.event.comment.body, '/claim') }}
+    if: ${{ github.event_name == 'schedule' || (!github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && (contains(github.event.comment.body, '/claim') || contains(github.event.comment.body, '/unclaim'))) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     concurrency:
@@ -21,15 +23,84 @@ jobs:
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
         with:
           script: |
+            const assignment = `
+              query($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  issue(number: $number) {
+                    state
+                    closedByPullRequestsReferences(first: 1) { totalCount }
+                    timelineItems(last: 1, itemTypes: [ASSIGNED_EVENT]) {
+                      nodes {
+                        ... on AssignedEvent {
+                          createdAt
+                          actor { login }
+                          assignee { ... on User { login } }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            `;
+            const release = (target, login) => github.rest.issues.removeAssignees({
+              ...target, assignees: [login],
+            });
+
+            if (context.eventName === 'schedule') {
+              const cutoff = Date.now() - 5 * 24 * 60 * 60 * 1000;
+              for await (const { data: issues } of github.paginate.iterator(
+                github.rest.issues.listForRepo,
+                { ...context.repo, state: 'open', assignee: '*', per_page: 100 },
+              )) {
+                for (const issue of issues) {
+                  if (issue.pull_request || issue.assignees.length !== 1) continue;
+                  const [{ login }] = issue.assignees;
+                  const target = { ...context.repo, issue_number: issue.number };
+                  const { repository } = await github.graphql(assignment, {
+                    ...context.repo, number: issue.number,
+                  });
+                  const details = repository.issue;
+                  const [event] = details.timelineItems.nodes;
+                  if (details.state !== 'OPEN' ||
+                      details.closedByPullRequestsReferences.totalCount ||
+                      event?.actor?.login !== 'github-actions[bot]' ||
+                      event.assignee?.login !== login ||
+                      !(Date.parse(event.createdAt) <= cutoff)) continue;
+
+                  const { data: current } = await github.rest.issues.get(target);
+                  if (current.state !== 'open' || current.assignees.length !== 1 ||
+                      current.assignees[0].login !== login) continue;
+
+                  await release(target, login);
+                  await github.rest.issues.createComment({
+                    ...target,
+                    body: 'This claim expired after five days without a linked open pull request. The issue is available to claim again.',
+                  });
+                }
+              }
+              return;
+            }
+
             const { comment, issue } = context.payload;
-            if (comment.body.trim() !== '/claim') return;
+            const command = comment.body.trim();
+            if (command !== '/claim' && command !== '/unclaim') return;
 
             const login = comment.user.login;
             const target = { ...context.repo, issue_number: issue.number };
             const reply = (body) => github.rest.issues.createComment({ ...target, body });
             const { data: current } = await github.rest.issues.get(target);
             if (current.state !== 'open') return;
-            if (current.assignees.some((user) => user.login === login)) return;
+            const isAssigned = current.assignees.some((user) => user.login === login);
+            if (command === '/unclaim') {
+              if (!isAssigned) {
+                await reply('You are not assigned to this issue.');
+                return;
+              }
+              await release(target, login);
+              await reply('You have been unassigned from this issue.');
+              return;
+            }
+            if (isAssigned) return;
             if (current.assignees.length) {
               await reply('This issue already has an assignee.');
               return;
@@ -70,4 +141,6 @@ jobs:
             });
             if (!assigned.assignees.some((user) => user.login === login)) {
               await reply('GitHub could not assign you to this issue. Ask a maintainer for help.');
+            } else {
+              await reply('You are now assigned to this issue. Link an open pull request within five days to keep the claim, or comment `/unclaim` to release it.');
             }
