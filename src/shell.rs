@@ -7,6 +7,8 @@ use std::{fmt::Write as _, io::Read};
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    #[serde(default)]
+    key_check: Option<String>,
     project: project::Project,
     command_key: String,
     command_label: String,
@@ -125,9 +127,9 @@ fn begin_with_validation(validate: Validate) -> Result<String> {
     let label = validate(&text).map_err(|reason| WhyChangedError::Message(reason.into()))?;
     let p = tracking_project(label)?;
     let storage = Storage::open_default()?;
-    let key = privacy::fingerprint(&storage.key, text.as_bytes());
-    let cwd_key = privacy::cwd_fingerprint(&storage.key, &p.relative_cwd);
-    let state = snapshot::capture(&p, &storage.key);
+    let key = privacy::fingerprint(storage.key(), text.as_bytes());
+    let cwd_key = privacy::cwd_fingerprint(storage.key(), &p.relative_cwd);
+    let state = snapshot::capture(&p, storage.key());
     let dir = storage.data_dir().join("pending");
     crate::platform::secure_dir(&dir)?;
     // A shell killed before precmd leaves no usable result; discard stale records.
@@ -154,6 +156,7 @@ fn begin_with_validation(validate: Validate) -> Result<String> {
         .unwrap_or_default()
         .as_millis();
     let pending = Pending {
+        key_check: Some(crate::key_store::key_check(storage.key())),
         project: p,
         command_key: key,
         command_label: label.to_owned(),
@@ -182,8 +185,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
             "invalid pending execution id".into(),
         ));
     }
-    let mut storage = Storage::open_default()?;
-    let path = storage.data_dir().join("pending").join(id);
+    let path = crate::platform::data_dir()?.join("pending").join(id);
     let meta = std::fs::symlink_metadata(&path)?;
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
@@ -198,6 +200,21 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         pending_file.custom_flags(libc::O_NOFOLLOW);
     }
     let pending: Pending = serde_json::from_reader(pending_file.open(&path)?)?;
+    let mut storage = match Storage::open_default() {
+        Ok(storage) => storage,
+        Err(error @ WhyChangedError::Key(_)) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
+    // A changed credential must not mix two keys in one snapshot record.
+    if pending.key_check.as_deref() != Some(&crate::key_store::key_check(storage.key())) {
+        std::fs::remove_file(&path)?;
+        return Err(WhyChangedError::Key(
+            "pending capture belongs to a different key or older hook",
+        ));
+    }
     let duration = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

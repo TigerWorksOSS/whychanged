@@ -92,7 +92,9 @@ fn interactive_fish_with_input_after_and_release(
     let mut fish = Command::new("fish");
     fish.args(["--no-config", "--private", "-i"])
         .current_dir(cwd)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", data_dir)
+        .env("TERM", "dumb")
         .env("HOME", fish_home.path())
         .env("XDG_CONFIG_HOME", fish_home.path().join("config"))
         .env("XDG_DATA_HOME", fish_home.path().join("data"))
@@ -221,6 +223,7 @@ fn invoke_input(
     let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"))
         .args(args)
         .current_dir(cwd)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", data_dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -235,6 +238,7 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
     Command::new(env!("CARGO_BIN_EXE_whychanged"))
         .args(args)
         .current_dir(cwd)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", data_dir)
         .env(
             "DATABASE_URL",
@@ -253,6 +257,7 @@ fn retention_previews_existing_history_without_writing_and_reports_cleanup() {
         Command::new(env!("CARGO_BIN_EXE_whychanged"))
             .args(args)
             .current_dir(root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", &data)
             .env("WHICHANGED_RETENTION_DAYS", "1")
             .env("WHICHANGED_MAX_EXECUTIONS", "1")
@@ -266,6 +271,8 @@ fn retention_previews_existing_history_without_writing_and_reports_cleanup() {
     assert!(!data.exists());
 
     assert!(invoke(&data, root, &["init"]).status.success());
+    // The retained database represents an older installation with its original key.
+    fs::write(data.join("fingerprint.key"), [42; 32]).unwrap();
     let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
     let project = whychanged::project::discover(root).unwrap();
     let now = whychanged::snapshot::now_epoch_seconds();
@@ -398,6 +405,7 @@ fn environment_fingerprints_bind_names_and_skip_legacy_value_comparisons() {
             .args(["run", "--"])
             .args(child)
             .current_dir(root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", data)
             .env_remove("WHICHANGED_RUNTIMES")
             .env(if cfg!(windows) { "lang" } else { "LANG" }, lang)
@@ -544,6 +552,7 @@ fn configured_snapshot_inputs_are_compared_without_persisting_raw_values() {
         Command::new(env!("CARGO_BIN_EXE_whychanged"))
             .args(["run", "--", "sh", "-c", "test ! -f fail"])
             .current_dir(root.join("settings"))
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", data)
             .env("BUILD_PROFILE", profile)
             .env("BUILD_TOKEN", token)
@@ -767,6 +776,7 @@ fn interactive_zsh_tracks_same_command_diff_preserves_hooks_and_avoids_duplicate
         .args(["-f", "-i", "+Z"])
         .current_dir(&root)
         .env("PATH", path)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &data)
         .env_remove("NODE_ENV")
         .stdin(std::process::Stdio::piped())
@@ -853,6 +863,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let output = Command::new("zsh")
         .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -887,6 +898,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let mut output = Command::new("zsh")
         .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &invalid_data)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -917,6 +929,7 @@ fn interactive_zsh_skips_unsupported_and_disabled_commands_and_survives_storage_
     let mut output = Command::new("zsh")
         .args(["-f", "-i", "+Z"])
         .env("PATH", &path)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -972,6 +985,7 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
         .args(["-f", "-i", "+Z"])
         .current_dir(&root)
         .env("PATH", path)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &data)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -1754,6 +1768,7 @@ fn storage_failure_does_not_block_child_command_and_secret_values_are_not_saved(
     let output = Command::new(env!("CARGO_BIN_EXE_whychanged"))
         .args(["run", "--", "sh", "-c", "printf fail-open; exit 9"])
         .current_dir(&root)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &blocked_data)
         .env(
             "DATABASE_URL",
@@ -1887,6 +1902,7 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
         child
             .args(["run", "--", "sh", "-c", &command])
             .current_dir(&root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", data)
             .env_remove("WHICHANGED_RUNTIMES");
         if let Some(language) = language {
@@ -2093,6 +2109,7 @@ fn check_repeated_dirty_edits(fail_hash: bool) {
             .args(["run", "--", "sh", "-c", &command])
             .env("PATH", std::env::join_paths(&search_path).unwrap())
             .current_dir(&root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", &data)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &global)
@@ -2203,6 +2220,7 @@ fn parent_interrupt_is_forwarded_and_recorded_before_wrapper_returns() {
         .args(["run", "--"])
         .arg(&script)
         .current_dir(&root)
+        .env("WHICHANGED_KEY_BACKEND", "file")
         .env("WHICHANGED_DATA_DIR", &data)
         .env("WHICHANGED_TEST_READY", &ready)
         .env("WHICHANGED_TEST_SIGNAL_READY", &wrapper_ready)
@@ -2694,6 +2712,7 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
         let output = Command::new(env!("CARGO_BIN_EXE_whychanged"))
             .args(["doctor", "--json"])
             .current_dir(&root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", &data)
             .env("WHICHANGED_RUNTIMES", configured)
             .env("PATH", &bin)
@@ -2780,6 +2799,8 @@ fn timeline_filters_retained_history_before_limiting_results() {
     let data = temp.path().join("data");
     fs::create_dir_all(&root).unwrap();
     let project = project::initialize(&root).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("fingerprint.key"), [42; 32]).unwrap();
     let mut storage = Storage::open(&data).unwrap();
     let before = SnapshotState {
         os: "test".into(),
@@ -2979,6 +3000,82 @@ fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
     fs::remove_file(config).unwrap();
     assert!(invoke(data.path(), root, &["enable"]).status.success());
     assert!(check(b"cargo test").status.success());
+}
+
+#[cfg(all(unix, debug_assertions, feature = "test-key-store"))]
+#[test]
+fn enabled_fish_hook_preserves_tty_and_status_without_prompting_for_the_key() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+
+    if Command::new("fish").arg("--version").output().is_err() {
+        return;
+    }
+    for backend in ["interaction", "timeout"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project");
+        let data = temp.path().join("data");
+        let bin = temp.path().join("bin");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&bin).unwrap();
+        assert!(invoke(&data, &root, &["init"]).status.success());
+        assert!(invoke(&data, &root, &["enable"]).status.success());
+        fs::write(data.join("fingerprint.key"), [42; 32]).unwrap();
+        let fixture = bin.join("cargo");
+        let executed = temp.path().join("executed");
+        fs::write(
+            &fixture,
+            format!(
+                "#!/bin/sh\ntest -t 0 && printf child-ran > {}\nprintf 'child-ran\\n'\nexit 9\n",
+                sh_quote(&executed.display().to_string())
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fixture, fs::Permissions::from_mode(0o700)).unwrap();
+        let seed = invoke(&data, &root, &["run", "--", fixture.to_str().unwrap()]);
+        assert_eq!(seed.status.code(), Some(9));
+        assert!(!executed.exists(), "the seed has no TTY");
+        let baseline = invoke(&data, &root, &["timeline", "--json"]).stdout;
+        let binary = env!("CARGO_BIN_EXE_whychanged");
+        let migrated = Command::new(binary)
+            .arg("migrate-key")
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("WHICHANGED_TEST_KEY_STORE", "ready")
+            .output()
+            .unwrap();
+        assert!(migrated.status.success(), "{migrated:?}");
+
+        let system_path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::env::join_paths(
+            [
+                bin,
+                std::path::Path::new(binary).parent().unwrap().to_path_buf(),
+            ]
+            .into_iter()
+            .chain(std::env::split_paths(&system_path)),
+        )
+        .unwrap();
+        let commands = format!(
+            "{} shell init fish | source\nset -gx WHICHANGED_TEST_KEY_STORE {backend}\ncargo test\nexit $status\n",
+            shell_quote(binary),
+        );
+        let started = Instant::now();
+        let (status, terminal) = interactive_fish(&data, &root, &path, &commands);
+        let terminal = String::from_utf8_lossy(&terminal);
+        assert!(started.elapsed() < Duration::from_secs(5), "{terminal}");
+        assert_eq!(status.code(), Some(9), "{terminal}");
+        assert_eq!(fs::read(&executed).unwrap(), b"child-ran");
+        assert!(
+            terminal.contains("child-ran") && terminal.contains("capture not recorded"),
+            "{terminal}"
+        );
+        assert_eq!(
+            invoke(&data, &root, &["timeline", "--json"]).stdout,
+            baseline
+        );
+        assert!(!data.join("fingerprint.key").exists());
+    }
 }
 
 #[cfg(unix)]

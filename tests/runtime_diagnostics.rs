@@ -70,6 +70,7 @@ fn main() {
     let cli = |args: &[&str], mode: &str, runtimes: &str| {
         Command::new(env!("CARGO_BIN_EXE_whychanged"))
             .current_dir(&root)
+            .env("WHICHANGED_KEY_BACKEND", "file")
             .env("WHICHANGED_DATA_DIR", &data)
             .env("WHICHANGED_RUNTIMES", runtimes)
             .env("FIXTURE_MODE", mode)

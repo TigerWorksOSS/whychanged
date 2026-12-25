@@ -62,6 +62,7 @@ and its history isolated from your usual workspace.
 (
   demo=$(mktemp -d) || exit 1
   export WHICHANGED_DATA_DIR="$demo/data"
+  export WHICHANGED_KEY_BACKEND=file
   mkdir "$demo/project" && cd "$demo/project" || exit 1
   whychanged init || exit 1
 
@@ -140,7 +141,11 @@ stored history. Paths, Git refs, versions, and other metadata can still be
 sensitive. Sanitize diagnostics before sharing them. See
 [security and privacy details](SECURITY.md).
 
-Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
+New installations use the system credential store for the fingerprint key.
+For unattended environments with no usable store, set
+`WHICHANGED_KEY_BACKEND=file` before the first capture in a private
+`WHICHANGED_DATA_DIR`. Existing file-backed histories can migrate with
+`whychanged migrate-key`. Configure retention with
 `WHICHANGED_MAX_EXECUTIONS`, `WHICHANGED_MAX_TOTAL_EXECUTIONS`, and
 `WHICHANGED_RETENTION_DAYS`. Use `WHICHANGED_RUNTIMES` for a comma-separated
 list of additional supported probes. Ruby, Bundler, .NET, PHP, and Composer

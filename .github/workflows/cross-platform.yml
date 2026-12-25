@@ -1,6 +1,12 @@
 name: Cross-platform verification
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/cross-platform.yml'
+      - 'Cargo.*'
+      - 'src/**'
+      - 'tests/**'
   workflow_dispatch:
 
 permissions:
@@ -49,4 +55,4 @@ jobs:
         run: brew install fish
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --locked --features test-key-store -- --test-threads=1

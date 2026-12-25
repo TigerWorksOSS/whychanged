@@ -8,6 +8,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 export WHICHANGED_DATA_DIR="$demo/data"
+export WHICHANGED_KEY_BACKEND=file
 mkdir "$demo/project"
 cd "$demo/project"
 
