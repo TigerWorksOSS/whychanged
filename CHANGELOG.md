@@ -1,8 +1,16 @@
 # Changelog
 
-## 0.1.1 — Unreleased
+## 0.2.0
 
-- Protect fingerprint keys with the operating system credential store and preserve existing fingerprints during migration. Skip captures when key access fails while keeping retained history readable.
+- Add annotations to recorded runs, choose comparison baselines, group results by category, and compare retained runs across projects and worktrees. Clarify when snapshots contain no recorded changes.
+- Add project-configured snapshot inputs, configurable automatic tracking and diagnostics, additional runtime and package manager probes, and retention cleanup previews.
+- Add Windows package distribution through WinGet.
+- Protect fingerprint keys with operating system credential storage, preserve fingerprints during migration, and keep retained history readable when key access fails. Bind environment fingerprints to canonical variable names.
+- Explain ordered PATH changes and runtime resolution, and notify users when stable WhyChanged updates are available.
+- Improve Zsh command detection for leading whitespace and quoted executable paths.
+
+## 0.1.1
+
 - Fix working-tree fingerprints so repeated edits to already-dirty files are detected, and include untracked file contents in snapshots.
 - Keep tracked file fingerprints when untracked-file enumeration is incomplete, and avoid Git FSMonitor affecting the bounded probe.
 - Improve Zsh tracking for path-qualified commands and repeated spaces; expand cross-platform and shell integration coverage.
