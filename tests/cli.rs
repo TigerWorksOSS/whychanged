@@ -496,17 +496,33 @@ fn environment_fingerprints_bind_names_and_skip_legacy_value_comparisons() {
     fs::write(root.join("fail"), "").unwrap();
     let failed = run(varied);
     assert_eq!(failed.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&failed.stdout).contains("different fingerprint formats"));
-    let report = invoke(data, root, &["diff", "--json"]);
-    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
-    assert_eq!(report["environment_fingerprint_formats_differ"], true);
-    assert!(
-        report["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|change| change["category"] != "environment")
-    );
+    let no_changes = "No recorded changes were found between these runs.";
+    let format_warning = "different fingerprint formats";
+    let diff = invoke(data, root, &["diff"]);
+    let compare = invoke(data, root, &["compare", "3", "4"]);
+    assert!(diff.status.success());
+    assert!(compare.status.success());
+    for output in [failed, diff, compare] {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains(no_changes));
+        assert!(stdout.contains(format_warning));
+    }
+
+    for args in [
+        &["diff", "--json"][..],
+        &["compare", "3", "4", "--json"][..],
+    ] {
+        let report = invoke(data, root, args);
+        assert!(report.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+        assert_eq!(report["environment_fingerprint_formats_differ"], true);
+        assert_eq!(report["comparison"]["outcome"], "no_recorded_changes");
+        assert_eq!(
+            report["comparison"]["input_coverage"],
+            "recorded_inputs_only"
+        );
+        assert_eq!(report["changes"], serde_json::json!([]));
+    }
 }
 
 #[cfg(unix)]
@@ -1848,7 +1864,8 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let data = temp.path().join("data");
-    let marker = root.join("untracked-failure-marker");
+    let marker = temp.path().join("external-failure-marker");
+    let no_changes = "No recorded changes were found between these runs. Untracked inputs or external factors may still have changed.";
     fs::create_dir_all(&root).unwrap();
     fs::write(
         root.join("Cargo.toml"),
@@ -1865,37 +1882,82 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
         "test ! -f {} && exit 0 || exit 1",
         sh_quote(marker.to_str().unwrap())
     );
-    let run = |language: Option<&str>| {
+    let run = |data: &std::path::Path, language: Option<&str>| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_whychanged"));
         child
             .args(["run", "--", "sh", "-c", &command])
             .current_dir(&root)
-            .env("WHICHANGED_DATA_DIR", &data);
+            .env("WHICHANGED_DATA_DIR", data)
+            .env_remove("WHICHANGED_RUNTIMES");
         if let Some(language) = language {
             child.env("LANG", language);
         }
         child.output().unwrap()
     };
-    let diff_changes = || {
-        let output = invoke(&data, &root, &["diff", "--json"]);
+    let diff_report = |data: &std::path::Path| {
+        let output = invoke(data, &root, &["diff", "--json"]);
         assert!(output.status.success());
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        value["changes"].as_array().unwrap().clone()
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
     };
 
-    assert!(run(None).status.success());
+    assert!(run(&data, None).status.success());
     assert!(!marker.exists());
     fs::write(&marker, "temporary failure marker\n").unwrap();
-    let unchanged_failure = run(None);
+    let unchanged_failure = run(&data, None);
     assert_eq!(unchanged_failure.status.code(), Some(1));
-    assert!(
-        String::from_utf8_lossy(&unchanged_failure.stdout)
-            .contains("No environment changes were detected between these executions.")
+    let report = diff_report(&data);
+    assert_eq!(report["comparison"]["outcome"], "no_recorded_changes");
+    assert_eq!(
+        report["comparison"]["input_coverage"],
+        "recorded_inputs_only"
     );
-    assert!(diff_changes().is_empty());
+    assert_eq!(report["changes"], serde_json::json!([]));
+    let baseline = report["baseline"]["execution"]["id"].as_i64().unwrap();
+    let latest = report["latest"]["execution"]["id"].as_i64().unwrap();
+    assert!(baseline < latest);
+    let diff = invoke(&data, &root, &["diff"]);
+    assert!(diff.status.success());
+    for output in [unchanged_failure, diff] {
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(stdout.contains(no_changes));
+        assert!(stdout.contains(&format!("Last successful run #{baseline}")));
+        assert!(stdout.contains(&format!("run #{latest}")));
+    }
+
+    let before = baseline.to_string();
+    let after = latest.to_string();
+    let compare = invoke(&data, temp.path(), &["compare", &before, &after]);
+    assert!(compare.status.success());
+    let stdout = String::from_utf8(compare.stdout).unwrap();
+    assert!(stdout.contains(no_changes));
+    assert!(stdout.contains(&format!("Before\n#{before}")));
+    assert!(stdout.contains(&format!("After\n#{after}")));
+    let compare = invoke(&data, temp.path(), &["compare", &before, &after, "--json"]);
+    assert!(compare.status.success());
+    let retained: serde_json::Value = serde_json::from_slice(&compare.stdout).unwrap();
+    assert_eq!(retained["comparison"], report["comparison"]);
+    assert_eq!(retained["changes"], report["changes"]);
+    assert_eq!(retained["before"]["execution"]["id"], baseline);
+    assert_eq!(retained["after"]["execution"]["id"], latest);
+
+    let fresh_data = temp.path().join("fresh-data");
+    let missing = run(&fresh_data, None);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&missing.stdout).contains(no_changes));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no successful baseline"));
+    let missing_diff = invoke(&fresh_data, &root, &["diff"]);
+    assert!(missing_diff.status.success());
+    let stdout = String::from_utf8(missing_diff.stdout).unwrap();
+    assert!(stdout.contains("No successful baseline"));
+    assert!(!stdout.contains(no_changes));
+    let missing = diff_report(&fresh_data);
+    assert_eq!(missing["comparison"], serde_json::Value::Null);
+    assert!(missing["baseline"].is_null());
+    assert!(missing["latest"]["execution"]["id"].is_i64());
+    assert_eq!(missing["changes"], serde_json::json!([]));
     fs::remove_file(&marker).unwrap();
 
-    assert!(run(None).status.success());
+    assert!(run(&data, None).status.success());
     fs::write(&marker, "temporary failure marker\n").unwrap();
     let language = std::env::var("LANG").unwrap_or_default();
     let changed_language = if language == "WhyChanged-positive-control" {
@@ -1903,15 +1965,25 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
     } else {
         "WhyChanged-positive-control"
     };
-    let changed_environment = run(Some(changed_language));
+    let changed_environment = run(&data, Some(changed_language));
     assert_eq!(changed_environment.status.code(), Some(1));
-    let changes = diff_changes();
+    let diff = invoke(&data, &root, &["diff"]);
+    assert!(diff.status.success());
+    for output in [&changed_environment, &diff] {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("LANG"));
+        assert!(!stdout.contains(no_changes));
+        assert!(!stdout.contains(changed_language));
+    }
+    let report = diff_report(&data);
+    assert_eq!(report["comparison"]["outcome"], "recorded_changes");
+    let changes = report["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["category"], "environment");
     assert_eq!(changes[0]["item"], "LANG");
     fs::remove_file(&marker).unwrap();
 
-    assert!(run(None).status.success());
+    assert!(run(&data, None).status.success());
     fs::write(&marker, "temporary failure marker\n").unwrap();
     let mut lockfile = fs::OpenOptions::new()
         .append(true)
@@ -1920,14 +1992,16 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
     lockfile
         .write_all(b"# intentional content change\n")
         .unwrap();
-    let changed_file = run(None);
+    let changed_file = run(&data, None);
     assert_eq!(changed_file.status.code(), Some(1));
-    let changes = diff_changes();
+    let report = diff_report(&data);
+    assert_eq!(report["comparison"]["outcome"], "recorded_changes");
+    let changes = report["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["category"], "dependency/configuration");
     assert_eq!(changes[0]["item"], "Cargo.lock");
 
-    let combined_failure = run(Some(changed_language));
+    let combined_failure = run(&data, Some(changed_language));
     assert_eq!(combined_failure.status.code(), Some(1));
     let diff = invoke(&data, &root, &["diff"]);
     assert!(diff.status.success());
@@ -1938,7 +2012,9 @@ fn unchanged_snapshots_are_quiet_and_changed_inputs_remain_visible() {
         assert!(stdout.contains("\n2 changes detected."));
         assert!(!stdout.contains("\nRuntime\n"));
     }
-    let changes = diff_changes();
+    let report = diff_report(&data);
+    assert_eq!(report["comparison"]["outcome"], "recorded_changes");
+    let changes = report["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[0]["item"], "Cargo.lock");
     assert_eq!(changes[1]["item"], "LANG");
