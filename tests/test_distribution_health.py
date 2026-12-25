@@ -1,7 +1,7 @@
 import datetime as dt
 import unittest
 
-from scripts.distribution_health import has_mismatch, summary, validate_release_artifacts
+from scripts.distribution_health import has_mismatch, issue_action, summary, validate_release_artifacts
 
 
 class DistributionHealthTests(unittest.TestCase):
@@ -18,6 +18,15 @@ class DistributionHealthTests(unittest.TestCase):
 
     def test_hash_failure_is_a_mismatch(self):
         self.assertTrue(has_mismatch([("crates.io", "published crate SHA-256 does not match download")], []))
+
+    def test_mismatch_inside_grace_keeps_existing_issue_open(self):
+        self.assertEqual(issue_action(mismatch=True, persistent=False), "keep")
+
+    def test_consistency_closes_tracking_issue(self):
+        self.assertEqual(issue_action(mismatch=False, persistent=False), "close")
+
+    def test_persistent_mismatch_opens_or_updates_tracking_issue(self):
+        self.assertEqual(issue_action(mismatch=True, persistent=True), "open")
 
     def test_missing_release_asset_urls_are_reported_without_network(self):
         errors, hashes = validate_release_artifacts("0.2.0", {})

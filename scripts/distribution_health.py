@@ -250,17 +250,26 @@ def summary(reference: str, published: dt.datetime, results: list[tuple[str, str
     return "\n".join(lines) + "\n"
 
 
-def reconcile_issue(token: str, bad: bool, body: str):
+def issue_action(mismatch: bool, persistent: bool) -> str:
+    if not mismatch:
+        return "close"
+    if persistent:
+        return "open"
+    return "keep"
+
+
+def reconcile_issue(token: str, mismatch: bool, persistent: bool, body: str):
     api = "https://api.github.com/repos/TigerWorksOSS/whychanged/issues"
     issues = json_get(api + "?state=open&per_page=100", token)
     if not isinstance(issues, list):
         raise CheckError("GitHub issue search returned an unexpected response")
     tracked = [x for x in issues if x.get("title") == ISSUE_TITLE and ISSUE_MARKER in x.get("body", "") and "pull_request" not in x]
-    if bad and not tracked:
+    action = issue_action(mismatch, persistent)
+    if action == "open" and not tracked:
         request(api, token, "POST", {"title": ISSUE_TITLE, "body": ISSUE_MARKER + "\n\n" + body})
-    elif bad and tracked:
+    elif action == "open" and tracked:
         request(api + f"/{tracked[0]['number']}", token, "PATCH", {"body": ISSUE_MARKER + "\n\n" + body})
-    elif not bad:
+    elif action == "close":
         for issue in tracked:
             request(api + f"/{issue['number']}", token, "PATCH", {"state": "closed", "state_reason": "completed"})
 
@@ -278,7 +287,7 @@ def main() -> int:
         grace = dt.datetime.now(dt.timezone.utc) - published < GRACE
         persistent = mismatch and not grace
         report = summary(version, published, results, artifact_errors, [], grace)
-        reconcile_issue(token, persistent, report)
+        reconcile_issue(token, mismatch, persistent, report)
         print(report)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
             f.write(report)
