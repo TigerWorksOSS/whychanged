@@ -1,66 +1,128 @@
-# Releasing
+# Release operations
 
-Push a `vMAJOR.MINOR.PATCH` tag matching the package version to run
-`.github/workflows/release.yml`. The workflow rejects tags with nonnumeric or
-zero-padded version components and tags that differ from `Cargo.toml`. Each
-supported target builds with Rust 1.85.0 and `Cargo.lock`, then publishes a
-platform archive and adjacent SHA-256 file on a GitHub Release. Before
-publishing, the workflow checks every checksum and confirms each archive has
-the expected root-level executable, README, and license. The publish job
-creates the release only after all five builds and artifact checks succeed.
-Re-running a tag that already has a release will fail rather than overwrite
-release assets.
+This playbook covers stable releases from the WhyChanged source repository and
+the follow-up work in the Homebrew, Scoop, and website repositories. Check the
+workflow run and each distribution before announcing availability.
 
-Supported artifacts:
+## People and approvals
 
-| Platform | Archive |
+- `.github/CODEOWNERS` names **@TiggerTakkyTTT** as the default code owner.
+  The repository currently lists @TiggerTakkyTTT and @TakkyTiggerTTT as
+  collaborators. Release tags must be pushed by a maintainer with repository
+  write access; the release workflow does not check a separate maintainer list.
+- The `crates-io` GitHub Environment gates OIDC publication. Its required
+  reviewers are @TiggerTakkyTTT and @TakkyTiggerTTT, and self-review is
+  disabled. One listed reviewer other than the workflow initiator must approve
+  before the job receives its identity token.
+- Homebrew formula changes and Scoop manifest changes go through their own PRs
+  and review/checks in those repositories. Do not treat a source release as
+  approval to merge a packaging PR.
+- Main has no branch protection reported by GitHub's branch-protection API at
+  the time this guide was checked. Follow the repository's current PR and
+  review settings; CODEOWNERS alone does not enforce review.
+
+## Prepare and publish a stable release
+
+1. **Prepare the version in a PR.** Update `Cargo.toml` and `Cargo.lock` to the
+   intended `MAJOR.MINOR.PATCH` version, review release notes, and merge the
+   preparation PR to `main`. Do not tag a commit that is not on `main`.
+2. **Check the release gates.** The tag workflow validates the exact `vX.Y.Z`
+   tag against `Cargo.toml`, then runs formatting, Clippy, tests on Linux,
+   macOS, and Windows, and a locked crates.io package dry-run. It builds five
+   supported platform archives and checks archive contents and SHA-256 files
+   before creating a GitHub Release. Inspect every job in the run.
+3. **Create and push the stable tag** from the merged commit:
+
+   ```sh
+   git fetch origin main
+   git switch main
+   git pull --ff-only origin main
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   ```
+
+   The tag starts `.github/workflows/release.yml`. Existing tags/releases are
+   not version-update mechanisms; never move a published tag to replace a
+   release.
+4. **Check GitHub Release assets.** Confirm the release is published and has
+   all five archives plus their adjacent `.sha256` files. GitHub generates
+   release notes. These checksums are not signed attestations.
+5. **Approve crates.io publication.** After the GitHub Release succeeds, the
+   `publish-crate` job waits at the `crates-io` environment. A different
+   authorized environment reviewer approves it. The job checks that the
+   version is absent, exchanges GitHub OIDC identity through
+   `rust-lang/crates-io-auth-action`, then runs `cargo publish --locked`.
+   Confirm the job and the exact version on crates.io. The workflow is
+   implemented, but no successful production OIDC publish run has yet been
+   verified: v0.2.0 predates this workflow change.
+
+## Distributions and site
+
+- **Homebrew:** In `TigerWorksOSS/homebrew-tap`, update
+  `Formula/whychanged.rb` to the tag version and release asset URLs/checksums.
+  Open a formula PR. Run `brew audit --strict --online`, install/build-bottle,
+  and `brew test` where macOS and Linux hosts are available. Merge only after
+  review and checks. The formula update is a manual, reviewed step.
+- **Scoop:** `TigerWorksOSS/scoop-bucket` checks the latest stable release
+  daily at 06:23 UTC and can be run manually. It verifies the Windows ZIP
+  checksum and executable architecture, then opens a manifest PR when newer.
+  Approve automation PR workflows if GitHub asks, inspect the manifest and
+  checks, then obtain a separate review before merge. GitHub Actions must be
+  allowed to create and approve PRs at both organization and repository level.
+- **Website release sync:** `TigerWorksOSS/whychanged-website` fetches stable
+  GitHub Releases for its changelog and retains historical fallback data. Its
+  `sync-releases` workflow is manual (`workflow_dispatch`) on `main`; it tests
+  filtering and refreshes the production release cache. Run it after release
+  publication, then check `/changelog` and the homepage's latest-release link.
+  It is not automatically triggered by the source release workflow.
+- **IndexNow:** A website `main` push triggers the website's IndexNow workflow.
+  It waits for Vercel success, checks the live site/key file, and submits
+  changed homepage, docs, or changelog URLs with retry handling. If a website
+  content change is needed for the release, merge it and inspect that workflow
+  run. A GitHub Release alone does not trigger IndexNow.
+- **Distribution health:** A daily distribution monitor is proposed in
+  [PR #79](https://github.com/TigerWorksOSS/whychanged/pull/79), which is still
+  open. Until it merges and its production schedule is verified, check release
+  assets, crates.io, Homebrew, Scoop, and the website directly; do not report
+  automated health monitoring as live.
+
+## Failures and closeout
+
+- If tag validation, tests, packaging, or artifact verification fails, fix the
+  source/preparation PR as needed, then rerun the failed workflow job. Do not
+  publish around a failed gate.
+- If GitHub Release creation failed before a release exists, inspect the run
+  and rerun it after resolving the cause. If a release already exists, the
+  workflow only checks its tag and does not upload missing assets; an
+  authorized maintainer must inspect and repair the release assets manually.
+- If crates.io publication fails before the version exists, inspect approval,
+  OIDC identity configuration, and job logs, then rerun the gated job. If the
+  version already exists, the workflow deliberately refuses a duplicate;
+  verify that crate instead of trying to overwrite it. Never fix a published
+  version by reusing its version number.
+- If a Homebrew or Scoop update fails, keep the package PR open, correct its
+  URL/hash/manifest or test issue, rerun checks, and merge after review. For a
+  failed website sync or IndexNow run, inspect the relevant workflow and
+  manually dispatch the sync or IndexNow workflow on website `main` as
+  appropriate.
+- After all channels are checked, post a concise community announcement with
+  version, highlights, install/update links, and known limits in the project's
+  normal community channel. Send the COO a release summary with workflow
+  outcome, distribution status, incidents or delays, and follow-up owners.
+  These announcements and COO reporting are human tasks; no release notifier
+  or COO report automation is implemented here.
+
+## Closeout checklist
+
+| Owner | Checklist |
 | --- | --- |
-| macOS ARM64 | `whychanged-aarch64-apple-darwin.tar.gz` |
-| macOS x86_64 | `whychanged-x86_64-apple-darwin.tar.gz` |
-| Linux x86_64 (glibc 2.39+) | `whychanged-x86_64-unknown-linux-gnu.tar.gz` |
-| Linux ARM64 (glibc 2.39+) | `whychanged-aarch64-unknown-linux-gnu.tar.gz` |
-| Windows x86_64 (MSVC) | `whychanged-x86_64-pc-windows-msvc.zip` |
+| **Owner** | Approve/merge version preparation; ensure the release tag points to merged `main`; approve packaging PRs as appropriate; review the closeout and any recovery. |
+| **Maintainer** | Run release gates and push the tag; inspect GitHub assets; request independent crates.io environment approval; prepare Homebrew PR; review/merge Scoop PR; run website sync and verify site/IndexNow status. |
+| **COO** | Review the release summary, distribution availability, incidents, and follow-up ownership; coordinate community announcement if assigned. |
+| **Automated workflows** | Validate tag/version and main ancestry; test/package/build; verify checksums and create GitHub Release; request environment approval then OIDC-publish crate; daily/manual Scoop update PR; manual website release-cache refresh; IndexNow after eligible website `main` changes. |
 
-For a Homebrew release, update `packaging/homebrew/whychanged.rb` in
-`TigerWorksOSS/homebrew-tap`: set `version` to the tag without `v` and replace
-each platform's checksum placeholder with the first field from the matching
-release `.sha256` asset. Keep the archive name and URL aligned with the
-release. Run `brew audit --strict --online ./Formula/whychanged.rb` and
-`brew install --build-bottle ./Formula/whychanged.rb` plus `brew test
-whychanged` on available macOS and Linux hosts before publishing the tap
-change. The source repository intentionally does not publish to or require a
-tap token; release assets are public and Homebrew formula updates are reviewed
-as ordinary tap changes.
-
-## Scoop distribution
-
-The [official Scoop bucket](https://github.com/TigerWorksOSS/scoop-bucket)
-packages the Windows x64 ZIP from published stable releases. Its updater verifies
-the ZIP against the release SHA-256 and opens a manifest PR for review. See the
-[installation instructions](../README.md#windows-x64-with-scoop) for installing,
-upgrading, and uninstalling with Scoop.
-
-## Security and operations
-
-The workflow only runs for version-shaped tags, uses a read-only token for
-build jobs, grants `contents: write` only to the final release job, and uses
-the built-in `GITHUB_TOKEN`. It has no third-party release service or stored
-secrets. Actions are pinned to full commit SHAs. Release builds are not part
-of pull request or routine CI runs. All checkouts disable credential
-persistence. Archives contain the executable, README, and license
-only; checksums are published beside them and verified before publication.
-The checksums are not signed release attestations; they detect asset
-corruption and provide the static hashes Homebrew needs, but are distributed
-with the same GitHub Release.
-
-All five builds run concurrently with 30-minute timeouts. The tag validation
-and publish jobs have 5- and 10-minute timeouts. These limits are not a
-measured build-time or billing estimate; GitHub billing rates vary by runner
-type. Standard GitHub-hosted runner usage and public repository allowances
-apply; no paid service is introduced.
-
-Linux artifacts use the runner's glibc baseline and are not musl/static
-builds. Windows behavior, including `.cmd`/`.bat` child invocation, remains
-subject to the project's cross-platform verification; the binary distribution
-does not claim those semantics are fully validated. macOS x86_64 depends on
-GitHub continuing to provide the `macos-15-intel` runner label.
+**Implementation boundary:** source release, crates.io OIDC, Scoop updater,
+website sync, and IndexNow workflows exist. Production OIDC publication and
+scheduled distribution monitoring remain unverified; the health monitor is
+pending PR #79. Homebrew, community announcements, and COO reporting require
+human action.
