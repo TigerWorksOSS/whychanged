@@ -8,7 +8,8 @@ Install Rust 1.85 or newer with the `rustfmt` and `clippy` components, Git, and
 a C compiler supported by `rusqlite`'s bundled SQLite build. On Linux, install
 Zsh and Fish to run the shell integration tests locally; routine Linux CI
 installs them when absent. Tests use temporary directories and need no database
-service or network access.
+service or internet access. Some update tests bind TCP sockets on `127.0.0.1`,
+so local loopback socket access must be available.
 
 ```sh
 git clone https://github.com/TigerWorksOSS/whychanged.git
@@ -33,12 +34,14 @@ cargo test --locked
 CI also runs the release-artifact checks for code changes:
 
 ```sh
-cargo test --locked --features test-key-store
+cargo test --locked --features test-key-store -- --test-threads=1
 python3 tests/test_release_artifacts.py
 python3 tests/test_release_workflow.py
 ```
 
-The feature-enabled test command is the full CI test invocation. If a command
+The serial feature-enabled command matches the cross-platform and release CI
+jobs; the main CI job runs the same tests without `--test-threads=1`. The
+release-artifact checks require Python 3.11 or newer and `bash`. If a command
 cannot run on your platform, say which command you skipped and why in the PR.
 
 Use `cargo test <filter>` while iterating. Tests must use temporary directories and must not modify shell configuration, user databases, or the developer environment.
