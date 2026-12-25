@@ -1,6 +1,10 @@
 use std::{collections::BTreeMap, io::IsTerminal};
 
-use crate::{comparison::Change, snapshot, storage::StoredExecution};
+use crate::{
+    comparison::{Change, ComparisonOutcome},
+    snapshot,
+    storage::StoredExecution,
+};
 
 pub fn color_enabled() -> bool {
     std::env::var_os("NO_COLOR").is_none()
@@ -55,8 +59,10 @@ pub fn print_changes(changes: &[Change]) {
 }
 
 pub(crate) fn print_comparison_changes(changes: &[Change]) {
-    if changes.is_empty() {
-        println!("No environment changes were detected between these executions.");
+    if let ComparisonOutcome::NoRecordedChanges = ComparisonOutcome::from_changes(changes) {
+        println!(
+            "No recorded changes were found between these runs. Untracked inputs or external factors may still have changed."
+        );
         return;
     }
     let mut groups = BTreeMap::<_, Vec<_>>::new();

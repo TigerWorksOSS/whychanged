@@ -128,6 +128,7 @@ struct StatusReport {
 
 #[derive(Serialize)]
 struct DiffReport {
+    comparison: Option<comparison::ComparisonSummary>,
     latest: Option<StoredExecution>,
     baseline: Option<StoredExecution>,
     changes: Vec<Change>,
@@ -495,6 +496,9 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                 )
             });
     let report = DiffReport {
+        comparison: baseline
+            .as_ref()
+            .map(|_| comparison::ComparisonSummary::from_changes(&changes)),
         git_content_coverage_incomplete,
         latest,
         baseline,
@@ -531,7 +535,7 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                 );
                 let label = match baseline_id {
                     Some(id) => format!("Selected successful run #{id}"),
-                    None => "Last successful run".into(),
+                    None => format!("Last successful run #{}", baseline.execution.id),
                 };
                 println!(
                     "{label}: {} ({})",
@@ -542,8 +546,9 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                     )
                 );
                 println!(
-                    "Latest run: failed (exit {})\n",
-                    latest.execution.exit_code.unwrap_or(1)
+                    "Latest run: failed (exit {}) [run #{}]\n",
+                    latest.execution.exit_code.unwrap_or(1),
+                    latest.execution.id,
                 );
                 diagnostics::print_changes(&report.changes);
                 diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
@@ -556,6 +561,7 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
 fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
     #[derive(Serialize)]
     struct CompareReport<'a> {
+        comparison: comparison::ComparisonSummary,
         before: &'a StoredExecution,
         after: &'a StoredExecution,
         changes: Vec<Change>,
@@ -577,10 +583,12 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
     let after = find_run(after_id, "After")?;
     let before_state = &before.snapshot.state;
     let after_state = &after.snapshot.state;
+    let changes = comparison::compare(before_state, after_state);
     let report = CompareReport {
+        comparison: comparison::ComparisonSummary::from_changes(&changes),
         before,
         after,
-        changes: comparison::compare(before_state, after_state),
+        changes,
         git_content_coverage_incomplete: comparison::git_content_coverage_incomplete(
             before_state,
             after_state,

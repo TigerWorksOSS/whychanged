@@ -204,6 +204,20 @@ root and project-relative working directory for each run. An unavailable
 ID is reported as a CLI error.
 
 `status`, `diff`, `compare`, `timeline`, `show`, and `doctor` support `--json`.
+When snapshots match, the automatic failure report, `diff`, and `compare`
+say “No recorded changes were found between these runs. Untracked inputs or
+external factors may still have changed.”
+
+The JSON for `diff` and `compare` includes a `comparison` object.
+Its `outcome` is `no_recorded_changes` or `recorded_changes`, and its
+`input_coverage` is `recorded_inputs_only`. For `diff`, `comparison` is
+`null` when no comparison was performed, such as when a failed run has no
+successful baseline. The existing run, change, and Git coverage fields
+are available alongside this summary.
+
+To reproduce a failure caused by a file outside the project, run
+`sh tests/no-recorded-changes.sh "$PWD/target/debug/whychanged"` after building.
+The fixture requires Python 3.
 On `main`, `timeline` also supports filters such as
 `--command cargo --result failure --changed` and inclusive UTC date bounds
 with `--since` and `--until`. It defaults to 20 entries and caps the limit
