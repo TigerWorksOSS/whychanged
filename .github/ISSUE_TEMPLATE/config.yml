@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Questions and community feedback
+    url: https://github.com/TigerWorksOSS/whychanged/discussions
+    about: Ask usage questions in Q&A or share general feedback in Talks.
   - name: Security vulnerability
     url: https://github.com/TigerWorksOSS/whychanged/security/advisories/new
     about: Report vulnerabilities privately when private reporting is enabled.

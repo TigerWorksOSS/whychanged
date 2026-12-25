@@ -4,13 +4,22 @@ Thanks for helping improve WhyChanged. Please keep changes focused, local-first,
 
 ## Development setup
 
-- Install Rust 1.85 or newer with `rustfmt` and `clippy` components.
-- Install Git and a C compiler supported by `rusqlite`'s bundled SQLite build.
-- Clone the repository, then create a focused branch from `main` (for example,
-  `feat/short-description` or `fix/short-description`).
-- No database service or network access is needed by the test suite. Zsh and
-  Fish are needed for shell integration tests; routine Linux CI installs them
-  when absent.
+Install Rust 1.85 or newer with the `rustfmt` and `clippy` components, Git, and
+a C compiler supported by `rusqlite`'s bundled SQLite build. On Linux, install
+Zsh and Fish to run the shell integration tests locally; routine Linux CI
+installs them when absent. Tests use temporary directories and need no database
+service or internet access. Some update tests bind TCP sockets on `127.0.0.1`,
+so local loopback socket access must be available.
+
+```sh
+git clone https://github.com/TigerWorksOSS/whychanged.git
+cd whychanged
+cargo build --locked
+```
+
+If you do not have write access, fork the repository on GitHub and clone your
+fork. Create a focused branch from the latest `main` (for example,
+`feat/short-description` or `fix/short-description`).
 
 ## Validation
 
@@ -21,6 +30,19 @@ cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+CI also runs the release-artifact checks for code changes:
+
+```sh
+cargo test --locked --features test-key-store -- --test-threads=1
+python3 tests/test_release_artifacts.py
+python3 tests/test_release_workflow.py
+```
+
+The serial feature-enabled command matches the cross-platform and release CI
+jobs; the main CI job runs the same tests without `--test-threads=1`. The
+release-artifact checks require Python 3.11 or newer and `bash`. If a command
+cannot run on your platform, say which command you skipped and why in the PR.
 
 Use `cargo test <filter>` while iterating. Tests must use temporary directories and must not modify shell configuration, user databases, or the developer environment.
 
@@ -40,16 +62,19 @@ environment. State which shell and version were tested in the pull request.
 
 ## Contribution workflow
 
-1. Open or locate an issue for substantial work, then branch from current
-   `main` using `feat/…`, `fix/…`, or `chore/…`.
+1. Search open issues first. For substantial or behavior-changing work, open or
+   locate an issue to discuss the approach. Small fixes and documentation
+   corrections can go straight to a pull request. Branch from current `main`
+   using `feat/…`, `fix/…`, or `chore/…`.
 2. Explain the user-facing problem and intended behavior; make a focused change
    and add regression coverage for the behavior changed.
 3. Run formatting, Clippy, and tests, including shell integration checks when
    relevant. Record commands and results.
 4. Review the full diff for privacy, platform behavior, and failure paths.
-5. Open a pull request against `main` with a summary, testing evidence, and
-   privacy/security considerations. Respond to review feedback and keep commits
-   focused.
+5. Open a pull request against `main` with a summary, testing evidence,
+   compatibility impact, and privacy/security considerations. Note related
+   issues and documentation changes. Respond to review feedback and keep
+   commits focused.
 
 ### Claiming an issue
 
@@ -79,12 +104,17 @@ report vulnerabilities privately.
 
 ## Commits and sign-off
 
-Follow the existing repository history's commit message and sign-off
-conventions. Do not add a sign-off unless the repository or a maintainer
-requires it for the contribution.
+The repository does not currently require Developer Certificate of Origin
+(DCO) sign-off, and its recent commits do not use `Signed-off-by` trailers. Do
+not add a sign-off unless a maintainer announces a policy change or requests it
+for your contribution. If sign-off is later required, use
+`git commit -s` to add the trailer with your real name and email; it certifies
+that you have the right to submit the work under the project license.
 
 ## Bugs and feature ideas
 
-Use the GitHub bug report or feature request form. Include a minimal
-reproduction and sanitized diagnostics for bugs; describe the problem and
-desired behavior for proposals.
+Use the GitHub bug report or feature request form for actionable reports and proposals.
+Include the smallest steps or example that reproduces a bug, along with expected
+and actual behavior. Share only sanitized diagnostics; remove secrets, personal
+data, and sensitive paths. Use GitHub Discussions for usage questions and
+general feedback.
