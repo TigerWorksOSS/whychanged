@@ -6,14 +6,13 @@ workflow run and each distribution before announcing availability.
 
 ## People and approvals
 
-- `.github/CODEOWNERS` names **@TiggerTakkyTTT** as the default code owner.
-  The repository currently lists @TiggerTakkyTTT and @TakkyTiggerTTT as
-  collaborators. Release tags must be pushed by a maintainer with repository
-  write access; the release workflow does not check a separate maintainer list.
-- The `crates-io` GitHub Environment gates OIDC publication. Its required
-  reviewers are @TiggerTakkyTTT and @TakkyTiggerTTT, and self-review is
-  disabled. One listed reviewer other than the workflow initiator must approve
-  before the job receives its identity token.
+- Release tags must be pushed by an authorized maintainer with repository
+  write access. The release workflow does not check a separate maintainer
+  list; use the repository's current access settings and `.github/CODEOWNERS`
+  to identify maintainers and code owners.
+- The `crates-io` GitHub Environment gates OIDC publication. Check its current
+  required reviewers in repository settings. A reviewer other than the
+  workflow initiator must approve because self-review is disabled.
 - Homebrew formula changes and Scoop manifest changes go through their own PRs
   and review/checks in those repositories. Do not treat a source release as
   approval to merge a packaging PR.
@@ -80,11 +79,10 @@ workflow run and each distribution before announcing availability.
   changed homepage, docs, or changelog URLs with retry handling. If a website
   content change is needed for the release, merge it and inspect that workflow
   run. A GitHub Release alone does not trigger IndexNow.
-- **Distribution health:** A daily distribution monitor is proposed in
-  [PR #79](https://github.com/TigerWorksOSS/whychanged/pull/79), which is still
-  open. Until it merges and its production schedule is verified, check release
-  assets, crates.io, Homebrew, Scoop, and the website directly; do not report
-  automated health monitoring as live.
+- **Distribution health:** A daily distribution health monitor has been
+  implemented and is awaiting integration. Until its scheduled production run
+  is verified, check release assets, crates.io, Homebrew, Scoop, and the
+  website directly; do not report automated health monitoring as live.
 
 ## Failures and closeout
 
@@ -92,9 +90,10 @@ workflow run and each distribution before announcing availability.
   source/preparation PR as needed, then rerun the failed workflow job. Do not
   publish around a failed gate.
 - If GitHub Release creation failed before a release exists, inspect the run
-  and rerun it after resolving the cause. If a release already exists, the
-  workflow only checks its tag and does not upload missing assets; an
-  authorized maintainer must inspect and repair the release assets manually.
+  and rerun it after resolving the cause. If a release already exists, a rerun
+  checks the release tag, downloads the build assets, and validates their
+  contents and checksums. It does not upload missing assets; an authorized
+  maintainer must inspect and repair the release assets manually.
 - If crates.io publication fails before the version exists, inspect approval,
   OIDC identity configuration, and job logs, then rerun the gated job. If the
   version already exists, the workflow deliberately refuses a duplicate;
@@ -123,6 +122,6 @@ workflow run and each distribution before announcing availability.
 
 **Implementation boundary:** source release, crates.io OIDC, Scoop updater,
 website sync, and IndexNow workflows exist. Production OIDC publication and
-scheduled distribution monitoring remain unverified; the health monitor is
-pending PR #79. Homebrew, community announcements, and COO reporting require
-human action.
+scheduled distribution monitoring remain unverified; health monitoring is
+awaiting integration. Homebrew, community announcements, and COO reporting
+require human action.
