@@ -50,6 +50,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Compare two retained runs from any projects in the local history.
+    Compare {
+        /// Run ID from timeline to use as the starting point.
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        before_id: i64,
+        /// Run ID from timeline to compare against the starting point.
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        after_id: i64,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show recent tracked executions for this project.
     Timeline {
         #[arg(long)]
@@ -218,6 +229,11 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
         Commands::Diff { json, baseline } => diff(json, baseline),
+        Commands::Compare {
+            before_id,
+            after_id,
+            json,
+        } => compare_runs(before_id, after_id, json),
         Commands::Timeline {
             json,
             limit,
@@ -539,6 +555,54 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                 diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
             }
         }
+    }
+    Ok(0)
+}
+
+fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
+    #[derive(Serialize)]
+    struct CompareReport<'a> {
+        before: &'a StoredExecution,
+        after: &'a StoredExecution,
+        changes: Vec<Change>,
+        git_content_coverage_incomplete: bool,
+    }
+
+    let storage = Storage::open_default()?;
+    let runs = storage.executions_for_comparison(before_id, after_id)?;
+    let find_run = |id, side| {
+        runs.iter()
+            .find(|run| run.execution.id == id)
+            .ok_or_else(|| {
+                crate::WhyChangedError::Message(format!(
+                    "{side} run #{id} is unavailable in the local history. Use 'whychanged timeline' in its project or worktree to find a retained run."
+                ))
+            })
+    };
+    let before = find_run(before_id, "Before")?;
+    let after = find_run(after_id, "After")?;
+    let before_state = &before.snapshot.state;
+    let after_state = &after.snapshot.state;
+    let report = CompareReport {
+        before,
+        after,
+        changes: comparison::compare(before_state, after_state),
+        git_content_coverage_incomplete: comparison::git_content_coverage_incomplete(
+            before_state,
+            after_state,
+        ),
+    };
+    if json {
+        print_json(&report)?;
+    } else {
+        for (label, run) in [("Before", before), ("After", after)] {
+            println!("{label}");
+            diagnostics::print_execution(run);
+            diagnostics::print_snapshot_context(&run.snapshot.state);
+            println!();
+        }
+        diagnostics::print_comparison_changes(&report.changes);
+        diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
     }
     Ok(0)
 }

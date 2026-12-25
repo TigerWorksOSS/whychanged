@@ -196,6 +196,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
+| `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees (on `main`). |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
 | `whychanged doctor` | Check local storage, project setup, and relevant runtimes. |
@@ -207,7 +208,14 @@ working directory in the current project. On `main`, to choose another retained
 success, take its ID from `timeline` and pass it to `diff --baseline`.
 A missing baseline is reported without an error exit.
 
-`status`, `diff`, `timeline`, `show`, and `doctor` support `--json`.
+To compare a run from one project or worktree with a run from another, use
+`whychanged timeline` in each to find the run IDs, then run, for example,
+`whychanged compare 12 35` from any directory. Both IDs must be retained
+in the same local history database. The report shows the recorded project
+root and project-relative working directory for each run. An unavailable
+ID is reported as a CLI error.
+
+`status`, `diff`, `compare`, `timeline`, `show`, and `doctor` support `--json`.
 On `main`, `timeline` also supports filters such as
 `--command cargo --result failure --changed` and inclusive UTC date bounds
 with `--since` and `--until`. It defaults to 20 entries and caps the limit

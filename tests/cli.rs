@@ -2236,6 +2236,114 @@ fn separate_non_git_projects_get_separate_histories() {
 }
 
 #[test]
+fn compare_selects_retained_runs_from_different_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("checkout");
+    let worktree = temp.path().join("worktree");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", temp.path().join("gitconfig"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--template="]);
+    git(&[
+        "-c",
+        "user.name=WhyChanged Test",
+        "-c",
+        "user.email=whychanged-test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    git(&["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+
+    let nested = worktree.join("src");
+    fs::create_dir(&nested).unwrap();
+    fs::write(worktree.join(".node-version"), "24\n").unwrap();
+    let record = |cwd| {
+        assert!(
+            invoke(&data, cwd, &["run", "--", "rustc", "--version"])
+                .status
+                .success()
+        );
+        let output = invoke(&data, cwd, &["timeline", "--json"]);
+        assert!(output.status.success());
+        let history: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        history[0]["execution"]["execution"]["id"].to_string()
+    };
+    let checkout_id = record(&root);
+    let worktree_id = record(&nested);
+    // Select the newer successful run first to check argument order.
+    let args = ["compare", &worktree_id, &checkout_id];
+    let output = invoke(&data, temp.path(), &args);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (before, after) = stdout.split_once("\nAfter\n").unwrap();
+    let worktree = worktree.canonicalize().unwrap();
+    let root = root.canonicalize().unwrap();
+    assert!(before.contains(&format!("Before\n#{worktree_id}")));
+    assert!(before.contains(worktree.to_str().unwrap()));
+    assert!(before.contains("Working directory: src"));
+    assert!(after.contains(&format!("#{checkout_id}")));
+    assert!(after.contains(root.to_str().unwrap()));
+    assert!(after.contains(".node-version"));
+    assert!(!stdout.contains("relevant to the failure"));
+
+    let output = invoke(
+        &data,
+        temp.path(),
+        &["compare", &worktree_id, &checkout_id, "--json"],
+    );
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (side, id, path, cwd) in [
+        ("before", &worktree_id, &worktree, "src"),
+        ("after", &checkout_id, &root, ""),
+    ] {
+        assert_eq!(report[side]["execution"]["id"].to_string(), *id);
+        assert_eq!(
+            report[side]["snapshot"]["state"]["project_root"],
+            path.to_str().unwrap()
+        );
+        assert_eq!(report[side]["snapshot"]["state"]["working_directory"], cwd);
+    }
+    let change = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["item"] == ".node-version")
+        .unwrap();
+    assert!(change["before"].is_string());
+    assert!(change["after"].is_null());
+
+    for (before, after, missing) in [
+        ("999", checkout_id.as_str(), "Before"),
+        (worktree_id.as_str(), "999", "After"),
+    ] {
+        let output = invoke(&data, temp.path(), &["compare", before, after, "--json"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("{missing} run #999 is unavailable"))
+        );
+    }
+}
+
+#[test]
 fn help_and_version_are_available_without_project_initialization() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
