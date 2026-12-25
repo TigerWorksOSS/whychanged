@@ -247,14 +247,15 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                             diagnostics::shorten(&failed.command_label, 80)
                         );
                         println!(
-                            "Last successful run: {} ({})",
+                            "Last successful run #{}: {} ({})",
+                            baseline.execution.id,
                             diagnostics::format_time(baseline.execution.started_at),
                             diagnostics::format_age(
                                 baseline.execution.started_at,
                                 snapshot::now_epoch_seconds()
                             ),
                         );
-                        println!("Latest run: failed (exit {exit_code})\n");
+                        println!("Latest run: failed (exit {exit_code}) [run #{id}]\n");
                         diagnostics::print_changes(&comparison::compare(
                             &baseline.snapshot.state,
                             &state,
