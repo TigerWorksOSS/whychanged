@@ -3,7 +3,7 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use semver::Version;
@@ -19,6 +19,7 @@ const RETRY: u64 = 900;
 const LEASE: u64 = 60;
 const LIMIT: u64 = 128 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
+const SETTINGS_LOCK_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Action {
@@ -81,14 +82,14 @@ pub(crate) fn dispatch(action: Action) -> Result<i32> {
     match action {
         Action::Status => print_setting(enabled(&dir)?),
         Action::Enable | Action::Disable => {
-            let _lock = lock(&dir, true)?;
+            let _lock = lock(&dir, SETTINGS_LOCK_TIMEOUT)?;
             let enabled = matches!(action, Action::Enable);
             write_atomic(&dir, "enabled", if enabled { b"true" } else { b"false" })?;
             print_setting(enabled);
         }
         Action::Check => {
-            let _lock = lock(&dir, false).map_err(|error| {
-                if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() {
+            let _lock = lock(&dir, Duration::ZERO).map_err(|error| {
+                if lock_busy(&error) {
                     WhyChangedError::Message(
                         "An update check is already in progress. Try again shortly.".into(),
                     )
@@ -150,7 +151,7 @@ impl Drop for Lock {
     }
 }
 
-fn lock(dir: &Path, wait: bool) -> io::Result<Lock> {
+fn lock(dir: &Path, wait: Duration) -> io::Result<Lock> {
     match fs::symlink_metadata(dir) {
         Ok(metadata) if metadata.is_dir() => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => platform::secure_dir(dir)?,
@@ -178,12 +179,27 @@ fn lock(dir: &Path, wait: bool) -> io::Result<Lock> {
             "expected a regular update lock",
         ));
     }
-    if wait {
-        fs2::FileExt::lock_exclusive(&file)?;
-    } else {
-        fs2::FileExt::try_lock_exclusive(&file)?;
+    let start = Instant::now();
+    loop {
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => return Ok(Lock(file)),
+            Err(error) if !wait.is_zero() && lock_busy(&error) => {
+                let remaining = wait.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "Update settings are busy. Try again shortly.",
+                    ));
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+            Err(error) => return Err(error),
+        }
     }
-    Ok(Lock(file))
+}
+
+fn lock_busy(error: &io::Error) -> bool {
+    error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
 }
 
 fn read_bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
@@ -258,7 +274,7 @@ pub(crate) fn automatic() {
     ) && !offline()
     {
         let _ = schedule(directory, spawn_worker, |tag| {
-            let _ = writeln!(io::stderr().lock(), "{}", notification(tag));
+            writeln!(io::stderr().lock(), "{}", notification(tag))
         });
     }
 }
@@ -270,26 +286,28 @@ fn offline() -> bool {
 fn schedule(
     directory: impl FnOnce() -> Result<PathBuf>,
     spawn: impl FnOnce(u64) -> io::Result<()>,
-    notify: impl FnOnce(&str),
+    notify: impl FnOnce(&str) -> io::Result<()>,
 ) -> Result<()> {
     let dir = directory()?;
     if !enabled(&dir)? {
         return Ok(());
     }
-    let lock = lock(&dir, false)?;
+    let lock = lock(&dir, Duration::ZERO)?;
     if !enabled(&dir)? {
         return Ok(());
     }
     let mut cache = read_cache(&dir);
     if let Some(tag) = cache.release.as_deref().filter(|tag| newer(tag)) {
         // A marker is keyed by a validated tag and survives cache recovery and rollbacks.
+        let marker = dir.join(format!("notified-{tag}"));
         if OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(dir.join(format!("notified-{tag}")))
+            .open(&marker)
             .is_ok()
+            && notify(tag).is_err()
         {
-            notify(tag);
+            let _ = fs::remove_file(marker);
         }
     }
     let now = now();
@@ -353,7 +371,7 @@ fn run_scheduled(
     lease: u64,
     fetch: impl FnOnce() -> std::result::Result<Latest, Failure>,
 ) -> Result<()> {
-    let _lock = lock(dir, false)?;
+    let _lock = lock(dir, Duration::ZERO)?;
     let mut cache = read_cache(dir);
     let now = now();
     if cache.lease == Some(lease)
@@ -722,7 +740,7 @@ mod tests {
         let calls = Cell::new(0);
         run_scheduled(dir, lease, || {
             calls.set(calls.get() + 1);
-            let error = lock(dir, false).unwrap_err();
+            let error = lock(dir, Duration::ZERO).unwrap_err();
             assert_eq!(
                 error.raw_os_error(),
                 fs2::lock_contended_error().raw_os_error()
@@ -735,6 +753,55 @@ mod tests {
         .unwrap();
         run_scheduled(dir, lease, || panic!("duplicate request")).unwrap();
         assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn settings_lock_expires_while_another_check_holds_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let held = lock(dir, Duration::ZERO).unwrap();
+        let result = lock(dir, Duration::from_millis(30));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        drop(held);
+        assert!(lock(dir, Duration::ZERO).is_ok());
+    }
+
+    #[test]
+    fn failed_notice_write_allows_retry() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let tag = "v10.2.0";
+        save_cache(
+            dir,
+            &Cache {
+                next_auto: now() + DAY,
+                release: Some(tag.into()),
+                ..Cache::default()
+            },
+        )
+        .unwrap();
+        schedule(
+            || Ok(dir.into()),
+            |_| panic!("cache is fresh"),
+            |_| Err(io::ErrorKind::BrokenPipe.into()),
+        )
+        .unwrap();
+        let marker = dir.join(format!("notified-{tag}"));
+        assert!(!marker.exists());
+
+        let retried = Cell::new(false);
+        schedule(
+            || Ok(dir.into()),
+            |_| panic!("cache is fresh"),
+            |retried_tag| {
+                assert_eq!(retried_tag, tag);
+                retried.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(retried.get());
+        assert!(marker.is_file());
     }
 
     #[test]
@@ -761,7 +828,10 @@ mod tests {
             schedule(
                 || Ok(dir.into()),
                 |_| panic!("cache is fresh"),
-                |tag| notified.push(tag.to_owned()),
+                |tag| {
+                    notified.push(tag.to_owned());
+                    Ok(())
+                },
             )
             .unwrap();
         }
