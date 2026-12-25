@@ -15,6 +15,33 @@ environment.
 
 ## Installation
 
+### Windows x64 with Scoop
+
+In PowerShell with Scoop and Git installed:
+
+```powershell
+scoop bucket add tigerworksoss https://github.com/TigerWorksOSS/scoop-bucket
+scoop install tigerworksoss/whychanged
+whychanged --version
+```
+
+To upgrade:
+
+```powershell
+scoop update
+scoop update whychanged
+```
+
+To uninstall:
+
+```powershell
+scoop uninstall whychanged
+```
+
+Scoop preserves local run history during upgrades and uninstallation.
+
+### Homebrew, manual archives, and Cargo
+
 On macOS or Linux with Homebrew:
 
 ```sh

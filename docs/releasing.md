@@ -32,6 +32,14 @@ change. The source repository intentionally does not publish to or require a
 tap token; release assets are public and Homebrew formula updates are reviewed
 as ordinary tap changes.
 
+## Scoop distribution
+
+The [official Scoop bucket](https://github.com/TigerWorksOSS/scoop-bucket)
+packages the Windows x64 ZIP from published stable releases. Its updater verifies
+the ZIP against the release SHA-256 and opens a manifest PR for review. See the
+[installation instructions](../README.md#windows-x64-with-scoop) for installing,
+upgrading, and uninstalling with Scoop.
+
 ## Security and operations
 
 The workflow only runs for version-shaped tags, uses a read-only token for
