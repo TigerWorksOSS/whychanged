@@ -34,9 +34,7 @@ workflow run and each distribution before announcing availability.
 
    ```sh
    git fetch origin main
-   git switch main
-   git pull --ff-only origin main
-   git tag vX.Y.Z
+   git tag vX.Y.Z origin/main
    git push origin vX.Y.Z
    ```
 
@@ -59,9 +57,11 @@ workflow run and each distribution before announcing availability.
 
 - **Homebrew:** In `TigerWorksOSS/homebrew-tap`, update
   `Formula/whychanged.rb` to the tag version and release asset URLs/checksums.
-  Open a formula PR. Run `brew audit --strict --online`, install/build-bottle,
-  and `brew test` where macOS and Linux hosts are available. Merge only after
-  review and checks. The formula update is a manual, reviewed step.
+  Open a formula PR. From the tap checkout, run
+  `brew audit --strict --online ./Formula/whychanged.rb`,
+  `brew install --build-bottle ./Formula/whychanged.rb`, and
+  `brew test whychanged` where macOS and Linux hosts are available. Merge only
+  after review and checks. The formula update is a manual, reviewed step.
 - **Scoop:** `TigerWorksOSS/scoop-bucket` checks the latest stable release
   daily at 06:23 UTC and can be run manually. It verifies the Windows ZIP
   checksum and executable architecture, then opens a manifest PR when newer.
@@ -93,9 +93,11 @@ workflow run and each distribution before announcing availability.
 
 ## Failures and closeout
 
-- If tag validation, tests, packaging, or artifact verification fails, fix the
-  source/preparation PR as needed, then rerun the failed workflow job. Do not
-  publish around a failed gate.
+- If a job fails transiently, inspect the logs and rerun that job. If a release
+  check fails because of the tagged source, prepare and merge a source fix,
+  increase the version, then start a new release from a new tag pointing to the
+  fixed commit. Do not reuse or move the previous tag, or publish around a
+  failed gate.
 - If GitHub Release creation failed before a release exists, inspect the run
   and rerun it after resolving the cause. If a release already exists, a rerun
   checks the release tag, downloads the build assets, and validates their
