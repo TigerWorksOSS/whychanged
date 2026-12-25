@@ -37,14 +37,21 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     let mut context = match project::discover(&std::env::current_dir().unwrap_or_default()) {
         Ok(project) => match Storage::open_default() {
             Ok(storage) => {
-                let command_key = privacy::command_fingerprint(&storage.key, &argv);
-                let cwd_key = privacy::cwd_fingerprint(&storage.key, &project.relative_cwd);
+                let command_key = privacy::command_fingerprint(storage.key(), &argv);
+                let cwd_key = privacy::cwd_fingerprint(storage.key(), &project.relative_cwd);
                 #[cfg(unix)]
-                let state =
-                    snapshot::capture_with_probe_signal_mask(&project, &storage.key, original_mask);
+                let state = snapshot::capture_with_probe_signal_mask(
+                    &project,
+                    storage.key(),
+                    original_mask,
+                );
                 #[cfg(not(unix))]
-                let state = snapshot::capture(&project, &storage.key);
+                let state = snapshot::capture(&project, storage.key());
                 Some((storage, project, command_key, cwd_key, state))
+            }
+            Err(error @ crate::WhyChangedError::Key(_)) => {
+                eprintln!("whychanged: capture not recorded: {error}");
+                None
             }
             Err(error) => {
                 eprintln!(

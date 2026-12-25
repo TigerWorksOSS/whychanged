@@ -19,7 +19,7 @@ Reproduce measurements from the repository root:
 
 ```sh
 cargo build --locked --release
-cargo run --locked --release --example local_measure
+WHICHANGED_KEY_BACKEND=file cargo run --locked --release --example local_measure
 ```
 
 The example uses a temporary database and removes it on exit. It does not modify project files or the default WhyChanged data directory. Results vary with runtime tools selected by the project, filesystem state, OS scheduling, and warm or cold caches. CI has not run yet, so no CI duration is reported.

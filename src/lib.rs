@@ -2,6 +2,7 @@ pub mod cli;
 pub mod comparison;
 pub mod diagnostics;
 pub mod execution;
+mod key_store;
 pub mod platform;
 pub mod privacy;
 pub mod project;
@@ -15,6 +16,8 @@ use thiserror::Error;
 pub enum WhyChangedError {
     #[error("{0}")]
     Message(String),
+    #[error("fingerprint key unavailable: {0}")]
+    Key(&'static str),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("database error: {0}")]

@@ -37,7 +37,7 @@ fn main() {
         "SQLite first open + migration: {:?}",
         open_started.elapsed()
     );
-    let key = storage.key;
+    let key = *storage.key();
     report(
         "SQLite open",
         sample(30, || {

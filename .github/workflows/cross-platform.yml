@@ -1,6 +1,12 @@
 name: Cross-platform verification
 
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/cross-platform.yml'
+      - 'Cargo.*'
+      - 'src/**'
+      - 'tests/**'
   workflow_dispatch:
 
 permissions:
