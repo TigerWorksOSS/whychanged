@@ -1,0 +1,73 @@
+name: Claim issue
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  claim:
+    if: ${{ !github.event.issue.pull_request && github.event.issue.state == 'open' && github.event.comment.user.type == 'User' && contains(github.event.comment.body, '/claim') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: issue-claims
+      queue: max
+    steps:
+      - name: Assign issue to commenter
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        with:
+          script: |
+            const { comment, issue } = context.payload;
+            if (comment.body.trim() !== '/claim') return;
+
+            const login = comment.user.login;
+            const target = { ...context.repo, issue_number: issue.number };
+            const reply = (body) => github.rest.issues.createComment({ ...target, body });
+            const { data: current } = await github.rest.issues.get(target);
+            if (current.state !== 'open') return;
+            if (current.assignees.some((user) => user.login === login)) return;
+            if (current.assignees.length) {
+              await reply('This issue already has an assignee.');
+              return;
+            }
+
+            const limit = 3;
+            let unlinked = 0;
+            let cursor = null;
+            do {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $login: String!, $number: Int!, $cursor: String) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      closedByPullRequestsReferences(first: 1) { totalCount }
+                    }
+                    issues(first: 50, after: $cursor, states: [OPEN], filterBy: {assignee: $login}) {
+                      nodes {
+                        closedByPullRequestsReferences(first: 1) { totalCount }
+                      }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+              `, { ...context.repo, login, number: issue.number, cursor });
+              if (repository.issue.closedByPullRequestsReferences.totalCount > 0) break;
+              const { nodes, pageInfo } = repository.issues;
+              unlinked += nodes.filter((item) => item.closedByPullRequestsReferences.totalCount === 0).length;
+              if (unlinked >= limit) {
+                await reply('You already have 3 open assigned issues without a linked open pull request. Link an open pull request to one of them or free a slot by unassigning yourself or closing an issue.');
+                return;
+              }
+              cursor = pageInfo.hasNextPage ? pageInfo.endCursor : null;
+            } while (cursor);
+
+            const { data: assigned } = await github.rest.issues.addAssignees({
+              ...target,
+              assignees: [login],
+            });
+            if (!assigned.assignees.some((user) => user.login === login)) {
+              await reply('GitHub could not assign you to this issue. Ask a maintainer for help.');
+            }
