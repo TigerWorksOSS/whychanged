@@ -29,13 +29,14 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
     {
         return Err("command contains unsupported shell syntax");
     }
-    // Zsh's preexec hook receives the command line as typed, including any
-    // leading whitespace. Strip quotes before taking the path basename so a
-    // quoted absolute executable ("/usr/bin/git") resolves like git.
-    let mut words = text.split_whitespace();
-    let mut first = words.next().ok_or("no command provided")?;
+    // Zsh's preexec hook receives the command line as typed. Read its first
+    // shell word before splitting on whitespace so a quoted executable path
+    // can contain spaces.
+    let (mut first, rest) = first_word(text)?;
     if first == "command" {
-        first = words.next().ok_or("command wrapper has no executable")?;
+        first = first_word(rest)
+            .map_err(|_| "command wrapper has no executable")?
+            .0;
     }
     if first
         .split_once('=')
@@ -49,6 +50,27 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
         .next()
         .unwrap_or_default()
         .trim_matches(['\'', '"']))
+}
+
+fn first_word(text: &str) -> std::result::Result<(&str, &str), &'static str> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return Err("no command provided");
+    }
+    let quote = text.as_bytes()[0];
+    if quote == b'\'' || quote == b'"' {
+        let end = text[1..]
+            .find(quote as char)
+            .map(|index| index + 1)
+            .ok_or("unterminated executable quote")?;
+        let rest = &text[end + 1..];
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return Err("quoted executable must end at a word boundary");
+        }
+        return Ok((&text[1..end], rest));
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    Ok((&text[..end], &text[end..]))
 }
 
 pub fn begin() -> Result<String> {
@@ -250,11 +272,15 @@ mod tests {
         assert_eq!(label("\t/usr/bin/git --version").unwrap(), "git");
         assert_eq!(label("\"/usr/bin/git\" --version").unwrap(), "git");
         assert_eq!(label("'/usr/bin/git' --version").unwrap(), "git");
+        assert_eq!(label("\"./my tools/git\" --version").unwrap(), "git");
+        assert_eq!(label("'./my tools/cargo' test").unwrap(), "cargo");
         assert_eq!(label("cargo test -- --nocapture").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("../tools/cargo test").unwrap(), "cargo");
         assert_eq!(label("command /usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("command  /usr/bin/cargo test").unwrap(), "cargo");
+        assert_eq!(label("command \"./my tools/git\" --version").unwrap(), "git");
+        assert_eq!(label("command './my tools/cargo' test").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/'cargo' test").unwrap(), "cargo");
         assert!(label("command cargo & echo x").is_err());
         assert!(label("/usr/bin/curl https://example.test").is_err());
