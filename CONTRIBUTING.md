@@ -53,8 +53,13 @@ environment. State which shell and version were tested in the pull request.
 
 ### Claiming an issue
 
-Comment `/claim` on its own on an open, unassigned issue to assign it to
-yourself. The bot replies when it assigns you. Comment `/unclaim` to remove
+The repository’s designated approver can comment `/approve` on an open issue
+to add the `approved` label. The bot deletes the command comment once the
+label is in place. If anyone else uses the command, the bot replies that
+they lack permission and deletes their command comment.
+
+Comment `/claim` on its own on an open, unassigned issue with the `approved`
+label to assign it to yourself. The bot replies when it assigns you. Comment `/unclaim` to remove
 your assignment. You can have up to three open issues assigned to you without a
 linked open pull request. An issue stops counting toward the limit when
 you link an open pull request to it, close the issue, or unassign yourself.
