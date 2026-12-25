@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::snapshot::SnapshotState;
+use crate::{privacy::environment_fingerprint_format, snapshot::SnapshotState};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Change {
@@ -74,7 +74,10 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         &before.environment,
         &after.environment,
         &mut changes,
-        |_, _| Some("fingerprint changed".into()),
+        |old, new| {
+            (environment_fingerprint_format(old) == environment_fingerprint_format(new))
+                .then(|| "fingerprint changed".into())
+        },
     );
 
     if let (Some(old), Some(new)) = (&before.git, &after.git) {
@@ -141,6 +144,17 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         }
     }
     changes
+}
+
+pub fn environment_fingerprint_formats_differ(
+    before: &SnapshotState,
+    after: &SnapshotState,
+) -> bool {
+    before.environment.iter().any(|(name, old)| {
+        after.environment.get(name).is_some_and(|new| {
+            environment_fingerprint_format(old) != environment_fingerprint_format(new)
+        })
+    })
 }
 
 pub fn git_content_coverage_incomplete(before: &SnapshotState, after: &SnapshotState) -> bool {
@@ -305,6 +319,33 @@ mod tests {
         );
         let json = serde_json::to_string(&changes).unwrap();
         assert!(!json.contains("secret-value"));
+    }
+
+    #[test]
+    fn mixed_environment_formats_preserve_presence_comparisons() {
+        let mut before = empty();
+        before.environment = [
+            ("LANG".into(), "legacy-digest".into()),
+            ("LC_CTYPE".into(), "legacy-digest".into()),
+        ]
+        .into();
+        let mut after = empty();
+        after.environment = [
+            ("LANG".into(), "hmac-sha256-v1:new-digest".into()),
+            ("LC_ALL".into(), "hmac-sha256-v1:another-digest".into()),
+        ]
+        .into();
+
+        assert!(environment_fingerprint_formats_differ(&before, &after));
+        assert!(environment_fingerprint_formats_differ(&after, &before));
+        assert!(!environment_fingerprint_formats_differ(&before, &before));
+        assert!(!environment_fingerprint_formats_differ(&after, &after));
+        let changes = compare(&before, &after);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].item, "LC_ALL");
+        assert!(changes[0].before.is_none());
+        assert_eq!(changes[1].item, "LC_CTYPE");
+        assert!(changes[1].after.is_none());
     }
 
     #[test]

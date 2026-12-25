@@ -213,6 +213,14 @@ pub(crate) fn print_snapshot_context(state: &snapshot::SnapshotState) {
     );
 }
 
+pub fn print_environment_format_warning(formats_differ: bool) {
+    if formats_differ {
+        println!(
+            "Environment value comparison skipped for variables with different fingerprint formats."
+        );
+    }
+}
+
 pub fn print_git_coverage_warning(incomplete: bool) {
     if incomplete {
         println!("Git working-tree content coverage is incomplete for at least one run.");
