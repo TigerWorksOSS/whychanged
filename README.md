@@ -11,7 +11,7 @@ environment.
 
 ![Terminal demo still showing WhyChanged detecting a changed .node-version file](assets/terminal-demo-preview.png)
 
-**[Website](https://whychanged.vercel.app)** · [Quick start](#quick-start) · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
+**[Website](https://whychanged.vercel.app)** · [Quick start](#quick-start) · [Installation](#installation) · [CLI reference](#cli-reference) · [Contribute](#contributing-and-support) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
 
 ## Installation
 
@@ -366,7 +366,11 @@ cargo test --locked
 - Report bugs or suggest features through the
   [issue forms](https://github.com/TigerWorksOSS/whychanged/issues/new/choose).
 - Browse [open issues](https://github.com/TigerWorksOSS/whychanged/issues)
-  or check for [good first issues](https://github.com/TigerWorksOSS/whychanged/labels/good%20first%20issue).
+  and check the [good first issue label](https://github.com/TigerWorksOSS/whychanged/labels/good%20first%20issue)
+  for work maintainers have marked as suitable for newcomers.
+- Ask usage questions in [GitHub Discussions Q&A](https://github.com/TigerWorksOSS/whychanged/discussions/categories/q-a)
+  and share broader ideas or feedback in [Talks](https://github.com/TigerWorksOSS/whychanged/discussions/categories/talks).
+- Read the [Code of Conduct](CODE_OF_CONDUCT.md) before participating.
 - See [support guidance](SUPPORT.md) for what to include in a report and
   [SECURITY.md](SECURITY.md) for private vulnerability reporting.
 - Follow [releases](https://github.com/TigerWorksOSS/whychanged/releases)

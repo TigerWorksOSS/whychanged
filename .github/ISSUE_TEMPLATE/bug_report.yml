@@ -26,8 +26,12 @@ body:
   - type: textarea
     id: reproduction
     attributes:
-      label: Reproduction steps
-      placeholder: Steps and sanitized diagnostic output
+      label: Smallest reproducible example
+      description: Include exact commands or a minimal input, and steps to run them in a clean temporary directory when possible. Remove secrets and private data.
+      placeholder: |
+        1. Run ...
+        2. Run ...
+        3. Observe ...
     validations:
       required: true
   - type: textarea
@@ -39,7 +43,8 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Relevant diagnostics (remove secrets and sensitive paths)
+      label: Relevant sanitized diagnostics
+      description: Remove secrets, personal data, and sensitive paths before sharing.
       render: text
     validations:
       required: false
