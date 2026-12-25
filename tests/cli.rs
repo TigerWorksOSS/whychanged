@@ -666,6 +666,42 @@ fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
 }
 
 #[test]
+fn concurrent_shell_finish_records_one_execution_per_pending_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let begin = invoke_input(&data, &root, &["shell", "begin"], b"git status");
+    assert!(begin.status.success());
+    let id = String::from_utf8(begin.stdout).unwrap().trim().to_owned();
+
+    let finishes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..5)
+            .map(|_| scope.spawn(|| invoke(&data, &root, &["shell", "finish", &id, "0"])))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        finishes.iter().filter(|finish| finish.status.success()).count(),
+        1,
+        "only one concurrent finish should claim a pending ID"
+    );
+
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 1);
+    assert_eq!(
+        timeline[0]["execution"]["execution"]["command_label"],
+        "git"
+    );
+}
+
+#[test]
 fn shell_pending_ids_are_session_safe_and_stale_records_are_discarded() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
