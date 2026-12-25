@@ -47,6 +47,35 @@ cd whychanged
 cargo install --path . --locked
 ```
 
+## Update checks
+
+Automatic update checks are enabled by default, including for existing
+installations. After an interactive tracked run, WhyChanged can check GitHub in
+the background with a three-second timeout. It reuses successful results for
+24 hours. If GitHub is unreachable, WhyChanged silently retries on a later run,
+starting after 15 minutes and backing off up to 24 hours. Set
+`WHICHANGED_OFFLINE=1` to skip automatic checks when you know you are offline.
+
+```sh
+whychanged update status   # Show the setting without contacting GitHub
+whychanged update disable  # Turn off automatic update requests and notices
+whychanged update enable   # Turn automatic checks back on
+whychanged update check    # Check now, even with automatic checks disabled
+```
+
+The setting and cache are stored in the user data directory (or the directory
+selected by `WHICHANGED_DATA_DIR`), under `updates/`. WhyChanged prints at most
+one automatic notice per release to an interactive terminal's stderr. It
+suppresses notices in CI and when input or output is redirected. Manual checks
+report the result each time and respect GitHub's rate limits.
+
+Update checks request the official repository's latest stable release over
+HTTPS. GitHub receives ordinary request metadata such as your IP address.
+WhyChanged sends no credentials, telemetry, or project data. Upgrade with
+`brew upgrade whychanged`, `cargo install whychanged --locked`, or by replacing
+a standalone executable with the matching verified release archive. WhyChanged
+never downloads or installs an update automatically.
+
 ## Quick start
 
 In your project directory, run `whychanged init`, then wrap a command while it
@@ -240,6 +269,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 
 | Command | Purpose |
 | --- | --- |
+| `whychanged update <check\|enable\|disable\|status>` | Manage user-level update checks. |
 | `whychanged init` | Initialize the current project. |
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |

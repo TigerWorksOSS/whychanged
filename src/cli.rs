@@ -28,6 +28,11 @@ enum Commands {
     Init,
     Enable,
     Disable,
+    /// Manage automatic update checks (enabled by default).
+    Update {
+        #[command(subcommand)]
+        command: crate::update::Action,
+    },
     Shell {
         #[command(subcommand)]
         command: ShellCommands,
@@ -215,6 +220,7 @@ struct DoctorReport {
 pub fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Init => init(),
+        Commands::Update { command } => crate::update::dispatch(command),
         Commands::Enable => automatic(true),
         Commands::Disable => automatic(false),
         Commands::Shell {
@@ -251,6 +257,9 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             if let Err(error) = crate::shell::finish(&id, exit) {
                 handle_shell_capture_error(error, hook)?;
             }
+            if hook {
+                crate::update::automatic();
+            }
             Ok(0)
         }
         Commands::Shell {
@@ -260,7 +269,11 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             println!("Command syntax and project settings allow automatic tracking.");
             Ok(0)
         }
-        Commands::Run { command } => Ok(execution::run_tracked(command)),
+        Commands::Run { command } => {
+            let code = execution::run_tracked(command);
+            crate::update::automatic();
+            Ok(code)
+        }
         Commands::MigrateKey => {
             crate::key_store::migrate(&platform::data_dir()?)?;
             println!("The fingerprint key is stored in the operating-system credential store.");
@@ -346,7 +359,7 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     local saved_status=$? token=$__whychanged_pending
     __whychanged_pending=''
     [[ -n "$token" ]] || return $saved_status
-    command whychanged shell finish --hook "$token" "$saved_status" >/dev/null
+    command whychanged shell finish --hook "$token" "$saved_status"
     return $saved_status
   }
   autoload -Uz add-zsh-hook
@@ -405,7 +418,7 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
     set -l __whychanged_token $__whychanged_fish_pending
     set -g __whychanged_fish_pending ''
     test -n "$__whychanged_token"; or return $__whychanged_status
-    command whychanged shell finish --hook "$__whychanged_token" "$__whychanged_status" >/dev/null
+    command whychanged shell finish --hook "$__whychanged_token" "$__whychanged_status"
     return $__whychanged_status
   end
 end
