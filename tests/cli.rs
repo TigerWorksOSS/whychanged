@@ -299,7 +299,9 @@ fn retention_previews_existing_history_without_writing_and_reports_cleanup() {
         }
     }
     db.execute_batch(
-        "ALTER TABLE executions DROP COLUMN annotation;
+        "DROP INDEX executions_shell_pending;
+         ALTER TABLE executions DROP COLUMN shell_pending_id;
+         ALTER TABLE executions DROP COLUMN annotation;
          DROP TABLE retention_cleanup;
          PRAGMA user_version=2;",
     )
@@ -663,6 +665,46 @@ fn shell_two_phase_is_opt_in_private_and_preserves_supplied_status() {
     let db = fs::read(data.join("whychanged.sqlite3")).unwrap();
     assert!(!db.windows(secret.len()).any(|x| x == secret.as_bytes()));
     assert!(!data.join("pending").join(id).exists());
+}
+
+#[test]
+fn concurrent_shell_finish_records_one_execution_per_pending_id() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let begin = invoke_input(&data, &root, &["shell", "begin"], b"git status");
+    assert!(begin.status.success());
+    let id = String::from_utf8(begin.stdout).unwrap().trim().to_owned();
+
+    let finishes = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..5)
+            .map(|_| scope.spawn(|| invoke(&data, &root, &["shell", "finish", &id, "0"])))
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        finishes.iter().all(|finish| finish.status.success()),
+        "concurrent retries should all observe the committed result"
+    );
+    assert!(
+        invoke(&data, &root, &["shell", "finish", &id, "0"])
+            .status
+            .success()
+    );
+
+    let timeline: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(timeline.as_array().unwrap().len(), 1);
+    assert_eq!(
+        timeline[0]["execution"]["execution"]["command_label"],
+        "git"
+    );
 }
 
 #[test]
@@ -2788,6 +2830,40 @@ fn missing_child_executable_returns_127_and_is_recorded() {
     assert_eq!(value[0]["execution"]["execution"]["exit_code"], 127);
 }
 
+#[cfg(unix)]
+#[test]
+fn non_executable_child_returns_126_while_missing_child_returns_127() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let non_executable = root.join("non-executable-child");
+    fs::write(&non_executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
+    let denied = invoke(
+        &data,
+        &root,
+        &["run", "--", non_executable.to_str().unwrap()],
+    );
+    assert_eq!(denied.status.code(), Some(126));
+
+    let missing = invoke(
+        &data,
+        &root,
+        &["run", "--", "whychanged-missing-child-for-exit-status-test"],
+    );
+    assert_eq!(missing.status.code(), Some(127));
+
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert_eq!(value[0]["execution"]["execution"]["exit_code"], 127);
+    assert_eq!(value[1]["execution"]["execution"]["exit_code"], 126);
+}
+
 #[test]
 fn timeline_filters_retained_history_before_limiting_results() {
     use whychanged::{
@@ -3344,7 +3420,9 @@ fn annotations_can_be_managed_on_runs_from_schema_version_three() {
         .query_row("SELECT id FROM executions", [], |row| row.get(0))
         .unwrap();
     db.execute_batch(
-        "ALTER TABLE executions DROP COLUMN annotation;
+        "DROP INDEX executions_shell_pending;
+         ALTER TABLE executions DROP COLUMN shell_pending_id;
+         ALTER TABLE executions DROP COLUMN annotation;
          INSERT INTO retention_cleanup (id, completed_at, age, project_limit, total_limit)
          VALUES (1, 123, 1, 0, 0);
          PRAGMA user_version=3;",
@@ -3368,7 +3446,7 @@ fn annotations_can_be_managed_on_runs_from_schema_version_three() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
     assert_eq!(retention()["last_cleanup"], cleanup);
 
     run(&root, &["annotate", &id, "Upgraded SQLite"]);

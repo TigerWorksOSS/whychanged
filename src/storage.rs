@@ -10,7 +10,7 @@ use crate::{
     snapshot::{SnapshotState, now_epoch_seconds},
 };
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Serialize)]
 pub(crate) struct RetentionLimits {
@@ -284,6 +284,32 @@ impl Storage {
         project: &Project,
         execution: NewExecution<'_>,
     ) -> Result<i64> {
+        self.save_execution_with_shell_id(project, execution, None)
+    }
+
+    pub fn shell_execution_exists(&self, pending_id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM executions WHERE shell_pending_id=?1)",
+            [pending_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    pub fn save_shell_execution(
+        &mut self,
+        project: &Project,
+        execution: NewExecution<'_>,
+        pending_id: &str,
+    ) -> Result<i64> {
+        self.save_execution_with_shell_id(project, execution, Some(pending_id))
+    }
+
+    fn save_execution_with_shell_id(
+        &mut self,
+        project: &Project,
+        execution: NewExecution<'_>,
+        shell_pending_id: Option<&str>,
+    ) -> Result<i64> {
         let key = self.key.as_ref().ok_or(WhyChangedError::Key(
             "history opened without a fingerprint key",
         ))?;
@@ -302,21 +328,46 @@ impl Storage {
             params![project.id, snapshot_fingerprint],
             |row| row.get(0),
         )?;
-        tx.execute(
-            "INSERT INTO executions(project_id, snapshot_id, command_key, command_label, cwd_key, \
-             started_at, duration_ms, exit_code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                project.id,
-                snapshot_id,
-                execution.command_key,
-                execution.command_label,
-                execution.cwd_key,
-                execution.started_at,
-                duration_ms,
-                execution.exit_code
-            ],
-        )?;
-        let execution_id = tx.last_insert_rowid();
+        let execution_id = if let Some(pending_id) = shell_pending_id {
+            tx.execute(
+                "INSERT INTO executions(project_id, snapshot_id, command_key, command_label, cwd_key, \
+                 started_at, duration_ms, exit_code, shell_pending_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 ON CONFLICT(shell_pending_id) WHERE shell_pending_id IS NOT NULL DO NOTHING",
+                params![
+                    project.id,
+                    snapshot_id,
+                    execution.command_key,
+                    execution.command_label,
+                    execution.cwd_key,
+                    execution.started_at,
+                    duration_ms,
+                    execution.exit_code,
+                    pending_id
+                ],
+            )?;
+            tx.query_row(
+                "SELECT id FROM executions WHERE shell_pending_id=?1",
+                [pending_id],
+                |row| row.get(0),
+            )?
+        } else {
+            tx.execute(
+                "INSERT INTO executions(project_id, snapshot_id, command_key, command_label, cwd_key, \
+                 started_at, duration_ms, exit_code) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    project.id,
+                    snapshot_id,
+                    execution.command_key,
+                    execution.command_label,
+                    execution.cwd_key,
+                    execution.started_at,
+                    duration_ms,
+                    execution.exit_code
+                ],
+            )?;
+            tx.last_insert_rowid()
+        };
         prune(&tx, &project.id)?;
         tx.commit()?;
         Ok(execution_id)
@@ -473,18 +524,34 @@ impl Storage {
 }
 
 fn configure_wal(conn: &Connection) -> Result<()> {
-    let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if mode.eq_ignore_ascii_case("wal") {
-        return Ok(());
-    }
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
+        let mode: String = match conn.pragma_query_value(None, "journal_mode", |row| row.get(0)) {
+            Ok(mode) => mode,
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    ErrorCode::DatabaseBusy
+                        | ErrorCode::DatabaseLocked
+                        | ErrorCode::FileLockingProtocolFailed
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if mode.eq_ignore_ascii_case("wal") {
+            return Ok(());
+        }
         match conn.pragma_update(None, "journal_mode", "WAL") {
             Ok(()) => return Ok(()),
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if matches!(
                     error.code,
-                    ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked
+                    ErrorCode::DatabaseBusy
+                        | ErrorCode::DatabaseLocked
+                        | ErrorCode::FileLockingProtocolFailed
                 ) && Instant::now() < deadline =>
             {
                 std::thread::sleep(Duration::from_millis(10));
@@ -604,6 +671,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         tx.execute_batch(
             "ALTER TABLE executions ADD COLUMN annotation TEXT;
              PRAGMA user_version=4;",
+        )?;
+    }
+    if version < 5 {
+        tx.execute_batch(
+            "ALTER TABLE executions ADD COLUMN shell_pending_id TEXT;
+             CREATE UNIQUE INDEX executions_shell_pending ON executions(shell_pending_id) WHERE shell_pending_id IS NOT NULL;
+             PRAGMA user_version=5;",
         )?;
     }
     tx.commit()?;

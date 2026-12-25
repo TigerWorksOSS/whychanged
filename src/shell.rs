@@ -29,13 +29,14 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
     {
         return Err("command contains unsupported shell syntax");
     }
-    // Zsh's preexec hook receives the command line as typed, including any
-    // leading whitespace. Strip quotes before taking the path basename so a
-    // quoted absolute executable ("/usr/bin/git") resolves like git.
-    let mut words = text.split_whitespace();
-    let mut first = words.next().ok_or("no command provided")?;
+    // Zsh's preexec hook receives the command line as typed. Read its first
+    // shell word before splitting on whitespace so a quoted executable path
+    // can contain spaces.
+    let (mut first, rest) = first_word(text)?;
     if first == "command" {
-        first = words.next().ok_or("command wrapper has no executable")?;
+        first = first_word(rest)
+            .map_err(|_| "command wrapper has no executable")?
+            .0;
     }
     if first
         .split_once('=')
@@ -49,6 +50,27 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
         .next()
         .unwrap_or_default()
         .trim_matches(['\'', '"']))
+}
+
+fn first_word(text: &str) -> std::result::Result<(&str, &str), &'static str> {
+    let text = text.trim_start();
+    if text.is_empty() {
+        return Err("no command provided");
+    }
+    let quote = text.as_bytes()[0];
+    if quote == b'\'' || quote == b'"' {
+        let end = text[1..]
+            .find(quote as char)
+            .map(|index| index + 1)
+            .ok_or("unterminated executable quote")?;
+        let rest = &text[end + 1..];
+        if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
+            return Err("quoted executable must end at a word boundary");
+        }
+        return Ok((&text[1..end], rest));
+    }
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    Ok((&text[..end], &text[end..]))
 }
 
 pub fn begin() -> Result<String> {
@@ -186,7 +208,24 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         ));
     }
     let path = crate::platform::data_dir()?.join("pending").join(id);
-    let meta = std::fs::symlink_metadata(&path)?;
+    let mut storage = Storage::open_default()?;
+    if storage.shell_execution_exists(id)? {
+        remove_pending_file(&path);
+        return Ok(());
+    }
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A concurrent finisher may have committed and removed the file
+            // after our first database check.
+            return if storage.shell_execution_exists(id)? {
+                Ok(())
+            } else {
+                Err(error.into())
+            };
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
             "unsafe pending execution record".into(),
@@ -200,17 +239,8 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         pending_file.custom_flags(libc::O_NOFOLLOW);
     }
     let pending: Pending = serde_json::from_reader(pending_file.open(&path)?)?;
-    let mut storage = match Storage::open_default() {
-        Ok(storage) => storage,
-        Err(error @ WhyChangedError::Key(_)) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
-        }
-        Err(error) => return Err(error),
-    };
     // A changed credential must not mix two keys in one snapshot record.
     if pending.key_check.as_deref() != Some(&crate::key_store::key_check(storage.key())) {
-        std::fs::remove_file(&path)?;
         return Err(WhyChangedError::Key(
             "pending capture belongs to a different key or older hook",
         ));
@@ -219,7 +249,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    storage.save_execution(
+    storage.save_shell_execution(
         &pending.project,
         NewExecution {
             command_key: &pending.command_key,
@@ -230,9 +260,21 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
             exit_code: Some(exit),
             started_at: pending.started_at,
         },
+        id,
     )?;
-    std::fs::remove_file(path)?;
+    remove_pending_file(&path);
     Ok(())
+}
+
+fn remove_pending_file(path: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "whychanged: saved shell execution but could not remove its pending record: {}",
+                crate::diagnostics::sanitize_text(&error.to_string())
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -250,11 +292,18 @@ mod tests {
         assert_eq!(label("\t/usr/bin/git --version").unwrap(), "git");
         assert_eq!(label("\"/usr/bin/git\" --version").unwrap(), "git");
         assert_eq!(label("'/usr/bin/git' --version").unwrap(), "git");
+        assert_eq!(label("\"./my tools/git\" --version").unwrap(), "git");
+        assert_eq!(label("'./my tools/cargo' test").unwrap(), "cargo");
         assert_eq!(label("cargo test -- --nocapture").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("../tools/cargo test").unwrap(), "cargo");
         assert_eq!(label("command /usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("command  /usr/bin/cargo test").unwrap(), "cargo");
+        assert_eq!(
+            label("command \"./my tools/git\" --version").unwrap(),
+            "git"
+        );
+        assert_eq!(label("command './my tools/cargo' test").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/'cargo' test").unwrap(), "cargo");
         assert!(label("command cargo & echo x").is_err());
         assert!(label("/usr/bin/curl https://example.test").is_err());

@@ -21,6 +21,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref }}
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Validate release tag and package version
@@ -192,11 +193,14 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
-          else
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
           fi
+          gh release view "$TAG" --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/release.json"
+          python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
+          release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
+          gh release download "$TAG" --dir "$release_assets"
+          python3 scripts/verify_release_artifacts.py "$release_assets"
 
   publish-crate:
     name: Publish crate with crates.io OIDC

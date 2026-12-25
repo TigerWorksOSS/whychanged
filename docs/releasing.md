@@ -81,9 +81,15 @@ workflow run and each distribution before announcing availability.
   run. A GitHub Release alone does not trigger IndexNow.
 - **Distribution health:** The daily distribution health monitor is
   integrated, but its scheduled production run has not yet been verified.
-  Until then, check release assets,
-  crates.io, Homebrew, Scoop, and the website directly; do not report
-  automated health monitoring as verified.
+  It compares the latest stable GitHub Release with crates.io, Homebrew,
+  Scoop, and the website. It downloads all five release archives and checks
+  their published SHA-256 files and downstream package hashes. Mismatches
+  during the first 72 hours appear in the Actions summary while package
+  updates land. Persistent mismatches create or update a tracking issue; a
+  complete consistent check closes it. API or network failures leave tracking
+  issues unchanged. Until the scheduled production run is verified, check
+  release assets and each distribution directly. The workflow can also run
+  manually from **Actions → Distribution health → Run workflow**.
 
 ## Failures and closeout
 
@@ -122,7 +128,6 @@ workflow run and each distribution before announcing availability.
 | **Automated workflows** | Validate tag/version and main ancestry; test/package/build; verify checksums and create GitHub Release; request environment approval then OIDC-publish crate; daily/manual Scoop update PR; manual website release-cache refresh; IndexNow after eligible website `main` changes. |
 
 **Implementation boundary:** source release, crates.io OIDC, Scoop updater,
-website sync, and IndexNow workflows exist. Production OIDC publication and
-scheduled distribution monitoring remain unverified; the monitor is
-integrated, but its scheduled production run has not yet been verified.
+website sync, IndexNow, and distribution health workflows exist. Production
+OIDC publication and the scheduled distribution health run remain unverified.
 Homebrew, community announcements, and COO reporting require human action.
