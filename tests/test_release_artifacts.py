@@ -76,6 +76,13 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         result = self.run_verifier()
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_rejects_an_incomplete_release_asset_set(self) -> None:
+        (self.directory / ARCHIVES[-1]).unlink()
+
+        result = self.run_verifier()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected release artifact set", result.stderr)
+
     def test_rejects_wrapped_unix_archive_even_with_matching_checksum(self) -> None:
         name = ARCHIVES[0]
         write_tar(self.directory / name, wrap_in_directory=True)
