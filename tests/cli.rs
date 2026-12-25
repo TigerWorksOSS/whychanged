@@ -273,6 +273,145 @@ fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
     }
 }
 
+#[test]
+fn environment_fingerprints_bind_names_and_skip_legacy_value_comparisons() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let data = tempfile::tempdir().unwrap();
+    let data = data.path();
+    assert!(invoke(data, root, &["init"]).status.success());
+    fs::write(
+        root.join(".whychanged/snapshot.json"),
+        r#"{"environment":["BUILD_PROFILE","Build_Mode","BUILD_TOKEN"]}"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    let child = ["/bin/sh", "-c", "test ! -f fail"];
+    #[cfg(windows)]
+    let child = [
+        "cmd.exe",
+        "/C",
+        "if exist fail (exit /b 1) else (exit /b 0)",
+    ];
+
+    let fixture = "wc-identical-fixture";
+    let varied = "wc-varied-fixture";
+    let run = |lang| {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["run", "--"])
+            .args(child)
+            .current_dir(root)
+            .env("WHICHANGED_DATA_DIR", data)
+            .env_remove("WHICHANGED_RUNTIMES")
+            .env(if cfg!(windows) { "lang" } else { "LANG" }, lang)
+            .env("LC_CTYPE", fixture)
+            .env("BUILD_PROFILE", fixture)
+            .env(
+                if cfg!(windows) {
+                    "build_mode"
+                } else {
+                    "Build_Mode"
+                },
+                fixture,
+            )
+            .env("BUILD_TOKEN", "wc-excluded-fixture")
+            .output()
+            .unwrap()
+    };
+    let show = |id| {
+        let output = invoke(data, root, &["show", id, "--json"]);
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let mode = if cfg!(windows) {
+        "BUILD_MODE"
+    } else {
+        "Build_Mode"
+    };
+    assert!(run(fixture).status.success());
+    let first = show("1");
+    let environment = first["snapshot"]["state"]["environment"]
+        .as_object()
+        .unwrap();
+    let fingerprints: std::collections::BTreeSet<_> = ["LANG", "LC_CTYPE", "BUILD_PROFILE", mode]
+        .map(|name| {
+            let (format, digest) = environment[name].as_str().unwrap().split_once(':').unwrap();
+            assert_eq!(format, "hmac-sha256-v1");
+            assert_eq!(digest.len(), 64);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            digest
+        })
+        .into_iter()
+        .collect();
+    assert_eq!(fingerprints.len(), 4);
+    assert!(!environment.contains_key("BUILD_TOKEN"));
+    assert!(!first.to_string().contains(fixture));
+
+    assert!(run(fixture).status.success());
+    assert_eq!(
+        first["snapshot"]["state"]["environment"],
+        show("2")["snapshot"]["state"]["environment"]
+    );
+    assert!(run(varied).status.success());
+    let third = show("3");
+    let state = &third["snapshot"]["state"];
+    let third_environment = state["environment"].as_object().unwrap();
+    assert_eq!(environment.len(), third_environment.len());
+    for (name, digest) in environment {
+        assert_eq!(digest != &third_environment[name], name == "LANG");
+    }
+
+    // Replace the latest successful snapshot with a legacy capture of the same inputs.
+    let key = fs::read(data.join("fingerprint.key"))
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut legacy = state.clone();
+    let legacy_env = legacy["environment"].as_object_mut().unwrap();
+    for (name, digest) in legacy_env.iter_mut() {
+        let value = match name.as_str() {
+            "LANG" => std::ffi::OsString::from(varied),
+            "LC_CTYPE" | "BUILD_PROFILE" => std::ffi::OsString::from(fixture),
+            name if name == mode => std::ffi::OsString::from(fixture),
+            name => std::env::var_os(name).unwrap(),
+        };
+        *digest = blake3::keyed_hash(&key, value.as_encoded_bytes())
+            .to_hex()
+            .to_string()
+            .into();
+    }
+    let payload = legacy.to_string();
+    let content_fingerprint = blake3::keyed_hash(&key, payload.as_bytes())
+        .to_hex()
+        .to_string();
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE snapshots SET payload = ?, content_fingerprint = ? WHERE id = (SELECT snapshot_id FROM executions WHERE id = 3)",
+            [payload, content_fingerprint],
+        )
+        .unwrap(),
+        1
+    );
+    drop(db);
+    assert_eq!(show("3")["snapshot"]["state"], legacy);
+
+    fs::write(root.join("fail"), "").unwrap();
+    let failed = run(varied);
+    assert_eq!(failed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&failed.stdout).contains("different fingerprint formats"));
+    let report = invoke(data, root, &["diff", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&report.stdout).unwrap();
+    assert_eq!(report["environment_fingerprint_formats_differ"], true);
+    assert!(
+        report["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|change| change["category"] != "environment")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn configured_snapshot_inputs_are_compared_without_persisting_raw_values() {
@@ -331,7 +470,12 @@ fn configured_snapshot_inputs_are_compared_without_persisting_raw_values() {
     let environment = report["latest"]["snapshot"]["state"]["environment"]
         .as_object()
         .unwrap();
-    assert_eq!(environment["BUILD_PROFILE"].as_str().unwrap().len(), 64);
+    assert!(
+        environment["BUILD_PROFILE"]
+            .as_str()
+            .unwrap()
+            .starts_with("hmac-sha256-v1:")
+    );
     assert!(!environment.contains_key("BUILD_TOKEN"));
 
     let database = fs::read(data.join("whychanged.sqlite3")).unwrap();

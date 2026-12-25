@@ -121,6 +121,7 @@ struct DiffReport {
     baseline: Option<StoredExecution>,
     changes: Vec<Change>,
     git_content_coverage_incomplete: bool,
+    environment_fingerprint_formats_differ: bool,
 }
 
 #[derive(Debug, Default, PartialEq, Args, Serialize)]
@@ -154,6 +155,7 @@ struct TimelineItem {
     execution: StoredExecution,
     changes_from_successful_baseline: Vec<Change>,
     git_content_coverage_incomplete: bool,
+    environment_fingerprint_formats_differ: bool,
 }
 
 #[derive(Serialize)]
@@ -468,18 +470,17 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
         }
         _ => Vec::new(),
     };
-    let git_content_coverage_incomplete =
-        baseline
-            .as_ref()
-            .zip(latest.as_ref())
-            .is_some_and(|(baseline, latest)| {
-                comparison::git_content_coverage_incomplete(
-                    &baseline.snapshot.state,
-                    &latest.snapshot.state,
-                )
-            });
+    let states = baseline
+        .as_ref()
+        .zip(latest.as_ref())
+        .map(|(baseline, latest)| (&baseline.snapshot.state, &latest.snapshot.state));
     let report = DiffReport {
-        git_content_coverage_incomplete,
+        git_content_coverage_incomplete: states.is_some_and(|(before, after)| {
+            comparison::git_content_coverage_incomplete(before, after)
+        }),
+        environment_fingerprint_formats_differ: states.is_some_and(|(before, after)| {
+            comparison::environment_fingerprint_formats_differ(before, after)
+        }),
         latest,
         baseline,
         changes,
@@ -530,6 +531,9 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                     latest.execution.exit_code.unwrap_or(1)
                 );
                 diagnostics::print_changes(&report.changes);
+                diagnostics::print_environment_format_warning(
+                    report.environment_fingerprint_formats_differ,
+                );
                 diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
             }
         }
@@ -577,13 +581,18 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
         } else {
             storage.baseline_for(&execution.execution, &project.id)?
         };
-        let (changes_from_successful_baseline, git_content_coverage_incomplete) = baseline
+        let (
+            changes_from_successful_baseline,
+            git_content_coverage_incomplete,
+            environment_fingerprint_formats_differ,
+        ) = baseline
             .map(|baseline| {
                 let before = &baseline.snapshot.state;
                 let after = &execution.snapshot.state;
                 (
                     comparison::compare(before, after),
                     comparison::git_content_coverage_incomplete(before, after),
+                    comparison::environment_fingerprint_formats_differ(before, after),
                 )
             })
             .unwrap_or_default();
@@ -594,6 +603,7 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
             execution,
             changes_from_successful_baseline,
             git_content_coverage_incomplete,
+            environment_fingerprint_formats_differ,
         });
         Ok(items.len() < limit)
     })?;
@@ -621,6 +631,9 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
         println!("WhyChanged timeline");
         for item in items {
             diagnostics::print_execution(&item.execution);
+            diagnostics::print_environment_format_warning(
+                item.environment_fingerprint_formats_differ,
+            );
             diagnostics::print_git_coverage_warning(item.git_content_coverage_incomplete);
             if !item.changes_from_successful_baseline.is_empty() {
                 println!(

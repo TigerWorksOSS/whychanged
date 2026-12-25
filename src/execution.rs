@@ -252,6 +252,12 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                             &baseline.snapshot.state,
                             &state,
                         ));
+                        diagnostics::print_environment_format_warning(
+                            comparison::environment_fingerprint_formats_differ(
+                                &baseline.snapshot.state,
+                                &state,
+                            ),
+                        );
                         diagnostics::print_git_coverage_warning(
                             comparison::git_content_coverage_incomplete(
                                 &baseline.snapshot.state,
