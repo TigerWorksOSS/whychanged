@@ -186,7 +186,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         ));
     }
     let path = crate::platform::data_dir()?.join("pending").join(id);
-    let meta = std::fs::symlink_metadata(path)?;
+    let meta = std::fs::symlink_metadata(&path)?;
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
             "unsafe pending execution record".into(),
