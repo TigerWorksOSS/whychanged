@@ -54,11 +54,16 @@ environment. State which shell and version were tested in the pull request.
 ### Claiming an issue
 
 Comment `/claim` on its own on an open, unassigned issue to assign it to
-yourself. You can have up to three open issues assigned to you without a
+yourself. The bot replies when it assigns you. Comment `/unclaim` to remove
+your assignment. You can have up to three open issues assigned to you without a
 linked open pull request. An issue stops counting toward the limit when
 you link an open pull request to it, close the issue, or unassign yourself.
 Use GitHub's Development section to link the pull request or add a closing
 keyword such as `Fixes #123` in the pull request description.
+
+Link an open pull request within five days of claiming the issue. The bot
+checks hourly and releases expired claims that have no linked open pull
+request at the time of the check.
 
 ## Privacy and security
 
