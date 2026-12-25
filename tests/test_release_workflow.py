@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 VALIDATOR = ROOT / "scripts" / "validate_release_tag.py"
+RELEASE_STATE_VALIDATOR = ROOT / "scripts" / "verify_release_state.py"
 CHECKOUT_SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1"
 
 
@@ -85,9 +87,25 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
     def test_tag_job_checks_out_the_tag_before_reading_cargo_toml(self) -> None:
         checkout = self.validate_job.index(f"actions/checkout@{CHECKOUT_SHA}")
         validation = self.validate_job.index("scripts/validate_release_tag.py")
+        tag_checkout = self.validate_job.split(
+            "\n      - name: Validate release tag and package version\n", 1
+        )[0]
         self.assertLess(checkout, validation)
         self.assertIn("ref: ${{ github.ref }}", self.validate_job)
+        self.assertIn("fetch-depth: 0", tag_checkout)
         self.assertIn("persist-credentials: false", self.validate_job)
+
+    def test_existing_release_is_checked_and_remote_assets_are_reverified(self) -> None:
+        state_check = self.publish_job.index("scripts/verify_release_state.py")
+        download = self.publish_job.index('gh release download "$TAG" --dir')
+        remote_verify = self.publish_job.index(
+            'python3 scripts/verify_release_artifacts.py "$release_assets"'
+        )
+        crate_publish = self.publish_job.index("\n  publish-crate:")
+        self.assertIn("tagName,isDraft,isPrerelease", self.publish_job)
+        self.assertLess(state_check, download)
+        self.assertLess(download, remote_verify)
+        self.assertLess(remote_verify, crate_publish)
 
     def test_publish_checks_out_source_and_fails_if_verifier_is_missing(self) -> None:
         checkout = self.publish_job.index(f"actions/checkout@{CHECKOUT_SHA}")
@@ -120,6 +138,50 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         result, output = self.run_verify_step("raise SystemExit(1)\n")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
+
+
+class ReleaseStateValidationTests(unittest.TestCase):
+    def validate(self, tag: str, release: dict[str, object]) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            release_json = Path(directory) / "release.json"
+            release_json.write_text(json.dumps(release), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, str(RELEASE_STATE_VALIDATOR), tag, str(release_json)],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+    def test_published_stable_release_for_expected_tag_passes(self) -> None:
+        result = self.validate(
+            "v0.3.0",
+            {"tagName": "v0.3.0", "isDraft": False, "isPrerelease": False},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_draft_release_is_rejected(self) -> None:
+        result = self.validate(
+            "v0.3.0",
+            {"tagName": "v0.3.0", "isDraft": True, "isPrerelease": False},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("still a draft", result.stderr)
+
+    def test_prerelease_is_rejected(self) -> None:
+        result = self.validate(
+            "v0.3.0",
+            {"tagName": "v0.3.0", "isDraft": False, "isPrerelease": True},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("marked as a prerelease", result.stderr)
+
+    def test_different_release_tag_is_rejected(self) -> None:
+        result = self.validate(
+            "v0.3.0",
+            {"tagName": "v0.2.0", "isDraft": False, "isPrerelease": False},
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("tag does not match", result.stderr)
 
 
 if __name__ == "__main__":
