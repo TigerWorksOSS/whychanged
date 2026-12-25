@@ -244,6 +244,103 @@ fn invoke(data_dir: &std::path::Path, cwd: &std::path::Path, args: &[&str]) -> O
         .unwrap()
 }
 
+#[test]
+fn retention_previews_existing_history_without_writing_and_reports_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let data = root.join("data");
+    let preview = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(args)
+            .current_dir(root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("WHICHANGED_RETENTION_DAYS", "1")
+            .env("WHICHANGED_MAX_EXECUTIONS", "1")
+            .env("WHICHANGED_MAX_TOTAL_EXECUTIONS", "2")
+            .output()
+            .unwrap()
+    };
+    let empty = preview(&["retention"]);
+    assert!(empty.status.success());
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("Cleanup history: unavailable"));
+    assert!(!data.exists());
+
+    assert!(invoke(&data, root, &["init"]).status.success());
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    let project = whychanged::project::discover(root).unwrap();
+    let now = whychanged::snapshot::now_epoch_seconds();
+    db.execute("INSERT INTO projects VALUES ('other', '', 0)", [])
+        .unwrap();
+    for (project_id, timestamps) in [(&*project.id, [0, now, now]), ("other", [now, now, now])] {
+        db.execute(
+            "INSERT INTO snapshots(project_id, content_fingerprint, payload, captured_at)
+             VALUES (?1, 'fixture', '{}', 0)",
+            [project_id],
+        )
+        .unwrap();
+        let snapshot_id = db.last_insert_rowid();
+        for timestamp in timestamps {
+            db.execute(
+                "INSERT INTO executions(project_id, snapshot_id, command_key, command_label,
+                 cwd_key, started_at, duration_ms, exit_code)
+                 VALUES (?1, ?2, 'key', 'test', 'cwd', ?3, 0, 0)",
+                rusqlite::params![project_id, snapshot_id, timestamp],
+            )
+            .unwrap();
+        }
+    }
+    db.execute_batch(
+        "ALTER TABLE executions DROP COLUMN annotation;
+         DROP TABLE retention_cleanup;
+         PRAGMA user_version=2;",
+    )
+    .unwrap();
+
+    let json_preview = || {
+        let output = preview(&["retention", "--json"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let report = json_preview();
+    assert_eq!(
+        report["limits"],
+        serde_json::json!({"retention_days": 1, "max_executions": 1, "max_total_executions": 2})
+    );
+    assert_eq!(
+        report["eligible"],
+        serde_json::json!({"age": 1, "project_limit": 1, "total_limit": 2})
+    );
+    assert_eq!(report["eligible_total"], 4);
+    assert!(report["last_cleanup"].is_null());
+    let scalar = |sql| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert_eq!(scalar("SELECT count(*) FROM executions"), 6);
+    assert_eq!(scalar("SELECT count(*) FROM snapshots"), 2);
+    assert_eq!(scalar("PRAGMA user_version"), 2);
+
+    #[cfg(unix)]
+    let run_args = ["run", "--", "sh", "-c", "exit 0"];
+    #[cfg(windows)]
+    let run_args = ["run", "--", "cmd.exe", "/C", "exit 0"];
+    let run = preview(&run_args);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(scalar("SELECT count(*) FROM executions"), 2);
+    let report = json_preview();
+    assert_eq!(report["eligible_total"], 0);
+    assert_eq!(
+        report["last_cleanup"]["removed"],
+        serde_json::json!({"age": 1, "project_limit": 2, "total_limit": 2})
+    );
+    assert!(report["last_cleanup"]["completed_at"].as_i64().unwrap() >= now);
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
@@ -270,6 +367,86 @@ fn windows_batch_files_preserve_quoted_arguments_and_exit_status() {
             String::from_utf8_lossy(&output.stdout).trim(),
             "space value|meta&value"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn configured_snapshot_inputs_are_compared_without_persisting_raw_values() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    let data = tempfile::tempdir().unwrap();
+    let data = data.path();
+    assert!(invoke(data, root, &["init"]).status.success());
+    fs::create_dir(root.join("settings")).unwrap();
+    fs::write(
+        root.join(".whychanged/snapshot.json"),
+        r#"{"files":["settings/build.cfg"],"environment":["BUILD_PROFILE","BUILD_TOKEN","BAD=value"]}"#,
+    )
+    .unwrap();
+
+    let run = |profile, token| {
+        Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["run", "--", "sh", "-c", "test ! -f fail"])
+            .current_dir(root.join("settings"))
+            .env("WHICHANGED_DATA_DIR", data)
+            .env("BUILD_PROFILE", profile)
+            .env("BUILD_TOKEN", token)
+            .output()
+            .unwrap()
+    };
+    let settings = root.join("settings/build.cfg");
+    fs::write(&settings, "fixture-file-contents-before").unwrap();
+    assert!(
+        run("fixture-profile-before", "fixture-token-before")
+            .status
+            .success()
+    );
+    fs::write(&settings, "fixture-file-contents-after").unwrap();
+    fs::write(root.join("settings/fail"), "").unwrap();
+    assert_eq!(
+        run("fixture-profile-after", "fixture-token-after")
+            .status
+            .code(),
+        Some(1)
+    );
+
+    let nested = root.join("settings");
+    let diff = invoke(data, &nested, &["diff", "--json"]);
+    assert!(diff.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&diff.stdout).unwrap();
+    let changes = report["changes"].as_array().unwrap();
+    for (category, item, detail) in [
+        ("dependency/configuration", "settings/build.cfg", "changed"),
+        ("environment", "BUILD_PROFILE", "fingerprint changed"),
+    ] {
+        assert!(changes.iter().any(|change| {
+            change["category"] == category && change["item"] == item && change["after"] == detail
+        }));
+    }
+
+    let environment = report["latest"]["snapshot"]["state"]["environment"]
+        .as_object()
+        .unwrap();
+    assert_eq!(environment["BUILD_PROFILE"].as_str().unwrap().len(), 64);
+    assert!(!environment.contains_key("BUILD_TOKEN"));
+
+    let database = fs::read(data.join("whychanged.sqlite3")).unwrap();
+    for output in [&diff.stdout, &database] {
+        for raw in [
+            "fixture-profile-before",
+            "fixture-profile-after",
+            "fixture-token-before",
+            "fixture-token-after",
+            "fixture-file-contents-before",
+            "fixture-file-contents-after",
+        ] {
+            assert!(
+                !output
+                    .windows(raw.len())
+                    .any(|bytes| bytes == raw.as_bytes())
+            );
+        }
     }
 }
 
@@ -622,9 +799,10 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
     assert!(invoke(&data, &root, &["enable"]).status.success());
     let binary = env!("CARGO_BIN_EXE_whychanged");
     let commands = format!(
-        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\ncargo test\nexit\n",
+        "eval \"$({} shell init zsh)\"\ncd {}\nalias cargo='command cargo'\ncargo test\nunalias cargo\nfunction cargo {{ command cargo \"$@\" }}\ncargo test\n\"cargo\" test\nunfunction cargo\nenv cargo test\n  cargo test\n\"{}\" test\ncargo test\nexit\n",
         sh_quote(binary),
-        sh_quote(&root.display().to_string())
+        sh_quote(&root.display().to_string()),
+        fake.display()
     );
     let mut path = bin.as_os_str().to_owned();
     path.push(":");
@@ -655,8 +833,8 @@ fn interactive_zsh_skips_alias_function_and_env_wrapped_commands() {
         serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
     assert_eq!(
         timeline.as_array().unwrap().len(),
-        1,
-        "only the final plain cargo command should be recorded"
+        4,
+        "quoted executable, leading whitespace, quoted path, and plain commands should be recorded"
     );
     let key: [u8; 32] = fs::read(data.join("fingerprint.key"))
         .unwrap()
@@ -2143,6 +2321,114 @@ fn separate_non_git_projects_get_separate_histories() {
 }
 
 #[test]
+fn compare_selects_retained_runs_from_different_worktrees() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("checkout");
+    let worktree = temp.path().join("worktree");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .current_dir(&root)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", temp.path().join("gitconfig"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "--template="]);
+    git(&[
+        "-c",
+        "user.name=WhyChanged Test",
+        "-c",
+        "user.email=whychanged-test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "fixture",
+    ]);
+    git(&["worktree", "add", "--detach", worktree.to_str().unwrap()]);
+
+    let nested = worktree.join("src");
+    fs::create_dir(&nested).unwrap();
+    fs::write(worktree.join(".node-version"), "24\n").unwrap();
+    let record = |cwd| {
+        assert!(
+            invoke(&data, cwd, &["run", "--", "rustc", "--version"])
+                .status
+                .success()
+        );
+        let output = invoke(&data, cwd, &["timeline", "--json"]);
+        assert!(output.status.success());
+        let history: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(history.as_array().unwrap().len(), 1);
+        history[0]["execution"]["execution"]["id"].to_string()
+    };
+    let checkout_id = record(&root);
+    let worktree_id = record(&nested);
+    // Select the newer successful run first to check argument order.
+    let args = ["compare", &worktree_id, &checkout_id];
+    let output = invoke(&data, temp.path(), &args);
+    assert!(output.status.success());
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (before, after) = stdout.split_once("\nAfter\n").unwrap();
+    let worktree = worktree.canonicalize().unwrap();
+    let root = root.canonicalize().unwrap();
+    assert!(before.contains(&format!("Before\n#{worktree_id}")));
+    assert!(before.contains(worktree.to_str().unwrap()));
+    assert!(before.contains("Working directory: src"));
+    assert!(after.contains(&format!("#{checkout_id}")));
+    assert!(after.contains(root.to_str().unwrap()));
+    assert!(after.contains(".node-version"));
+    assert!(!stdout.contains("relevant to the failure"));
+
+    let output = invoke(
+        &data,
+        temp.path(),
+        &["compare", &worktree_id, &checkout_id, "--json"],
+    );
+    assert!(output.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for (side, id, path, cwd) in [
+        ("before", &worktree_id, &worktree, "src"),
+        ("after", &checkout_id, &root, ""),
+    ] {
+        assert_eq!(report[side]["execution"]["id"].to_string(), *id);
+        assert_eq!(
+            report[side]["snapshot"]["state"]["project_root"],
+            path.to_str().unwrap()
+        );
+        assert_eq!(report[side]["snapshot"]["state"]["working_directory"], cwd);
+    }
+    let change = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change["item"] == ".node-version")
+        .unwrap();
+    assert!(change["before"].is_string());
+    assert!(change["after"].is_null());
+
+    for (before, after, missing) in [
+        ("999", checkout_id.as_str(), "Before"),
+        (worktree_id.as_str(), "999", "After"),
+    ] {
+        let output = invoke(&data, temp.path(), &["compare", before, after, "--json"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("{missing} run #999 is unavailable"))
+        );
+    }
+}
+
+#[test]
 fn help_and_version_are_available_without_project_initialization() {
     let temp = tempfile::tempdir().unwrap();
     let data = temp.path().join("data");
@@ -2152,6 +2438,75 @@ fn help_and_version_are_available_without_project_initialization() {
     let version = invoke(&data, temp.path(), &["--version"]);
     assert!(version.status.success());
     assert!(String::from_utf8_lossy(&version.stdout).contains("whychanged 0.1.1"));
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_probes_ruby_dotnet_and_php_tools() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let bin = temp.path().join("bin");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let tools = [
+        ("ruby", "ruby 3.4.1"),
+        ("bundle", "Bundler version 2.6.2"),
+        ("dotnet", "9.0.101"),
+        ("php", "PHP 8.4.2"),
+        ("composer", "Composer version 2.8.4"),
+    ];
+    for (name, version) in tools {
+        let executable = bin.join(name);
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 1\nprintf '%s\\n' '{version}' 'ignored second line'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let runtimes = |configured: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["doctor", "--json"])
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("WHICHANGED_RUNTIMES", configured)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["relevant_runtimes"].as_object().unwrap().clone()
+    };
+
+    assert!(runtimes("").is_empty());
+    let configured = runtimes("ruby,bundle,dotnet,php,composer");
+    assert_eq!(configured.len(), tools.len());
+    for (name, version) in tools {
+        assert_eq!(configured[name]["version"], version);
+        assert_eq!(
+            configured[name]["executable"],
+            bin.join(name).to_str().unwrap()
+        );
+    }
+
+    for marker in ["Gemfile", "global.json", "composer.json"] {
+        fs::write(root.join(marker), "").unwrap();
+    }
+    assert_eq!(runtimes(""), configured);
+
+    fs::remove_file(bin.join("bundle")).unwrap();
+    fs::write(bin.join("composer"), "#!/bin/sh\nexit 1\n").unwrap();
+    let available = runtimes("");
+    assert_eq!(available.len(), 3);
+    for name in ["ruby", "dotnet", "php"] {
+        assert_eq!(available[name], configured[name]);
+    }
 }
 
 #[test]
@@ -2407,7 +2762,7 @@ fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
 
 #[cfg(unix)]
 #[test]
-fn annotations_can_be_managed_on_runs_from_schema_version_two() {
+fn annotations_can_be_managed_on_runs_from_schema_version_three() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");
     let other = temp.path().join("other");
@@ -2431,16 +2786,33 @@ fn annotations_can_be_managed_on_runs_from_schema_version_two() {
     let id: i64 = db
         .query_row("SELECT id FROM executions", [], |row| row.get(0))
         .unwrap();
-    db.execute_batch("ALTER TABLE executions DROP COLUMN annotation; PRAGMA user_version=2;")
-        .unwrap();
+    db.execute_batch(
+        "ALTER TABLE executions DROP COLUMN annotation;
+         INSERT INTO retention_cleanup (id, completed_at, age, project_limit, total_limit)
+         VALUES (1, 123, 1, 0, 0);
+         PRAGMA user_version=3;",
+    )
+    .unwrap();
     drop(db);
 
     let id = id.to_string();
     let show_json = || {
         serde_json::from_str::<serde_json::Value>(&run(&root, &["show", &id, "--json"])).unwrap()
     };
+    let retention = || -> serde_json::Value {
+        serde_json::from_str(&run(&root, &["retention", "--json"])).unwrap()
+    };
+    let cleanup = retention()["last_cleanup"].clone();
+    assert!(cleanup.is_object());
+
     let original = show_json();
     assert!(original.get("annotation").is_none());
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 4);
+    assert_eq!(retention()["last_cleanup"], cleanup);
 
     run(&root, &["annotate", &id, "Upgraded SQLite"]);
     assert!(run(&root, &["timeline"]).contains("Annotation: Upgraded SQLite"));

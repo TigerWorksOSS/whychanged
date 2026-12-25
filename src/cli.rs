@@ -7,7 +7,7 @@ use crate::{
     Result,
     comparison::{self, Change},
     diagnostics, execution, platform, privacy, project, snapshot,
-    storage::{Storage, StoredExecution},
+    storage::{self, Storage, StoredExecution},
 };
 
 #[derive(Debug, Parser)]
@@ -50,6 +50,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Compare two retained runs from any projects in the local history.
+    Compare {
+        /// Run ID from timeline to use as the starting point.
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        before_id: i64,
+        /// Run ID from timeline to compare against the starting point.
+        #[arg(value_parser = clap::value_parser!(i64).range(1..))]
+        after_id: i64,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show recent tracked executions for this project.
     Timeline {
         #[arg(long)]
@@ -75,6 +86,11 @@ enum Commands {
         /// Remove the note from this run.
         #[arg(long, conflicts_with = "note")]
         remove: bool,
+    },
+    /// Preview which stored executions are eligible for retention cleanup.
+    Retention {
+        #[arg(long)]
+        json: bool,
     },
     /// Check installation, storage, project initialization, and relevant runtimes.
     Doctor {
@@ -224,6 +240,11 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Run { command } => Ok(execution::run_tracked(command)),
         Commands::Status { json } => status(json),
         Commands::Diff { json, baseline } => diff(json, baseline),
+        Commands::Compare {
+            before_id,
+            after_id,
+            json,
+        } => compare_runs(before_id, after_id, json),
         Commands::Timeline {
             json,
             limit,
@@ -231,6 +252,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
         Commands::Annotate { run_id, note, .. } => annotate(run_id, note.as_deref()),
+        Commands::Retention { json } => retention(json),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
         }
@@ -254,19 +276,22 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
   typeset -g __whychanged_pending=''
   function __whychanged_preexec {
     __whychanged_pending=''
-    local cmd="$1" word=${1%%[ $'\t\n']*}
+    local cmd="$1" parsed="$1" command_wrapper=0
+    while [[ "$parsed" == [[:space:]]* ]]; do parsed=${parsed#?}; done
+    local word=${parsed%%[ $'\t\n']*}
     if [[ "$word" == command ]]; then
-      local remainder=${cmd#command}
+      command_wrapper=1
+      local remainder=${parsed#command}
       while [[ "$remainder" == [[:space:]]* ]]; do
         remainder=${remainder#?}
       done
       word=$remainder
       word=${word%%[ $'\t\n']*}
     fi
-    [[ "$cmd" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
+    [[ "$parsed" == (whychanged|builtin\ whychanged|command\ whychanged)\ * ]] && return
     local unquoted=${(Q)word}
     local name=${unquoted:t}
-    [[ "$unquoted" == "$name" ]] && (( ${+aliases[$unquoted]} || ${+functions[$unquoted]} )) && return
+    [[ "$word" == "$unquoted" && "$unquoted" == "$name" && $command_wrapper == 0 ]] && (( ${+aliases[$unquoted]} || ${+functions[$unquoted]} )) && return
     local dir=$PWD
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return
@@ -549,6 +574,54 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
     Ok(0)
 }
 
+fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
+    #[derive(Serialize)]
+    struct CompareReport<'a> {
+        before: &'a StoredExecution,
+        after: &'a StoredExecution,
+        changes: Vec<Change>,
+        git_content_coverage_incomplete: bool,
+    }
+
+    let storage = Storage::open_default()?;
+    let runs = storage.executions_for_comparison(before_id, after_id)?;
+    let find_run = |id, side| {
+        runs.iter()
+            .find(|run| run.execution.id == id)
+            .ok_or_else(|| {
+                crate::WhyChangedError::Message(format!(
+                    "{side} run #{id} is unavailable in the local history. Use 'whychanged timeline' in its project or worktree to find a retained run."
+                ))
+            })
+    };
+    let before = find_run(before_id, "Before")?;
+    let after = find_run(after_id, "After")?;
+    let before_state = &before.snapshot.state;
+    let after_state = &after.snapshot.state;
+    let report = CompareReport {
+        before,
+        after,
+        changes: comparison::compare(before_state, after_state),
+        git_content_coverage_incomplete: comparison::git_content_coverage_incomplete(
+            before_state,
+            after_state,
+        ),
+    };
+    if json {
+        print_json(&report)?;
+    } else {
+        for (label, run) in [("Before", before), ("After", after)] {
+            println!("{label}");
+            diagnostics::print_execution(run);
+            diagnostics::print_snapshot_context(&run.snapshot.state);
+            println!();
+        }
+        diagnostics::print_comparison_changes(&report.changes);
+        diagnostics::print_git_coverage_warning(report.git_content_coverage_incomplete);
+    }
+    Ok(0)
+}
+
 fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
@@ -681,6 +754,45 @@ fn annotate(run_id: i64, note: Option<&str>) -> Result<i32> {
         println!("Saved annotation for run #{run_id}.");
     } else {
         println!("Removed annotation from run #{run_id}.");
+    }
+    Ok(0)
+}
+
+fn retention(json: bool) -> Result<i32> {
+    let project = current_project().ok();
+    let report = storage::retention_preview(
+        &platform::data_dir()?,
+        project.as_ref().map(|project| project.id.as_str()),
+    )?;
+    if json {
+        print_json(&report)?;
+    } else {
+        println!("Retention age limit: {} days", report.limits.retention_days);
+        println!(
+            "Per-project execution limit: {}",
+            report.limits.max_executions
+        );
+        println!(
+            "Total execution limit: {}",
+            report.limits.max_total_executions
+        );
+        println!("Eligible executions: {}", report.eligible_total);
+        println!("  Age limit: {}", report.eligible.age);
+        if report.project_scope_available {
+            println!("  Current project limit: {}", report.eligible.project_limit);
+        } else {
+            println!("  Current project limit: unavailable outside a tracked project");
+        }
+        println!("  Total limit: {}", report.eligible.total_limit);
+        if let Some(last_cleanup) = report.last_cleanup {
+            println!(
+                "Last recorded cleanup: removed {} executions at Unix timestamp {}",
+                last_cleanup.removed.total(),
+                last_cleanup.completed_at,
+            );
+        } else {
+            println!("Cleanup history: unavailable");
+        }
     }
     Ok(0)
 }

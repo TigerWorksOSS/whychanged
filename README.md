@@ -7,7 +7,11 @@ and scripts. It compares the environment of a failed command with its last
 successful run and shows what changed in your toolchain, project, or shell
 environment.
 
-**[Quick start](#quick-start)** · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
+![Terminal demo: a tracked command passes, fails after .node-version changes, and WhyChanged reports the changed file](assets/terminal-demo.gif)
+
+![Terminal demo still showing WhyChanged detecting a changed .node-version file](assets/terminal-demo-preview.png)
+
+**[Website](https://whychanged.vercel.app)** · [Quick start](#quick-start) · [Installation](#installation) · [CLI reference](#cli-reference) · [Releases](https://github.com/TigerWorksOSS/whychanged/releases)
 
 ## Installation
 
@@ -139,8 +143,43 @@ sensitive. Sanitize diagnostics before sharing them. See
 Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 `WHICHANGED_MAX_EXECUTIONS`, `WHICHANGED_MAX_TOTAL_EXECUTIONS`, and
 `WHICHANGED_RETENTION_DAYS`. Use `WHICHANGED_RUNTIMES` for a comma-separated
-list of additional supported probes. See [architecture](docs/architecture.md)
-and [local performance measurements](docs/performance.md).
+list of additional supported probes. Ruby, Bundler, .NET, PHP, and Composer
+are selected by project markers or by setting
+`WHICHANGED_RUNTIMES=ruby,bundle,dotnet,php,composer`. See
+[runtime probe details](docs/architecture.md#runtime-probes) and
+[local performance measurements](docs/performance.md).
+
+Run `whychanged retention` (or `whychanged retention --json`) to see the
+effective limits and count stored executions eligible for cleanup without
+deleting history. The counts apply the age limit across all projects, then
+the count limit for the current project, then the total count limit across
+all projects. Outside a project, the preview applies only the global limits.
+The report includes the last cleanup that removed executions, if recorded.
+Actual cleanup runs when a new execution is saved.
+
+### Project-specific snapshot inputs
+
+Create `.whychanged/snapshot.json` at the project root to add files and
+environment variables to the default snapshot inputs. This applies to explicit
+runs and automatic shell tracking, including runs started in subdirectories.
+
+```json
+{
+  "files": ["Makefile", "config/build.toml"],
+  "environment": ["BUILD_PROFILE", "FEATURE_FLAGS"]
+}
+```
+
+Both lists are optional. Use literal project-relative paths with `/` separators
+and environment variable names such as `BUILD_PROFILE`. WhyChanged skips invalid
+entries, missing inputs, symlinks, and files larger than 4 MiB. Environment
+variable names containing common secret markers such as `TOKEN` or `PASSWORD`
+are also skipped. The snapshots retain the input names and keyed fingerprints.
+Adding or removing an input can appear in comparisons with earlier snapshots.
+
+The JSON file must be a regular file no larger than 16 KiB, with at most 32 file
+entries and 64 environment entries. If it is unreadable, malformed, contains
+unknown fields, or exceeds these limits, WhyChanged uses the default inputs.
 
 ## Automatic shell tracking
 
@@ -184,6 +223,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
+| `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees (on `main`). |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
 | `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run (on `main`). |
@@ -196,7 +236,14 @@ working directory in the current project. On `main`, to choose another retained
 success, take its ID from `timeline` and pass it to `diff --baseline`.
 A missing baseline is reported without an error exit.
 
-`status`, `diff`, `timeline`, `show`, and `doctor` support `--json`.
+To compare a run from one project or worktree with a run from another, use
+`whychanged timeline` in each to find the run IDs, then run, for example,
+`whychanged compare 12 35` from any directory. Both IDs must be retained
+in the same local history database. The report shows the recorded project
+root and project-relative working directory for each run. An unavailable
+ID is reported as a CLI error.
+
+`status`, `diff`, `compare`, `timeline`, `show`, and `doctor` support `--json`.
 On `main`, `timeline` also supports filters such as
 `--command cargo --result failure --changed` and inclusive UTC date bounds
 with `--since` and `--until`. It defaults to 20 entries and caps the limit
