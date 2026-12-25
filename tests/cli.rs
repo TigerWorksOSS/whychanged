@@ -2356,6 +2356,75 @@ fn help_and_version_are_available_without_project_initialization() {
 }
 
 #[test]
+#[cfg(unix)]
+fn doctor_probes_ruby_dotnet_and_php_tools() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let bin = temp.path().join("bin");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&bin).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let tools = [
+        ("ruby", "ruby 3.4.1"),
+        ("bundle", "Bundler version 2.6.2"),
+        ("dotnet", "9.0.101"),
+        ("php", "PHP 8.4.2"),
+        ("composer", "Composer version 2.8.4"),
+    ];
+    for (name, version) in tools {
+        let executable = bin.join(name);
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 1\nprintf '%s\\n' '{version}' 'ignored second line'\n"),
+        )
+        .unwrap();
+        fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    let runtimes = |configured: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .args(["doctor", "--json"])
+            .current_dir(&root)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .env("WHICHANGED_RUNTIMES", configured)
+            .env("PATH", &bin)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output);
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        report["relevant_runtimes"].as_object().unwrap().clone()
+    };
+
+    assert!(runtimes("").is_empty());
+    let configured = runtimes("ruby,bundle,dotnet,php,composer");
+    assert_eq!(configured.len(), tools.len());
+    for (name, version) in tools {
+        assert_eq!(configured[name]["version"], version);
+        assert_eq!(
+            configured[name]["executable"],
+            bin.join(name).to_str().unwrap()
+        );
+    }
+
+    for marker in ["Gemfile", "global.json", "composer.json"] {
+        fs::write(root.join(marker), "").unwrap();
+    }
+    assert_eq!(runtimes(""), configured);
+
+    fs::remove_file(bin.join("bundle")).unwrap();
+    fs::write(bin.join("composer"), "#!/bin/sh\nexit 1\n").unwrap();
+    let available = runtimes("");
+    assert_eq!(available.len(), 3);
+    for name in ["ruby", "dotnet", "php"] {
+        assert_eq!(available[name], configured[name]);
+    }
+}
+
+#[test]
 fn doctor_reports_corrupted_storage_without_leaking_database_errors() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("project");

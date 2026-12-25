@@ -37,6 +37,15 @@ const CONFIG_FILES: &[&str] = &[
     "build.gradle",
     "build.gradle.kts",
     "gradle.lockfile",
+    "Gemfile",
+    "Gemfile.lock",
+    ".ruby-version",
+    "global.json",
+    "Directory.Build.props",
+    "Directory.Build.targets",
+    "composer.json",
+    "composer.lock",
+    ".php-version",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -204,11 +213,24 @@ fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'sta
     ]) {
         relevant.push("java");
     }
+    if has(&["Gemfile", "Gemfile.lock", ".ruby-version"]) {
+        relevant.extend(["ruby", "bundle"]);
+    }
+    if has(&[
+        "global.json",
+        "Directory.Build.props",
+        "Directory.Build.targets",
+    ]) {
+        relevant.push("dotnet");
+    }
+    if has(&["composer.json", "composer.lock", ".php-version"]) {
+        relevant.extend(["php", "composer"]);
+    }
     if let Some(configured) = std::env::var_os("WHICHANGED_RUNTIMES") {
         for name in configured.to_string_lossy().split(',').map(str::trim) {
             if let Some(known) = [
                 "rustc", "cargo", "node", "npm", "pnpm", "yarn", "python", "python3", "git", "go",
-                "java",
+                "java", "ruby", "bundle", "dotnet", "php", "composer",
             ]
             .iter()
             .find(|known| **known == name)

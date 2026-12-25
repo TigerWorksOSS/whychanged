@@ -143,8 +143,11 @@ sensitive. Sanitize diagnostics before sharing them. See
 Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 `WHICHANGED_MAX_EXECUTIONS`, `WHICHANGED_MAX_TOTAL_EXECUTIONS`, and
 `WHICHANGED_RETENTION_DAYS`. Use `WHICHANGED_RUNTIMES` for a comma-separated
-list of additional supported probes. See [architecture](docs/architecture.md)
-and [local performance measurements](docs/performance.md).
+list of additional supported probes. Ruby, Bundler, .NET, PHP, and Composer
+are selected by project markers or by setting
+`WHICHANGED_RUNTIMES=ruby,bundle,dotnet,php,composer`. See
+[runtime probe details](docs/architecture.md#runtime-probes) and
+[local performance measurements](docs/performance.md).
 
 Run `whychanged retention` (or `whychanged retention --json`) to see the
 effective limits and count stored executions eligible for cleanup without

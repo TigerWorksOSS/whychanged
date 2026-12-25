@@ -4,7 +4,26 @@
 
 `run` resolves the project and current working-directory context, opens the per-user SQLite store, captures a snapshot, and then starts the requested executable directly with its argument vector. Standard input/output/error are inherited. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` to the direct child and records its resulting status. Tracking setup and storage errors are fail-open: the command still runs, and a warning explains that history was not recorded.
 
-The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Only manifest and lockfile markers select runtimes; unrelated runtimes are skipped unless listed in `WHICHANGED_RUNTIMES`.
+The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Project markers select relevant runtimes. The `WHICHANGED_RUNTIMES` setting adds probes explicitly.
+
+## Runtime probes
+
+WhyChanged selects these probes when it can fingerprint any of the listed
+project-root files.
+
+| Ecosystem | Project markers | Executables |
+| --- | --- | --- |
+| Ruby | `Gemfile`, `Gemfile.lock`, `.ruby-version` | `ruby`, `bundle` (Bundler) |
+| .NET | `global.json`, `Directory.Build.props`, `Directory.Build.targets` | `dotnet` (SDK version) |
+| PHP | `composer.json`, `composer.lock`, `.php-version` | `php`, `composer` |
+
+Use `WHICHANGED_RUNTIMES` to opt into individual executables on projects
+without these markers. For example, set `WHICHANGED_RUNTIMES=dotnet` for a
+repository with only a solution file or nested project files. Each selected
+executable is resolved on `PATH` and invoked with `--version`. A successful
+probe records the executable path and the first line of version output.
+Missing executables, failed commands, empty version lines, and timeouts are
+silently omitted. See the detected versions with `whychanged doctor`.
 
 ## Project and command identity
 
