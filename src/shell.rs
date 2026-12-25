@@ -186,31 +186,6 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         ));
     }
     let path = crate::platform::data_dir()?.join("pending").join(id);
-    // Claim the pending record before reading or saving it. `rename` is atomic
-    // within the pending directory, so only one concurrent finish can claim
-    // the source path.
-    let claimed_path = path.with_extension("finishing");
-    std::fs::rename(&path, &claimed_path)?;
-    let result = finish_claimed(&claimed_path, exit);
-    match result {
-        Ok(()) => {
-            // The execution is durable at this point. A failed cleanup must
-            // not invite a retry that would record it a second time.
-            let _ = std::fs::remove_file(claimed_path);
-            Ok(())
-        }
-        Err(error) => {
-            // Preserve retryability for failures before the execution was
-            // committed. If another record now occupies the original name,
-            // leave the claimed record for manual recovery rather than
-            // replacing it.
-            let _ = std::fs::rename(claimed_path, path);
-            Err(error)
-        }
-    }
-}
-
-fn finish_claimed(path: &std::path::Path, exit: i32) -> Result<()> {
     let meta = std::fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
@@ -224,16 +199,18 @@ fn finish_claimed(path: &std::path::Path, exit: i32) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         pending_file.custom_flags(libc::O_NOFOLLOW);
     }
-    let pending: Pending = serde_json::from_reader(pending_file.open(path)?)?;
+    let pending: Pending = serde_json::from_reader(pending_file.open(&path)?)?;
     let mut storage = match Storage::open_default() {
         Ok(storage) => storage,
         Err(error @ WhyChangedError::Key(_)) => {
+            let _ = std::fs::remove_file(&path);
             return Err(error);
         }
         Err(error) => return Err(error),
     };
     // A changed credential must not mix two keys in one snapshot record.
     if pending.key_check.as_deref() != Some(&crate::key_store::key_check(storage.key())) {
+        std::fs::remove_file(&path)?;
         return Err(WhyChangedError::Key(
             "pending capture belongs to a different key or older hook",
         ));
@@ -254,6 +231,7 @@ fn finish_claimed(path: &std::path::Path, exit: i32) -> Result<()> {
             started_at: pending.started_at,
         },
     )?;
+    std::fs::remove_file(path)?;
     Ok(())
 }
 
