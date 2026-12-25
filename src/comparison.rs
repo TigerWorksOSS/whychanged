@@ -270,6 +270,7 @@ mod tests {
             project_root: "/project".into(),
             working_directory: String::new(),
             runtimes: Default::default(),
+            runtime_diagnostics: Default::default(),
             environment: Default::default(),
             files: Default::default(),
             git: None,

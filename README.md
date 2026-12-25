@@ -145,7 +145,9 @@ Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 `WHICHANGED_RETENTION_DAYS`. Use `WHICHANGED_RUNTIMES` for a comma-separated
 list of additional supported probes. Ruby, Bundler, .NET, PHP, and Composer
 are selected by project markers or by setting
-`WHICHANGED_RUNTIMES=ruby,bundle,dotnet,php,composer`. See
+`WHICHANGED_RUNTIMES=ruby,bundle,dotnet,php,composer`. Projects can also
+enable [PHP diagnostics](docs/architecture.md#project-specific-php-diagnostics)
+for the PHP version, loaded modules, and INI configuration summary. See
 [runtime probe details](docs/architecture.md#runtime-probes) and
 [local performance measurements](docs/performance.md).
 

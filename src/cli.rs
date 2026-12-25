@@ -195,6 +195,9 @@ struct DoctorReport {
     automatic_tracking: bool,
     shell_hooks: ShellHooks,
     relevant_runtimes: std::collections::BTreeMap<String, snapshot::Runtime>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    runtime_diagnostics:
+        std::collections::BTreeMap<snapshot::DiagnosticProbe, snapshot::DiagnosticResult>,
 }
 
 pub fn dispatch(cli: Cli) -> Result<i32> {
@@ -834,9 +837,12 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
     let project = current_project().ok();
     let result = Storage::open(&data_dir);
     let mut runtimes = std::collections::BTreeMap::new();
+    let mut runtime_diagnostics = std::collections::BTreeMap::new();
     if let (Ok(storage), Some(project)) = (&result, &project) {
         storage.check()?;
-        runtimes = snapshot::capture(project, &storage.key).runtimes;
+        let state = snapshot::capture(project, &storage.key);
+        runtimes = state.runtimes;
+        runtime_diagnostics = state.runtime_diagnostics;
     }
     let report = DoctorReport {
         storage: if result.is_ok() {
@@ -855,6 +861,7 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
             .is_some_and(|p| project::automatic_enabled(&p.root)),
         shell_hooks,
         relevant_runtimes: runtimes,
+        runtime_diagnostics,
     };
     if json {
         print_json(&report)?;
@@ -903,6 +910,7 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
                 );
             }
         }
+        diagnostics::print_runtime_diagnostics(&report.runtime_diagnostics);
     }
     Ok(if report.storage == "available" { 0 } else { 1 })
 }
