@@ -25,6 +25,47 @@ probe records the executable path and the first line of version output.
 Missing executables, failed commands, empty version lines, and timeouts are
 silently omitted. See the detected versions with `whychanged doctor`.
 
+### Project-specific PHP diagnostics
+
+Create `.whychanged/runtime-probes.json` under the initialized project root
+(or the Git checkout root) to enable optional diagnostics:
+
+```json
+{
+  "probes": ["php-version", "php-modules", "php-ini"]
+}
+```
+
+| Probe | PHP argument | Fields retained |
+| --- | --- | --- |
+| `php-version` | `--version` | The PHP version token |
+| `php-modules` | `-m` | Sorted PHP and Zend module names |
+| `php-ini` | `--ini` | Whether a configuration file was loaded, whether a scan directory is configured, and the number of additional INI files parsed |
+
+Use any subset of these names. The file must be regular JSON no larger than
+4 KiB. Duplicate probe names are deduplicated. Unknown fields or probe names
+invalidate the configuration. Symlinks, oversized files, and malformed
+configuration are ignored. The probes use fixed arguments and resolve PHP
+on `PATH`. On Windows these modes accept a native `php.exe` and skip batch
+launchers. Marker-based versions and `WHICHANGED_RUNTIMES` continue to work
+independently.
+
+See current results with `whychanged doctor` and recorded results with
+`whychanged show <run-id>`. Both support `--json`, where the optional
+`runtime_diagnostics` object is keyed by probe name. Each result has a
+`status` of `version`, `modules`, or `ini` when it contains the fields above.
+`unavailable` means PHP was not found for the probe. `incomplete` means PHP
+could not be run successfully, exceeded the time or output limit, or returned
+output outside the supported format. PHP lookup checks a 1.2-second budget
+between filesystem checks. Execution has a separate 1.2-second deadline per
+mode and a 4 MiB cap per output stream. The optional modes run concurrently
+with one another and with the existing snapshot probes.
+
+The parser uses stdout and accepts LF and CRLF line endings. It retains
+only the listed fields. PHP warnings, INI paths and contents, and raw output
+are omitted. Optional probes cannot change the tracked command's exit
+status. Historical snapshots with no diagnostic entries still load.
+
 ## Project and command identity
 
 The nearest ancestor containing a regular `.git` file or directory is the Git project root; `.git` symlinks are ignored. A worktree's canonical checkout path gives it its own project identity, including linked Git worktrees. In a non-Git folder, `init` creates `.whychanged/project` without following marker-directory or marker-file symlinks; nested directories find the nearest valid marker. Project IDs are deterministic hashes of canonical root paths, while command and working-directory identities are keyed fingerprints.
@@ -51,7 +92,7 @@ The random fingerprint key is stored beside the database in the application data
 
 ## Platform boundary and performance
 
-Application data paths and Unix file permissions live in `platform`. Runtime discovery uses `PATH` and direct process invocation rather than building a shell command string. On Windows, Rust may route `.cmd` and `.bat` files through `cmd.exe`; argument parsing for those launchers is platform-specific and remains unverified. Git root discovery uses `.git` metadata, including worktree `.git` files. Git status disables fsmonitor and optional index writes. Snapshot file checks inspect only a fixed root-level allowlist and cap reads at 4 MiB. Probe time is bounded; child command execution is never wrapped in that probe timeout.
+Application data paths and Unix file permissions live in `platform`. Runtime discovery uses `PATH` and direct process invocation rather than building a shell command string. On Windows, Rust may route `.cmd` and `.bat` files through `cmd.exe`; argument parsing for those launchers is platform-specific and remains unverified. Git root discovery uses `.git` metadata, including worktree `.git` files. Git status disables fsmonitor and optional index writes. Snapshot file checks inspect a fixed allowlist of project-relative files and cap reads at 4 MiB. Probe time is bounded; child command execution is never wrapped in that probe timeout.
 
 The local measurement example records startup, collection, comparison, SQLite work, tracked-command overhead, and executable size. Current measurements and their conditions are in [performance.md](performance.md). They are local observations and do not establish cross-platform or CI performance.
 

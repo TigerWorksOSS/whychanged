@@ -2281,6 +2281,7 @@ fn timeline_filters_retained_history_before_limiting_results() {
         project_root: "project".into(),
         working_directory: "project".into(),
         runtimes: Default::default(),
+        runtime_diagnostics: Default::default(),
         environment: Default::default(),
         files: Default::default(),
         git: None,
