@@ -687,7 +687,10 @@ fn concurrent_shell_finish_records_one_execution_per_pending_id() {
             .collect::<Vec<_>>()
     });
     assert_eq!(
-        finishes.iter().filter(|finish| finish.status.success()).count(),
+        finishes
+            .iter()
+            .filter(|finish| finish.status.success())
+            .count(),
         1,
         "only one concurrent finish should claim a pending ID"
     );
