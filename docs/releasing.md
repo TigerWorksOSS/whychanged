@@ -42,6 +42,17 @@ upgrading, and uninstalling with Scoop.
 
 ## Security and operations
 
+The `Distribution health` workflow in this repository checks the latest stable
+GitHub Release against crates.io, the Homebrew tap, the Scoop bucket, and the
+website once a day. It also downloads each release archive and compares its
+SHA-256 with the published checksum and package manifests. A mismatch inside
+the first 72 hours is reported in the Actions summary while downstream package
+updates are given time to land. Persistent mismatches create or update one
+tracking issue; a fully successful check closes that monitor-created issue.
+Network or API failures are reported as an incomplete check and do not create
+or close issues. The workflow can also be run with **Actions → Distribution
+health → Run workflow**.
+
 The workflow only runs for version-shaped tags, uses a read-only token for
 build jobs, grants `contents: write` only to the final release job, and uses
 the built-in `GITHUB_TOKEN`. It has no third-party release service or stored
