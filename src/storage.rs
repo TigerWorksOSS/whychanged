@@ -642,6 +642,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -668,6 +669,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -818,6 +820,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -967,6 +970,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -1025,6 +1029,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -1083,6 +1088,7 @@ mod tests {
                 working_directory: String::new(),
                 runtimes: Default::default(),
                 environment: Default::default(),
+                path: None,
                 files,
                 git: None,
             }
@@ -1135,6 +1141,7 @@ mod tests {
             working_directory: String::new(),
             runtimes: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };

@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{privacy, project::Project};
 
+const MAX_PATH_ENTRIES: usize = 32;
+const MAX_PATH_DISPLAY_CHARS: usize = 256;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -43,6 +45,68 @@ const CONFIG_FILES: &[&str] = &[
 pub struct Runtime {
     pub version: String,
     pub executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_entry: Option<PathEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathEntry {
+    pub position: usize,
+    pub directory: String,
+    pub truncated: bool,
+    pub lossy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathSnapshot {
+    pub entries: Vec<PathEntry>,
+    pub truncated: bool,
+    // Match duplicates and non-UTF-8 entries using their original bytes.
+    pub(crate) fingerprints: Vec<String>,
+}
+
+impl PathEntry {
+    fn new(index: usize, directory: &Path) -> Self {
+        let (display, truncated) = path_display(&directory.to_string_lossy());
+        Self {
+            position: index + 1,
+            directory: display,
+            truncated,
+            lossy: directory.to_str().is_none(),
+        }
+    }
+}
+
+pub(crate) fn path_display(value: &str) -> (String, bool) {
+    let mut chars = value.chars();
+    let mut display: String = chars.by_ref().take(MAX_PATH_DISPLAY_CHARS).collect();
+    let truncated = chars.next().is_some();
+    if truncated {
+        display.push('…');
+    }
+    (display, truncated)
+}
+
+fn capture_path(path: Option<&std::ffi::OsStr>, key: &[u8; 32]) -> PathSnapshot {
+    let mut snapshot = PathSnapshot {
+        entries: Vec::new(),
+        fingerprints: Vec::new(),
+        truncated: false,
+    };
+    if let Some(path) = path {
+        for (index, directory) in std::env::split_paths(path).enumerate() {
+            if index == MAX_PATH_ENTRIES {
+                snapshot.truncated = true;
+                break;
+            }
+            snapshot.fingerprints.push(privacy::fingerprint(
+                key,
+                directory.as_os_str().as_encoded_bytes(),
+            ));
+            snapshot.entries.push(PathEntry::new(index, &directory));
+        }
+    }
+    snapshot
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -69,6 +133,8 @@ pub struct SnapshotState {
     pub working_directory: String,
     pub runtimes: BTreeMap<String, Runtime>,
     pub environment: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathSnapshot>,
     pub files: BTreeMap<String, String>,
     pub git: Option<GitState>,
 }
@@ -102,6 +168,7 @@ fn capture_with_child_signal_mask(
     let files = file_fingerprints(&project.root, key);
     let relevant = relevant_runtimes(&project.root, &files);
     let environment = privacy::selected_env_fingerprints(key);
+    let path = capture_path(std::env::var_os("PATH").as_deref(), key);
     let (runtimes, git) = std::thread::scope(|scope| {
         let runtime_mask = child_signal_mask;
         let git_mask = child_signal_mask;
@@ -120,6 +187,7 @@ fn capture_with_child_signal_mask(
         working_directory: project.relative_cwd.to_string_lossy().into_owned(),
         runtimes,
         environment,
+        path: Some(path),
         files,
         git,
     }
@@ -257,7 +325,7 @@ fn probe_runtime_with_mask(
     name: &str,
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<(String, Runtime)> {
-    let path = find_executable(name)?;
+    let (path, index, directory) = resolve_executable(name)?;
     let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
     let version = String::from_utf8_lossy(&output)
         .lines()
@@ -273,12 +341,17 @@ fn probe_runtime_with_mask(
             Runtime {
                 version,
                 executable: path.to_string_lossy().into_owned(),
+                path_entry: Some(PathEntry::new(index, &directory)),
             },
         ))
     }
 }
 
 fn find_executable(name: &str) -> Option<PathBuf> {
+    resolve_executable(name).map(|(path, _, _)| path)
+}
+
+fn resolve_executable(name: &str) -> Option<(PathBuf, usize, PathBuf)> {
     let path = std::env::var_os("PATH")?;
     #[cfg(windows)]
     let suffixes: Vec<String> = std::env::var("PATHEXT")
@@ -288,9 +361,14 @@ fn find_executable(name: &str) -> Option<PathBuf> {
         .collect();
     #[cfg(not(windows))]
     let suffixes = vec![String::new()];
-    for directory in std::env::split_paths(&path) {
+    for (index, directory) in std::env::split_paths(&path).enumerate() {
+        let search_directory = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &directory
+        };
         for suffix in &suffixes {
-            let candidate = directory.join(format!("{name}{suffix}"));
+            let candidate = search_directory.join(format!("{name}{suffix}"));
             if candidate.is_file() {
                 #[cfg(unix)]
                 {
@@ -299,7 +377,7 @@ fn find_executable(name: &str) -> Option<PathBuf> {
                         continue;
                     }
                 }
-                return Some(candidate);
+                return Some((candidate, index, directory));
             }
         }
     }

@@ -2414,6 +2414,7 @@ fn timeline_filters_retained_history_before_limiting_results() {
         working_directory: "project".into(),
         runtimes: Default::default(),
         environment: Default::default(),
+        path: None,
         files: Default::default(),
         git: None,
     };
@@ -2604,4 +2605,237 @@ fn project_tracking_commands_are_visible_and_apply_after_shell_validation() {
     fs::remove_file(config).unwrap();
     assert!(invoke(data.path(), root, &["enable"]).status.success());
     assert!(check(b"cargo test").status.success());
+}
+
+#[test]
+fn path_shadowing_reports_same_version_winners_and_reorder() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let first = scratch.path().join("first");
+    let second = scratch.path().join("second");
+    for directory in [&project, &first, &second] {
+        fs::create_dir(directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    let (shell, shell_args, executable) = {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::write(
+            first.join("node"),
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo v20.0.0; exit 0; fi\ncase \"$0\" in */first/node) exit 0 ;; *) exit 1 ;; esac\n",
+        )
+        .unwrap();
+        fs::set_permissions(first.join("node"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::copy(first.join("node"), second.join("node")).unwrap();
+        (
+            std::path::PathBuf::from("/bin/sh"),
+            ["-c", "test -z \"$WC_TEST_FORCE_FAILURE\" && node"],
+            "node",
+        )
+    };
+
+    #[cfg(windows)]
+    let (shell, shell_args, executable) = {
+        // Use a native PE executable with an uppercase name and .COM suffix.
+        // The .EXE decoy tests PATHEXT priority within each directory.
+        let source = scratch.path().join("node.rs");
+        fs::write(
+            &source,
+            r#"fn main() {
+                if std::env::args().nth(1).as_deref() == Some("--version") {
+                    println!("v20.0.0");
+                    return;
+                }
+                let exe = std::env::current_exe().unwrap();
+                if exe.parent().unwrap().file_name().unwrap() != "first" {
+                    std::process::exit(1);
+                }
+            }"#,
+        )
+        .unwrap();
+        let built = scratch.path().join("node.exe");
+        let output = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+            .arg(source)
+            .arg("-o")
+            .arg(&built)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        for directory in [&first, &second] {
+            fs::copy(&built, directory.join("NODE.COM")).unwrap();
+            fs::copy(env!("CARGO_BIN_EXE_whychanged"), directory.join("NODE.EXE")).unwrap();
+        }
+        (
+            std::path::PathBuf::from(std::env::var_os("COMSPEC").unwrap()),
+            [
+                "/D",
+                "/C",
+                "if defined WC_TEST_FORCE_FAILURE (exit /b 1) else (node)",
+            ],
+            "node.COM",
+        )
+    };
+
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_whychanged"));
+        command
+            .current_dir(&project)
+            .env("WHICHANGED_DATA_DIR", scratch.path().join("data"))
+            .env("WHICHANGED_RUNTIMES", "node")
+            .env("PATHEXT", ".COM;.EXE")
+            .env_remove("WC_TEST_FORCE_FAILURE");
+        command
+    };
+    let init = command().arg("init").output().unwrap();
+    assert!(init.status.success(), "{init:?}");
+    let record = |directories, force_failure| {
+        let mut run = command();
+        run.env("PATH", std::env::join_paths(directories).unwrap())
+            .args(["run", "--"])
+            .arg(&shell)
+            .args(shell_args);
+        if force_failure {
+            run.env("WC_TEST_FORCE_FAILURE", "1");
+        }
+        run.output().unwrap()
+    };
+    let baseline = record([&first, &second], false);
+    assert!(baseline.status.success(), "{baseline:?}");
+    let json = |args: &[&str]| -> serde_json::Value {
+        let output = command().args(args).arg("--json").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+
+    let unchanged = record([&first, &second], true);
+    assert_eq!(unchanged.status.code(), Some(1), "{unchanged:?}");
+    assert_eq!(json(&["diff"])["changes"], serde_json::json!([]));
+    let quiet = command().arg("diff").output().unwrap();
+    assert!(
+        String::from_utf8(quiet.stdout)
+            .unwrap()
+            .contains("No environment changes")
+    );
+
+    let swapped = record([&second, &first], false);
+    assert_eq!(swapped.status.code(), Some(1), "{swapped:?}");
+    let report = json(&["diff"]);
+    assert_eq!(json(&["compare", "1", "3"])["changes"], report["changes"]);
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{report}");
+    let runtime = &changes[0];
+    assert_eq!(runtime["category"], "runtime");
+    assert_eq!(runtime["item"], "node (executable location changed)");
+    assert_eq!(runtime["before"], "v20.0.0");
+    assert_eq!(runtime["after"], "v20.0.0");
+    let path = &changes[1];
+    assert_eq!(path["item"], "PATH");
+    let details = &path["details"];
+    assert_eq!(details["added"], serde_json::json!([]));
+    assert_eq!(details["removed"], serde_json::json!([]));
+    assert_eq!(details["reordered"].as_array().unwrap().len(), 2);
+
+    let diff = command().arg("diff").output().unwrap();
+    assert!(diff.status.success(), "{diff:?}");
+    let text = String::from_utf8(diff.stdout).unwrap();
+    for (side, directory, run_id) in [("before", &first, "1"), ("after", &second, "3")] {
+        let winner = directory.join(executable);
+        let entry = directory.to_str().unwrap();
+        assert_eq!(runtime["details"][side]["path"], winner.to_str().unwrap());
+        assert_eq!(runtime["details"][side]["path_entry"]["directory"], entry);
+        assert_eq!(runtime["details"][side]["path_entry"]["position"], 1);
+        assert!(
+            text.contains(&format!("{} via PATH #1 {entry}", winner.display())),
+            "{text}"
+        );
+
+        let show = json(&["show", run_id]);
+        let recorded = &show["snapshot"]["state"]["runtimes"]["node"];
+        assert_eq!(recorded["executable"], winner.to_str().unwrap());
+        assert_eq!(recorded["path_entry"]["position"], 1);
+    }
+    assert!(text.contains(&format!("Reordered #2 -> #1 {}", second.display())));
+    assert!(text.contains(&format!("Reordered #1 -> #2 {}", first.display())));
+    assert_eq!(
+        details["reordered"][0]["entry"]["directory"],
+        second.to_str().unwrap()
+    );
+    assert_eq!(details["reordered"][0]["entry"]["position"], 1);
+    assert_eq!(details["reordered"][0]["previous_position"], 2);
+    assert_eq!(
+        details["reordered"][1]["entry"]["directory"],
+        first.to_str().unwrap()
+    );
+    assert_eq!(details["reordered"][1]["entry"]["position"], 2);
+    assert_eq!(details["reordered"][1]["previous_position"], 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn path_details_escape_controls_and_mark_incomplete_coverage() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_whychanged"));
+        command
+            .current_dir(scratch.path())
+            .env("WHICHANGED_DATA_DIR", scratch.path().join("data"));
+        command
+    };
+    assert!(command().arg("init").output().unwrap().status.success());
+
+    let odd = Path::new(OsStr::from_bytes(b"/path\x1b[31m\n\xff"));
+    let long = format!("/{}", "x".repeat(300));
+    let run = |path, fail| {
+        let mut cmd = command();
+        cmd.env("PATH", path)
+            .args(["run", "--", "/bin/sh", "-c", "test -z \"$WC_TEST_FAIL\""])
+            .env_remove("WC_TEST_FAIL");
+        if fail {
+            cmd.env("WC_TEST_FAIL", "1");
+        }
+        cmd.output().unwrap()
+    };
+    let before = std::env::join_paths([Path::new("/stable"), odd, odd]).unwrap();
+    let after = std::env::join_paths([odd, Path::new("/stable"), Path::new(&long)]).unwrap();
+    assert!(run(before, false).status.success());
+    assert_eq!(run(after, true).status.code(), Some(1));
+    let diff_json = || {
+        let output = command().args(["diff", "--json"]).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let diff = diff_json();
+    let details = &diff["changes"][0]["details"];
+    assert_eq!(details["before_coverage"], "complete");
+    assert_eq!(details["removed"][0]["position"], 3);
+    assert_eq!(
+        details["removed"][0]["directory"],
+        "/path\\u{001B}[31m\\u{000A}�"
+    );
+    assert_eq!(details["removed"][0]["lossy"], true);
+    assert_eq!(details["added"][0]["position"], 3);
+    assert_eq!(details["added"][0]["truncated"], true);
+    assert_eq!(details["reordered"].as_array().unwrap().len(), 2);
+    let text = command().arg("diff").output().unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("Removed #3 /path\\u{001B}[31m\\u{000A}� [non-Unicode]"));
+    assert!(!text.contains('\x1b'));
+
+    let oversized = std::env::join_paths(std::iter::repeat_n("/stable", 33)).unwrap();
+    assert_eq!(run(oversized, true).status.code(), Some(1));
+    let diff = diff_json();
+    assert_eq!(diff["changes"][0]["details"]["after_coverage"], "truncated");
+    assert_eq!(
+        diff["changes"][0]["details"]["removed"],
+        serde_json::json!([])
+    );
+    let text = command().arg("diff").output().unwrap();
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .contains("PATH coverage is incomplete")
+    );
 }
