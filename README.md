@@ -135,10 +135,24 @@ watchers answer which filesystem events happened between runs.
   directly, leaves terminal output visible, and returns the child's exit
   status. If tracking fails, it still launches the command.
 
-WhyChanged needs no account or telemetry service. File contents, raw
-environment values, command arguments, and command output stay out of its
-stored history. Paths, Git refs, versions, and other metadata can still be
-sensitive. Sanitize diagnostics before sharing them. See
+Use `whychanged diff` to see which PATH entries were added, removed, or
+reordered between runs. Runtime changes include the previous and current
+executable paths and the PATH entries that resolved them, even when both
+executables report the same version. Use `whychanged show <run-id>` to see
+the recorded entries and `whychanged doctor` to check current runtime
+resolution for an initialized project. Use `whychanged compare <before-id>
+<after-id>` to compare any two retained runs. These commands support `--json`.
+Entry positions start at 1. Comparisons keep duplicate occurrences in order
+and distinguish relative reordering from positions shifting after an insertion
+or removal. Snapshots keep up to 32 entries, with 256 characters per displayed
+entry. For a changed PATH, diff reports incomplete coverage if an entry list was
+capped or an older snapshot has no entries. An empty entry is displayed
+as `.`, and the executable location includes the working directory.
+
+WhyChanged needs no account or telemetry service. File contents, environment
+values other than bounded PATH metadata, command arguments, and command
+output stay out of its stored history. Paths, Git refs, versions, and other
+metadata can still be sensitive. Sanitize diagnostics before sharing them. See
 [security and privacy details](SECURITY.md).
 
 New installations use the system credential store for the fingerprint key.

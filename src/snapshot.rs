@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{privacy, project::Project};
 
+const MAX_PATH_ENTRIES: usize = 32;
+const MAX_PATH_DISPLAY_CHARS: usize = 256;
 const MAX_INPUT_CONFIG_BYTES: u64 = 16 * 1024;
 const MAX_ADDITIONAL_FILES: usize = 32;
 const MAX_ADDITIONAL_ENVIRONMENT: usize = 64;
@@ -100,6 +102,75 @@ fn is_snapshot_file_path(name: &str) -> bool {
 pub struct Runtime {
     pub version: String,
     pub executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_entry: Option<PathEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathEntry {
+    pub position: usize,
+    pub directory: String,
+    pub truncated: bool,
+    pub lossy: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathSnapshot {
+    pub entries: Vec<PathEntry>,
+    pub truncated: bool,
+    // Match duplicates and non-UTF-8 entries using their original bytes.
+    pub(crate) fingerprints: Vec<String>,
+}
+
+impl PathEntry {
+    fn new(index: usize, directory: &Path) -> Self {
+        let display = if directory.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            directory.to_string_lossy()
+        };
+        let (display, truncated) = path_display(&display);
+        Self {
+            position: index + 1,
+            directory: display,
+            truncated,
+            lossy: directory.to_str().is_none(),
+        }
+    }
+}
+
+pub(crate) fn path_display(value: &str) -> (String, bool) {
+    let mut chars = value.chars();
+    let mut display: String = chars.by_ref().take(MAX_PATH_DISPLAY_CHARS).collect();
+    let truncated = chars.next().is_some();
+    if truncated {
+        display.push('…');
+    }
+    (display, truncated)
+}
+
+fn capture_path(path: Option<&std::ffi::OsStr>, key: &[u8; 32]) -> PathSnapshot {
+    let mut snapshot = PathSnapshot {
+        entries: Vec::new(),
+        fingerprints: Vec::new(),
+        truncated: false,
+    };
+    if let Some(path) = path {
+        for (index, directory) in std::env::split_paths(path).enumerate() {
+            if index == MAX_PATH_ENTRIES {
+                snapshot.truncated = true;
+                break;
+            }
+            snapshot.fingerprints.push(privacy::fingerprint(
+                key,
+                directory.as_os_str().as_encoded_bytes(),
+            ));
+            snapshot.entries.push(PathEntry::new(index, &directory));
+        }
+    }
+    snapshot
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -171,6 +242,8 @@ pub struct SnapshotState {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub runtime_diagnostics: BTreeMap<DiagnosticProbe, DiagnosticResult>,
     pub environment: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathSnapshot>,
     pub files: BTreeMap<String, String>,
     pub git: Option<GitState>,
 }
@@ -205,11 +278,13 @@ fn capture_with_child_signal_mask(
     let files = file_fingerprints(&project.root, key, &inputs.files);
     let relevant = relevant_runtimes(&project.root, &files);
     let environment = privacy::selected_env_fingerprints_with_inputs(key, &inputs.environment);
+    let path = capture_path(std::env::var_os("PATH").as_deref(), key);
     let configured = configured_diagnostics(&project.root);
     let (runtimes, runtime_diagnostics, git) = std::thread::scope(|scope| {
         let runtime_mask = child_signal_mask;
         let git_mask = child_signal_mask;
-        let runtime_probes = scope.spawn(move || probe_runtimes_with_mask(&relevant, runtime_mask));
+        let runtime_probes =
+            scope.spawn(move || probe_runtimes_with_mask(&relevant, key, runtime_mask));
         let diagnostics = scope.spawn(move || {
             std::thread::scope(|scope| {
                 configured
@@ -244,6 +319,7 @@ fn capture_with_child_signal_mask(
         runtimes,
         runtime_diagnostics,
         environment,
+        path: Some(path),
         files,
         git,
     }
@@ -367,11 +443,12 @@ fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'sta
 
 #[cfg(test)]
 fn probe_runtimes(names: &[&str]) -> BTreeMap<String, Runtime> {
-    probe_runtimes_with_mask(names, None)
+    probe_runtimes_with_mask(names, &[0; 32], None)
 }
 
 fn probe_runtimes_with_mask(
     names: &[&str],
+    key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> BTreeMap<String, Runtime> {
     let mut result = BTreeMap::new();
@@ -382,7 +459,7 @@ fn probe_runtimes_with_mask(
                 .map(|name| {
                     let name = *name;
                     let child_mask = child_signal_mask;
-                    scope.spawn(move || probe_runtime_with_mask(name, child_mask))
+                    scope.spawn(move || probe_runtime_with_mask(name, key, child_mask))
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -398,10 +475,12 @@ fn probe_runtimes_with_mask(
 
 fn probe_runtime_with_mask(
     name: &str,
+    key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<(String, Runtime)> {
-    let path = find_executable(name)?;
+    let (path, index, directory) = resolve_executable(name, false)?;
     let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
+    let path = std::path::absolute(path).ok()?;
     let version = String::from_utf8_lossy(&output)
         .lines()
         .next()
@@ -416,6 +495,11 @@ fn probe_runtime_with_mask(
             Runtime {
                 version,
                 executable: path.to_string_lossy().into_owned(),
+                executable_fingerprint: Some(privacy::fingerprint(
+                    key,
+                    path.as_os_str().as_encoded_bytes(),
+                )),
+                path_entry: Some(PathEntry::new(index, &directory)),
             },
         ))
     }
@@ -560,6 +644,10 @@ fn find_executable(name: &str) -> Option<PathBuf> {
 }
 
 fn find_executable_with_policy(name: &str, direct_only: bool) -> Option<PathBuf> {
+    resolve_executable(name, direct_only).map(|(path, _, _)| path)
+}
+
+fn resolve_executable(name: &str, direct_only: bool) -> Option<(PathBuf, usize, PathBuf)> {
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let path = std::env::var_os("PATH")?;
     #[cfg(windows)]
@@ -569,8 +657,13 @@ fn find_executable_with_policy(name: &str, direct_only: bool) -> Option<PathBuf>
         .map(str::to_owned)
         .collect();
     #[cfg(not(windows))]
-    let suffixes = [""];
-    for directory in std::env::split_paths(&path) {
+    let suffixes = vec![String::new()];
+    for (index, directory) in std::env::split_paths(&path).enumerate() {
+        let search_directory = if directory.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &directory
+        };
         for suffix in &suffixes {
             if direct_only && Instant::now() >= deadline {
                 return None;
@@ -579,17 +672,21 @@ fn find_executable_with_policy(name: &str, direct_only: bool) -> Option<PathBuf>
             if direct_only && !suffix.eq_ignore_ascii_case(".exe") {
                 continue;
             }
-            let candidate = directory.join(format!("{name}{suffix}"));
-            if candidate.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if candidate.metadata().ok()?.permissions().mode() & 0o111 == 0 {
-                        continue;
-                    }
-                }
-                return Some(candidate);
+            let candidate = search_directory.join(format!("{name}{suffix}"));
+            let Ok(metadata) = candidate.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    continue;
+                }
+            }
+            return Some((candidate, index, directory));
         }
     }
     None

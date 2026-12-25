@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{privacy::environment_fingerprint_format, snapshot::SnapshotState};
+use crate::{
+    privacy::environment_fingerprint_format,
+    snapshot::{PathEntry, PathSnapshot, Runtime, SnapshotState, path_display},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Change {
@@ -10,6 +13,146 @@ pub struct Change {
     pub item: String,
     pub before: Option<String>,
     pub after: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ChangeDetails>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChangeDetails {
+    RuntimeResolution {
+        before: Option<Executable>,
+        after: Option<Executable>,
+    },
+    Path {
+        before_coverage: PathCoverage,
+        after_coverage: PathCoverage,
+        added: Vec<PathEntry>,
+        removed: Vec<PathEntry>,
+        reordered: Vec<PathMove>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Executable {
+    pub path: String,
+    pub truncated: bool,
+    pub path_entry: Option<PathEntry>,
+}
+
+impl From<&Runtime> for Executable {
+    fn from(runtime: &Runtime) -> Self {
+        let (path, truncated) = path_display(&runtime.executable);
+        Self {
+            path,
+            truncated,
+            path_entry: runtime.path_entry.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PathCoverage {
+    Complete,
+    Truncated,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PathMove {
+    pub entry: PathEntry,
+    pub previous_position: usize,
+}
+
+fn path_changes(before: &SnapshotState, after: &SnapshotState) -> ChangeDetails {
+    let coverage = |state: &SnapshotState| match &state.path {
+        None => PathCoverage::Unavailable,
+        Some(path) if path.truncated => PathCoverage::Truncated,
+        Some(_) => PathCoverage::Complete,
+    };
+    let before_coverage = coverage(before);
+    let after_coverage = coverage(after);
+    let (mut added, mut removed, mut reordered) = (Vec::new(), Vec::new(), Vec::new());
+    if let (
+        Some(
+            old @ PathSnapshot {
+                truncated: false, ..
+            },
+        ),
+        Some(
+            new @ PathSnapshot {
+                truncated: false, ..
+            },
+        ),
+    ) = (&before.path, &after.path)
+    {
+        // Pair duplicate entries in occurrence order. Compare the relative
+        // ranks of matched entries so insertions and removals aren't moves.
+        let mut unmatched: Vec<_> = old.fingerprints.iter().map(Some).collect();
+        let mut matched = Vec::new();
+        for (index, fingerprint) in new.fingerprints.iter().enumerate() {
+            if let Some(previous) = unmatched
+                .iter()
+                .position(|entry| *entry == Some(fingerprint))
+            {
+                unmatched[previous] = None;
+                matched.push((previous, index));
+            } else {
+                added.push(new.entries[index].clone());
+            }
+        }
+        let mut old_order: Vec<_> = matched.iter().map(|&(previous, _)| previous).collect();
+        old_order.sort_unstable();
+        for ((previous, index), old_rank) in matched.into_iter().zip(old_order) {
+            if previous != old_rank {
+                reordered.push(PathMove {
+                    entry: new.entries[index].clone(),
+                    previous_position: previous + 1,
+                });
+            }
+        }
+        removed.extend(
+            old.entries
+                .iter()
+                .zip(unmatched)
+                .filter_map(|(entry, unmatched)| unmatched.map(|_| entry.clone())),
+        );
+    }
+    ChangeDetails::Path {
+        before_coverage,
+        after_coverage,
+        added,
+        removed,
+        reordered,
+    }
+}
+
+fn executable_changed(
+    old: &Runtime,
+    before: &SnapshotState,
+    new: &Runtime,
+    after: &SnapshotState,
+) -> bool {
+    use std::path::Path;
+
+    if let (Some(old_id), Some(new_id)) = (&old.executable_fingerprint, &new.executable_fingerprint)
+    {
+        return old_id != new_id;
+    }
+
+    // Older records use relative paths for relative PATH components.
+    let location = |runtime: &Runtime, state: &SnapshotState| {
+        let path = Path::new(&runtime.executable);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            Path::new(&state.project_root)
+                .join(&state.working_directory)
+                .join(path)
+        }
+    };
+    location(old, before) != location(new, after)
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -66,32 +209,25 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         .chain(after.runtimes.keys())
         .collect();
     for key in runtime_keys {
-        match (before.runtimes.get(key), after.runtimes.get(key)) {
-            (None, Some(runtime)) => changes.push(Change {
+        let (old, new) = (before.runtimes.get(key), after.runtimes.get(key));
+        let location_changed = matches!((old, new), (Some(old), Some(new)) if executable_changed(old, before, new, after));
+        let before_version = old.map(|runtime| runtime.version.clone());
+        let after_version = new.map(|runtime| runtime.version.clone());
+        if location_changed || before_version != after_version {
+            changes.push(Change {
                 category: "runtime".into(),
-                item: key.clone(),
-                before: None,
-                after: Some(runtime.version.clone()),
-            }),
-            (Some(runtime), None) => changes.push(Change {
-                category: "runtime".into(),
-                item: key.clone(),
-                before: Some(runtime.version.clone()),
-                after: None,
-            }),
-            (Some(old), Some(new)) if old != new => {
-                changes.push(Change {
-                    category: "runtime".into(),
-                    item: if old.executable != new.executable {
-                        format!("{key} (executable location changed)")
-                    } else {
-                        key.clone()
-                    },
-                    before: Some(old.version.clone()),
-                    after: Some(new.version.clone()),
-                });
-            }
-            _ => {}
+                item: if location_changed {
+                    format!("{key} (executable location changed)")
+                } else {
+                    key.clone()
+                },
+                before: before_version,
+                after: after_version,
+                details: Some(ChangeDetails::RuntimeResolution {
+                    before: old.map(Executable::from),
+                    after: new.map(Executable::from),
+                }),
+            });
         }
     }
     compare_map(
@@ -111,6 +247,13 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                 .then(|| "fingerprint changed".into())
         },
     );
+
+    if let Some(change) = changes
+        .iter_mut()
+        .find(|change| change.category == "environment" && change.item == "PATH")
+    {
+        change.details = Some(path_changes(before, after));
+    }
 
     if let (Some(old), Some(new)) = (&before.git, &after.git) {
         add_if_changed(
@@ -164,6 +307,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                 item: "possible working tree change".into(),
                 before: None,
                 after: Some("file metadata changed while content was unavailable".into()),
+                details: None,
             });
         }
         if old.clean != new.clean || old_status != new_status || content_changed {
@@ -172,6 +316,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
                 item: "working tree".into(),
                 before: Some(if old.clean { "clean" } else { "modified" }.into()),
                 after: Some(if new.clean { "clean" } else { "modified" }.into()),
+                details: None,
             });
         }
     }
@@ -217,12 +362,14 @@ fn compare_map<T, F>(
                 item: key.clone(),
                 before: None,
                 after: Some("added".into()),
+                details: None,
             }),
             (Some(_), None) => changes.push(Change {
                 category: category.into(),
                 item: key.clone(),
                 before: Some("present".into()),
                 after: None,
+                details: None,
             }),
             (Some(old), Some(new)) => {
                 if old != new {
@@ -232,6 +379,7 @@ fn compare_map<T, F>(
                             item: key.clone(),
                             before: Some("previous".into()),
                             after: Some(detail),
+                            details: None,
                         });
                     }
                 }
@@ -254,6 +402,7 @@ fn add_if_changed(
             item: item.into(),
             before,
             after,
+            details: None,
         });
     }
 }
@@ -272,9 +421,83 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn executable_identity_matches_legacy_relative_paths_and_distinguishes_native_bytes() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let state = empty();
+        let legacy = Runtime {
+            version: "v20".into(),
+            executable: "node".into(),
+            executable_fingerprint: None,
+            path_entry: None,
+        };
+        let mut current = legacy.clone();
+        current.executable = "/project/node".into();
+        current.executable_fingerprint =
+            Some(crate::privacy::fingerprint(&[0; 32], b"/project/node"));
+        assert!(!executable_changed(&legacy, &state, &current, &state));
+        let mut dotted = legacy;
+        dotted.executable = "./node".into();
+        assert!(!executable_changed(&dotted, &state, &current, &state));
+
+        let runtime = |bytes| Runtime {
+            executable: OsStr::from_bytes(bytes).to_string_lossy().into_owned(),
+            executable_fingerprint: Some(crate::privacy::fingerprint(&[0; 32], bytes)),
+            ..current.clone()
+        };
+        let first = runtime(b"/opt/\xff/node");
+        let second = runtime(b"/opt/\xfe/node");
+        assert_eq!(first.executable, second.executable);
+        assert!(executable_changed(&first, &state, &second, &state));
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_runtime_and_path_fingerprint_comparisons() {
+        let mut original = empty();
+        original.environment.insert("PATH".into(), "old".into());
+        original.runtimes.insert(
+            "node".into(),
+            Runtime {
+                version: "v20".into(),
+                executable: "/old/node".into(),
+                executable_fingerprint: None,
+                path_entry: None,
+            },
+        );
+        let serialized = serde_json::to_value(&original).unwrap();
+        assert!(serialized.get("path").is_none());
+        assert!(serialized["runtimes"]["node"].get("path_entry").is_none());
+        let legacy: SnapshotState = serde_json::from_value(serialized).unwrap();
+        assert_eq!(legacy, original);
+        assert!(compare(&legacy, &original).is_empty());
+
+        let mut current = original;
+        current.environment.insert("PATH".into(), "new".into());
+        current.path = Some(PathSnapshot {
+            entries: vec![],
+            fingerprints: vec![],
+            truncated: false,
+        });
+        current.runtimes.get_mut("node").unwrap().executable = "/new/node".into();
+        let changes = compare(&legacy, &current);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].item, "node (executable location changed)");
+        assert_eq!(changes[0].before, changes[0].after);
+        assert!(matches!(
+            &changes[1].details,
+            Some(ChangeDetails::Path {
+                before_coverage: PathCoverage::Unavailable,
+                after_coverage: PathCoverage::Complete,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -285,6 +508,8 @@ mod tests {
             Runtime {
                 version: "v22".into(),
                 executable: "/a/node".into(),
+                executable_fingerprint: None,
+                path_entry: None,
             },
         );
         old.environment
@@ -308,6 +533,8 @@ mod tests {
             Runtime {
                 version: "v24".into(),
                 executable: "/b/node".into(),
+                executable_fingerprint: None,
+                path_entry: None,
             },
         );
         new.environment.remove("PATH");

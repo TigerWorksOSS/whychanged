@@ -1,8 +1,8 @@
 use std::{collections::BTreeMap, io::IsTerminal};
 
 use crate::{
-    comparison::{Change, ComparisonOutcome},
-    snapshot,
+    comparison::{Change, ChangeDetails, ComparisonOutcome, Executable, PathCoverage},
+    snapshot::{self, PathEntry},
     storage::StoredExecution,
 };
 
@@ -84,7 +84,11 @@ pub(crate) fn print_comparison_changes(changes: &[Change]) {
         for change in group {
             let before_after = match (&change.before, &change.after) {
                 (Some(before), Some(after)) if change.category == "runtime" => {
-                    format!("{} -> {}", shorten(before, 28), shorten(after, 28))
+                    if before == after {
+                        shorten(before, 28)
+                    } else {
+                        format!("{} -> {}", shorten(before, 28), shorten(after, 28))
+                    }
                 }
                 (Some(_), None) => "removed".to_owned(),
                 (None, Some(_)) => "added".to_owned(),
@@ -96,9 +100,12 @@ pub(crate) fn print_comparison_changes(changes: &[Change]) {
             };
             println!(
                 "  {:<24} {}",
-                shorten(&change.item, 24),
+                shorten(&change.item, 64),
                 shorten(&before_after, 52)
             );
+            if let Some(details) = &change.details {
+                print_change_details(details);
+            }
         }
     }
     println!(
@@ -106,6 +113,80 @@ pub(crate) fn print_comparison_changes(changes: &[Change]) {
         changes.len(),
         if changes.len() == 1 { "" } else { "s" }
     );
+}
+
+fn print_change_details(details: &ChangeDetails) {
+    match details {
+        ChangeDetails::RuntimeResolution { before, after } => {
+            for (label, executable) in [
+                ("Previous executable", before),
+                ("Current executable", after),
+            ] {
+                if let Some(executable) = executable {
+                    println!("    {label}: {}", format_executable(executable));
+                }
+            }
+        }
+        ChangeDetails::Path {
+            before_coverage,
+            after_coverage,
+            added,
+            removed,
+            reordered,
+        } => {
+            for (label, coverage) in [("Previous", before_coverage), ("Current", after_coverage)] {
+                match coverage {
+                    PathCoverage::Truncated => {
+                        println!("    {label} PATH coverage is incomplete (entry limit reached).")
+                    }
+                    PathCoverage::Unavailable => println!(
+                        "    {label} PATH coverage is unavailable (entries were not recorded)."
+                    ),
+                    PathCoverage::Complete => {}
+                }
+            }
+            for entry in removed {
+                println!(
+                    "    Removed #{} {}",
+                    entry.position,
+                    format_path_entry(entry)
+                );
+            }
+            for entry in added {
+                println!("    Added #{} {}", entry.position, format_path_entry(entry));
+            }
+            for moved in reordered {
+                println!(
+                    "    Reordered #{} -> #{} {}",
+                    moved.previous_position,
+                    moved.entry.position,
+                    format_path_entry(&moved.entry)
+                );
+            }
+        }
+    }
+}
+
+fn format_path_entry(entry: &PathEntry) -> String {
+    let directory = if entry.directory.is_empty() {
+        "(empty entry, current directory)".to_owned()
+    } else {
+        sanitize_text(&entry.directory)
+    };
+    let lossy = if entry.lossy { " [non-Unicode]" } else { "" };
+    format!("{directory}{lossy}")
+}
+
+pub fn format_executable(executable: &Executable) -> String {
+    let path = sanitize_text(&executable.path);
+    match &executable.path_entry {
+        Some(entry) => format!(
+            "{path} via PATH #{} {}",
+            entry.position,
+            format_path_entry(entry)
+        ),
+        None => format!("{path}, resolving PATH entry unavailable"),
+    }
 }
 
 pub fn shorten(value: &str, max_chars: usize) -> String {
@@ -197,9 +278,22 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
                 "  {}: {} ({})",
                 sanitize_text(name),
                 sanitize_text(&runtime.version),
-                sanitize_text(&runtime.executable)
+                format_executable(&Executable::from(runtime))
             );
         }
+    }
+    if let Some(path) = &state.path {
+        if !path.entries.is_empty() {
+            println!("PATH entries");
+            for entry in &path.entries {
+                println!("  #{} {}", entry.position, format_path_entry(entry));
+            }
+        }
+        if path.truncated {
+            println!("PATH coverage is incomplete (entry limit reached).");
+        }
+    } else {
+        println!("PATH entries were not recorded.");
     }
     print_runtime_diagnostics(&state.runtime_diagnostics);
     for (heading, fingerprints) in [

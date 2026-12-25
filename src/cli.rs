@@ -950,7 +950,7 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
                     "  {}: {} ({})",
                     diagnostics::shorten(&name, 18),
                     diagnostics::shorten(&runtime.version, 40),
-                    diagnostics::shorten(&runtime.executable, 60)
+                    diagnostics::format_executable(&comparison::Executable::from(&runtime))
                 );
             }
         }

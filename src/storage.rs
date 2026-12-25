@@ -687,6 +687,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -737,6 +738,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -888,6 +890,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -1038,6 +1041,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -1097,6 +1101,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
@@ -1156,6 +1161,7 @@ mod tests {
                 runtimes: Default::default(),
                 runtime_diagnostics: Default::default(),
                 environment: Default::default(),
+                path: None,
                 files,
                 git: None,
             }
@@ -1209,6 +1215,7 @@ mod tests {
             runtimes: Default::default(),
             runtime_diagnostics: Default::default(),
             environment: Default::default(),
+            path: None,
             files: Default::default(),
             git: None,
         };
