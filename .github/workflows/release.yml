@@ -28,6 +28,54 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: python3 scripts/validate_release_tag.py "$TAG"
 
+      - name: Verify tagged commit is on main
+        env:
+          TAG_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$TAG_COMMIT" FETCH_HEAD
+
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: validate-tag
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.85
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - name: Install shell test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y fish zsh
+      - name: Install shell test dependencies
+        if: runner.os == 'macOS'
+        run: brew install fish
+      - run: cargo +1.85.0 fmt --all -- --check
+      - run: cargo +1.85.0 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.85.0 test --locked --features test-key-store -- --test-threads=1
+      - run: python3 tests/test_release_artifacts.py && python3 tests/test_release_workflow.py
+
+  package:
+    name: Validate crates.io package
+    needs: validate-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust 1.85
+        run: rustup toolchain install 1.85.0 --profile minimal
+      - run: cargo +1.85.0 package --list --locked
+      - run: cargo +1.85.0 publish --dry-run --locked --registry crates-io
+
   build:
     name: Build ${{ matrix.artifact }}
     needs: validate-tag
@@ -109,7 +157,7 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [build, test, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -142,4 +190,45 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            test "$(gh release view "$TAG" --json tagName --jq .tagName)" = "$TAG"
+          else
+            gh release create "$TAG" dist/* --verify-tag --title "$TAG" --generate-notes
+          fi
+
+  publish-crate:
+    name: Publish crate with crates.io OIDC
+    needs: publish
+    if: github.repository == 'TigerWorksOSS/whychanged' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check crates.io version before authentication
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${VERSION#v}"
+          code=$(curl --silent --show-error --output "$RUNNER_TEMP/crate.json" --write-out '%{http_code}' "https://crates.io/api/v1/crates/whychanged/$version")
+          if [[ "$code" == 200 ]]; then
+            echo "whychanged $version already exists on crates.io; refusing duplicate publication" >&2
+            exit 1
+          fi
+          [[ "$code" == 404 ]]
+      - name: Authenticate with crates.io Trusted Publishing
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      - name: Publish crate
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --locked --registry crates-io
