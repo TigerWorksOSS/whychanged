@@ -211,7 +211,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
 }
 
 fn finish_claimed(path: &std::path::Path, exit: i32) -> Result<()> {
-    let meta = std::fs::symlink_metadata(&path)?;
+    let meta = std::fs::symlink_metadata(path)?;
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
             "unsafe pending execution record".into(),
