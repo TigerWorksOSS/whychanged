@@ -4,7 +4,26 @@
 
 `run` resolves the project and current working-directory context, opens the per-user SQLite store, captures a snapshot, and then starts the requested executable directly with its argument vector. Standard input/output/error are inherited. On Unix, WhyChanged forwards `SIGINT` and `SIGTERM` to the direct child and records its resulting status. Tracking setup and storage errors are fail-open: the command still runs, and a warning explains that history was not recorded.
 
-The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, a bounded ordered list of PATH entries, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Only manifest and lockfile markers select runtimes; unrelated runtimes are skipped unless listed in `WHICHANGED_RUNTIMES`.
+The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, a bounded ordered list of PATH entries, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Manifest, lockfile, and tool-version markers select relevant runtimes. Git metadata selects the Git probe. The `WHICHANGED_RUNTIMES` setting adds probes explicitly.
+
+## Runtime probes
+
+WhyChanged selects these probes when it can fingerprint any of the listed
+project-root files.
+
+| Ecosystem | Project markers | Executables |
+| --- | --- | --- |
+| Ruby | `Gemfile`, `Gemfile.lock`, `.ruby-version` | `ruby`, `bundle` (Bundler) |
+| .NET | `global.json`, `Directory.Build.props`, `Directory.Build.targets` | `dotnet` (SDK version) |
+| PHP | `composer.json`, `composer.lock`, `.php-version` | `php`, `composer` |
+
+Use `WHICHANGED_RUNTIMES` to opt into individual executables on projects
+without these markers. For example, set `WHICHANGED_RUNTIMES=dotnet` for a
+repository with only a solution file or nested project files. Each selected
+executable is resolved on `PATH` and invoked with `--version`. A successful
+probe records the executable path and the first line of version output.
+Missing executables, failed commands, empty version lines, and timeouts are
+silently omitted. See the detected versions with `whychanged doctor`.
 
 ## Project and command identity
 
@@ -30,6 +49,12 @@ On a failed run, the baseline is the newest earlier successful execution with th
 ## Privacy model
 
 The random fingerprint key is stored beside the database in the application data directory; on Unix, the directory is mode `0700` and the key/database files are mode `0600`. File contents, selected environment values other than bounded PATH metadata, and working-tree status output are read in process memory and not persisted. Raw command args are passed directly to the child and represented in history only by a keyed identity. WhyChanged has no snapshot transmission code. JSON output follows the same storage model and includes metadata needed for diagnostics, so it should be handled like local development metadata.
+
+Default and project-configured environment inputs use HMAC-SHA-256 with the existing local fingerprint key. Version 1 authenticates the ASCII bytes `WhyChanged/environment/v1` followed by a zero byte, the canonical name's byte length as an unsigned 64-bit big-endian integer, the name's UTF-8 bytes, the value's byte length in the same format, and the value's `OsStr::as_encoded_bytes()` bytes. This preserves non-UTF-8 values without lossy conversion. Names are ASCII-uppercased on Windows and retain their case elsewhere. The snapshot map uses the canonical name as its key and stores `hmac-sha256-v1:` followed by the lowercase hex digest as its value.
+
+Existing snapshots retain their unprefixed, value-only keyed BLAKE3 fingerprints. Comparisons still detect additions and removals by name. For a name present on both sides, comparisons check the digests only when their formats match. When a value comparison is skipped, text output reports the format mismatch and compare, diff, and timeline JSON expose `environment_fingerprint_formats_differ`. No database migration or historical rehash is needed.
+
+The fingerprint format identifies a digest that was recorded. Key-access failures require a separate capture outcome so that missing evidence cannot appear as variable removals. Key storage and unavailable-key handling are tracked in [issue #54](https://github.com/TigerWorksOSS/whychanged/issues/54).
 
 ## Platform boundary and performance
 

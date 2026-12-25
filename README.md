@@ -144,8 +144,9 @@ resolution for an initialized project. Use `whychanged compare <before-id>
 Entry positions start at 1. Comparisons keep duplicate occurrences in order
 and distinguish relative reordering from positions shifting after an insertion
 or removal. Snapshots keep up to 32 entries, with 256 characters per displayed
-entry. Diff reports incomplete coverage when an entry list was capped or when
-a changed PATH is compared with an older snapshot that has no entries.
+entry. For a changed PATH, diff reports incomplete coverage if an entry list was
+capped or an older snapshot has no entries. An empty entry is displayed
+as `.`, and the executable location includes the working directory.
 
 WhyChanged needs no account or telemetry service. File contents, environment
 values other than bounded PATH metadata, command arguments, and command
@@ -156,8 +157,11 @@ metadata can still be sensitive. Sanitize diagnostics before sharing them. See
 Set `WHICHANGED_DATA_DIR` to isolate history. Configure retention with
 `WHICHANGED_MAX_EXECUTIONS`, `WHICHANGED_MAX_TOTAL_EXECUTIONS`, and
 `WHICHANGED_RETENTION_DAYS`. Use `WHICHANGED_RUNTIMES` for a comma-separated
-list of additional supported probes. See [architecture](docs/architecture.md)
-and [local performance measurements](docs/performance.md).
+list of additional supported probes. Ruby, Bundler, .NET, PHP, and Composer
+are selected by project markers or by setting
+`WHICHANGED_RUNTIMES=ruby,bundle,dotnet,php,composer`. See
+[runtime probe details](docs/architecture.md#runtime-probes) and
+[local performance measurements](docs/performance.md).
 
 Run `whychanged retention` (or `whychanged retention --json`) to see the
 effective limits and count stored executions eligible for cleanup without
@@ -166,6 +170,30 @@ the count limit for the current project, then the total count limit across
 all projects. Outside a project, the preview applies only the global limits.
 The report includes the last cleanup that removed executions, if recorded.
 Actual cleanup runs when a new execution is saved.
+
+### Project-specific snapshot inputs
+
+Create `.whychanged/snapshot.json` at the project root to add files and
+environment variables to the default snapshot inputs. This applies to explicit
+runs and automatic shell tracking, including runs started in subdirectories.
+
+```json
+{
+  "files": ["Makefile", "config/build.toml"],
+  "environment": ["BUILD_PROFILE", "FEATURE_FLAGS"]
+}
+```
+
+Both lists are optional. Use literal project-relative paths with `/` separators
+and environment variable names such as `BUILD_PROFILE`. WhyChanged skips invalid
+entries, missing inputs, symlinks, and files larger than 4 MiB. Environment
+variable names containing common secret markers such as `TOKEN` or `PASSWORD`
+are also skipped. The snapshots retain the input names and keyed fingerprints.
+Adding or removing an input can appear in comparisons with earlier snapshots.
+
+The JSON file must be a regular file no larger than 16 KiB, with at most 32 file
+entries and 64 environment entries. If it is unreadable, malformed, contains
+unknown fields, or exceeds these limits, WhyChanged uses the default inputs.
 
 ## Automatic shell tracking
 
@@ -212,6 +240,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees (on `main`). |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
+| `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run (on `main`). |
 | `whychanged doctor` | Check local storage, project setup, and relevant runtimes. |
 | `whychanged enable` / `whychanged disable` | Set per-project automatic tracking. |
 | `whychanged shell init <zsh-or-fish>` | Print interactive shell setup code. |
@@ -234,6 +263,12 @@ On `main`, `timeline` also supports filters such as
 with `--since` and `--until`. It defaults to 20 entries and caps the limit
 at 100. Filtered JSON contains `filters` and `items`. Unfiltered JSON is
 an array.
+
+Use a run ID from `timeline` to attach a note, for example
+`whychanged annotate 42 "Upgraded the database dependency"`. Repeat the
+command with new text to edit it, or run `whychanged annotate 42 --remove`
+to clear it. Notes are stored in the local database for as long as the run
+is retained. They appear in `timeline` and `show`, including their JSON output.
 
 The wrapper returns `128 + signal` for a child killed by a signal on Unix
 and 127 when the child cannot be started. CLI or setup errors use 2.

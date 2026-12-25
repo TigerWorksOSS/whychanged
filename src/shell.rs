@@ -27,6 +27,9 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
     {
         return Err("command contains unsupported shell syntax");
     }
+    // Zsh's preexec hook receives the command line as typed, including any
+    // leading whitespace. Strip quotes before taking the path basename so a
+    // quoted absolute executable ("/usr/bin/git") resolves like git.
     let mut words = text.split_whitespace();
     let mut first = words.next().ok_or("no command provided")?;
     if first == "command" {
@@ -38,6 +41,7 @@ fn executable(text: &str) -> std::result::Result<&str, &'static str> {
     {
         return Err("leading variable assignments are unsupported");
     }
+    let first = first.trim_matches(['\'', '"']);
     Ok(first
         .rsplit('/')
         .next()
@@ -225,6 +229,10 @@ mod tests {
 
     #[test]
     fn allowlist_uses_only_the_leading_simple_command() {
+        assert_eq!(label("  git --version").unwrap(), "git");
+        assert_eq!(label("\t/usr/bin/git --version").unwrap(), "git");
+        assert_eq!(label("\"/usr/bin/git\" --version").unwrap(), "git");
+        assert_eq!(label("'/usr/bin/git' --version").unwrap(), "git");
         assert_eq!(label("cargo test -- --nocapture").unwrap(), "cargo");
         assert_eq!(label("/usr/bin/cargo test").unwrap(), "cargo");
         assert_eq!(label("../tools/cargo test").unwrap(), "cargo");

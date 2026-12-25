@@ -2,7 +2,10 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::snapshot::{PathEntry, PathSnapshot, Runtime, SnapshotState, path_display};
+use crate::{
+    privacy::environment_fingerprint_format,
+    snapshot::{PathEntry, PathSnapshot, Runtime, SnapshotState, path_display},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Change {
@@ -125,6 +128,33 @@ fn path_changes(before: &SnapshotState, after: &SnapshotState) -> ChangeDetails 
     }
 }
 
+fn executable_changed(
+    old: &Runtime,
+    before: &SnapshotState,
+    new: &Runtime,
+    after: &SnapshotState,
+) -> bool {
+    use std::path::Path;
+
+    if let (Some(old_id), Some(new_id)) = (&old.executable_fingerprint, &new.executable_fingerprint)
+    {
+        return old_id != new_id;
+    }
+
+    // Older records use relative paths for relative PATH components.
+    let location = |runtime: &Runtime, state: &SnapshotState| {
+        let path = Path::new(&runtime.executable);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            Path::new(&state.project_root)
+                .join(&state.working_directory)
+                .join(path)
+        }
+    };
+    location(old, before) != location(new, after)
+}
+
 pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
     let mut changes = Vec::new();
     add_if_changed(
@@ -148,8 +178,7 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         .collect();
     for key in runtime_keys {
         let (old, new) = (before.runtimes.get(key), after.runtimes.get(key));
-        let location_changed =
-            matches!((old, new), (Some(old), Some(new)) if old.executable != new.executable);
+        let location_changed = matches!((old, new), (Some(old), Some(new)) if executable_changed(old, before, new, after));
         let before_version = old.map(|runtime| runtime.version.clone());
         let after_version = new.map(|runtime| runtime.version.clone());
         if location_changed || before_version != after_version {
@@ -181,7 +210,10 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         &before.environment,
         &after.environment,
         &mut changes,
-        |_, _| Some("fingerprint changed".into()),
+        |old, new| {
+            (environment_fingerprint_format(old) == environment_fingerprint_format(new))
+                .then(|| "fingerprint changed".into())
+        },
     );
 
     if let Some(change) = changes
@@ -257,6 +289,17 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         }
     }
     changes
+}
+
+pub fn environment_fingerprint_formats_differ(
+    before: &SnapshotState,
+    after: &SnapshotState,
+) -> bool {
+    before.environment.iter().any(|(name, old)| {
+        after.environment.get(name).is_some_and(|new| {
+            environment_fingerprint_format(old) != environment_fingerprint_format(new)
+        })
+    })
 }
 
 pub fn git_content_coverage_incomplete(before: &SnapshotState, after: &SnapshotState) -> bool {
@@ -351,6 +394,37 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn executable_identity_matches_legacy_relative_paths_and_distinguishes_native_bytes() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let state = empty();
+        let legacy = Runtime {
+            version: "v20".into(),
+            executable: "node".into(),
+            executable_fingerprint: None,
+            path_entry: None,
+        };
+        let mut current = legacy.clone();
+        current.executable = "/project/node".into();
+        current.executable_fingerprint =
+            Some(crate::privacy::fingerprint(&[0; 32], b"/project/node"));
+        assert!(!executable_changed(&legacy, &state, &current, &state));
+        let mut dotted = legacy;
+        dotted.executable = "./node".into();
+        assert!(!executable_changed(&dotted, &state, &current, &state));
+
+        let runtime = |bytes| Runtime {
+            executable: OsStr::from_bytes(bytes).to_string_lossy().into_owned(),
+            executable_fingerprint: Some(crate::privacy::fingerprint(&[0; 32], bytes)),
+            ..current.clone()
+        };
+        let first = runtime(b"/opt/\xff/node");
+        let second = runtime(b"/opt/\xfe/node");
+        assert_eq!(first.executable, second.executable);
+        assert!(executable_changed(&first, &state, &second, &state));
+    }
+
     #[test]
     fn legacy_snapshot_keeps_runtime_and_path_fingerprint_comparisons() {
         let mut original = empty();
@@ -360,6 +434,7 @@ mod tests {
             Runtime {
                 version: "v20".into(),
                 executable: "/old/node".into(),
+                executable_fingerprint: None,
                 path_entry: None,
             },
         );
@@ -400,6 +475,7 @@ mod tests {
             Runtime {
                 version: "v22".into(),
                 executable: "/a/node".into(),
+                executable_fingerprint: None,
                 path_entry: None,
             },
         );
@@ -424,6 +500,7 @@ mod tests {
             Runtime {
                 version: "v24".into(),
                 executable: "/b/node".into(),
+                executable_fingerprint: None,
                 path_entry: None,
             },
         );
@@ -469,6 +546,33 @@ mod tests {
         );
         let json = serde_json::to_string(&changes).unwrap();
         assert!(!json.contains("secret-value"));
+    }
+
+    #[test]
+    fn mixed_environment_formats_preserve_presence_comparisons() {
+        let mut before = empty();
+        before.environment = [
+            ("LANG".into(), "legacy-digest".into()),
+            ("LC_CTYPE".into(), "legacy-digest".into()),
+        ]
+        .into();
+        let mut after = empty();
+        after.environment = [
+            ("LANG".into(), "hmac-sha256-v1:new-digest".into()),
+            ("LC_ALL".into(), "hmac-sha256-v1:another-digest".into()),
+        ]
+        .into();
+
+        assert!(environment_fingerprint_formats_differ(&before, &after));
+        assert!(environment_fingerprint_formats_differ(&after, &before));
+        assert!(!environment_fingerprint_formats_differ(&before, &before));
+        assert!(!environment_fingerprint_formats_differ(&after, &after));
+        let changes = compare(&before, &after);
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].item, "LC_ALL");
+        assert!(changes[0].before.is_none());
+        assert_eq!(changes[1].item, "LC_CTYPE");
+        assert!(changes[1].after.is_none());
     }
 
     #[test]

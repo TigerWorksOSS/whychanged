@@ -14,6 +14,9 @@ use crate::{privacy, project::Project};
 
 const MAX_PATH_ENTRIES: usize = 32;
 const MAX_PATH_DISPLAY_CHARS: usize = 256;
+const MAX_INPUT_CONFIG_BYTES: u64 = 16 * 1024;
+const MAX_ADDITIONAL_FILES: usize = 32;
+const MAX_ADDITIONAL_ENVIRONMENT: usize = 64;
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PROBE_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -39,12 +42,65 @@ const CONFIG_FILES: &[&str] = &[
     "build.gradle",
     "build.gradle.kts",
     "gradle.lockfile",
+    "Gemfile",
+    "Gemfile.lock",
+    ".ruby-version",
+    "global.json",
+    "Directory.Build.props",
+    "Directory.Build.targets",
+    "composer.json",
+    "composer.lock",
+    ".php-version",
 ];
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SnapshotInputs {
+    files: Vec<String>,
+    environment: Vec<String>,
+}
+
+impl SnapshotInputs {
+    fn load(root: &Path) -> Self {
+        let Some(bytes) = read_project_file(
+            root,
+            Path::new(".whychanged/snapshot.json"),
+            MAX_INPUT_CONFIG_BYTES,
+        ) else {
+            return Self::default();
+        };
+        let Ok(mut inputs) = serde_json::from_slice::<Self>(&bytes) else {
+            return Self::default();
+        };
+        if inputs.files.len() > MAX_ADDITIONAL_FILES
+            || inputs.environment.len() > MAX_ADDITIONAL_ENVIRONMENT
+        {
+            return Self::default();
+        }
+        inputs.files.retain(|name| is_snapshot_file_path(name));
+        inputs.environment.retain(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+        inputs
+    }
+}
+
+fn is_snapshot_file_path(name: &str) -> bool {
+    // Use portable paths without Windows stream names or normalized suffixes.
+    !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Runtime {
     pub version: String,
     pub executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable_fingerprint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path_entry: Option<PathEntry>,
 }
@@ -67,7 +123,12 @@ pub struct PathSnapshot {
 
 impl PathEntry {
     fn new(index: usize, directory: &Path) -> Self {
-        let (display, truncated) = path_display(&directory.to_string_lossy());
+        let display = if directory.as_os_str().is_empty() {
+            ".".into()
+        } else {
+            directory.to_string_lossy()
+        };
+        let (display, truncated) = path_display(&display);
         Self {
             position: index + 1,
             directory: display,
@@ -165,14 +226,16 @@ fn capture_with_child_signal_mask(
     key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> SnapshotState {
-    let files = file_fingerprints(&project.root, key);
+    let inputs = SnapshotInputs::load(&project.root);
+    let files = file_fingerprints(&project.root, key, &inputs.files);
     let relevant = relevant_runtimes(&project.root, &files);
-    let environment = privacy::selected_env_fingerprints(key);
+    let environment = privacy::selected_env_fingerprints_with_inputs(key, &inputs.environment);
     let path = capture_path(std::env::var_os("PATH").as_deref(), key);
     let (runtimes, git) = std::thread::scope(|scope| {
         let runtime_mask = child_signal_mask;
         let git_mask = child_signal_mask;
-        let runtime_probes = scope.spawn(move || probe_runtimes_with_mask(&relevant, runtime_mask));
+        let runtime_probes =
+            scope.spawn(move || probe_runtimes_with_mask(&relevant, key, runtime_mask));
         let root = project.root.as_path();
         let git_probe = scope.spawn(move || git_state_with_mask(root, key, git_mask));
         (
@@ -200,32 +263,33 @@ pub fn now_epoch_seconds() -> i64 {
         .as_secs() as i64
 }
 
-fn file_fingerprints(root: &Path, key: &[u8; 32]) -> BTreeMap<String, String> {
-    let mut result = BTreeMap::new();
-    for name in CONFIG_FILES {
-        let Ok(file) = open_project_file_without_following_symlinks(root, Path::new(name)) else {
-            continue;
-        };
-        let Ok(metadata) = file.metadata() else {
-            continue;
-        };
-        if !metadata.file_type().is_file() || metadata.len() > MAX_CONFIG_BYTES {
-            continue;
-        }
-        let mut bytes = Vec::with_capacity(metadata.len() as usize);
-        if file
-            .take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 > MAX_CONFIG_BYTES
-        {
-            continue;
-        }
-        let mut hasher = blake3::Hasher::new_keyed(key);
-        hasher.update(&bytes);
-        result.insert((*name).to_owned(), hasher.finalize().to_hex().to_string());
+fn read_project_file(root: &Path, relative: &Path, limit: u64) -> Option<Vec<u8>> {
+    let file = open_project_file_without_following_symlinks(root, relative).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
     }
-    result
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.take(limit + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+fn file_fingerprints(
+    root: &Path,
+    key: &[u8; 32],
+    additional: &[String],
+) -> BTreeMap<String, String> {
+    CONFIG_FILES
+        .iter()
+        .copied()
+        .chain(additional.iter().map(String::as_str))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter_map(|name| {
+            let bytes = read_project_file(root, Path::new(name), MAX_CONFIG_BYTES)?;
+            Some((name.to_owned(), privacy::fingerprint(key, &bytes)))
+        })
+        .collect()
 }
 
 fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'static str> {
@@ -272,11 +336,24 @@ fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'sta
     ]) {
         relevant.push("java");
     }
+    if has(&["Gemfile", "Gemfile.lock", ".ruby-version"]) {
+        relevant.extend(["ruby", "bundle"]);
+    }
+    if has(&[
+        "global.json",
+        "Directory.Build.props",
+        "Directory.Build.targets",
+    ]) {
+        relevant.push("dotnet");
+    }
+    if has(&["composer.json", "composer.lock", ".php-version"]) {
+        relevant.extend(["php", "composer"]);
+    }
     if let Some(configured) = std::env::var_os("WHICHANGED_RUNTIMES") {
         for name in configured.to_string_lossy().split(',').map(str::trim) {
             if let Some(known) = [
                 "rustc", "cargo", "node", "npm", "pnpm", "yarn", "python", "python3", "git", "go",
-                "java",
+                "java", "ruby", "bundle", "dotnet", "php", "composer",
             ]
             .iter()
             .find(|known| **known == name)
@@ -292,11 +369,12 @@ fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'sta
 
 #[cfg(test)]
 fn probe_runtimes(names: &[&str]) -> BTreeMap<String, Runtime> {
-    probe_runtimes_with_mask(names, None)
+    probe_runtimes_with_mask(names, &[0; 32], None)
 }
 
 fn probe_runtimes_with_mask(
     names: &[&str],
+    key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> BTreeMap<String, Runtime> {
     let mut result = BTreeMap::new();
@@ -307,7 +385,7 @@ fn probe_runtimes_with_mask(
                 .map(|name| {
                     let name = *name;
                     let child_mask = child_signal_mask;
-                    scope.spawn(move || probe_runtime_with_mask(name, child_mask))
+                    scope.spawn(move || probe_runtime_with_mask(name, key, child_mask))
                 })
                 .collect::<Vec<_>>()
                 .into_iter()
@@ -323,10 +401,12 @@ fn probe_runtimes_with_mask(
 
 fn probe_runtime_with_mask(
     name: &str,
+    key: &[u8; 32],
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<(String, Runtime)> {
     let (path, index, directory) = resolve_executable(name)?;
     let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
+    let path = std::path::absolute(path).ok()?;
     let version = String::from_utf8_lossy(&output)
         .lines()
         .next()
@@ -341,6 +421,10 @@ fn probe_runtime_with_mask(
             Runtime {
                 version,
                 executable: path.to_string_lossy().into_owned(),
+                executable_fingerprint: Some(privacy::fingerprint(
+                    key,
+                    path.as_os_str().as_encoded_bytes(),
+                )),
                 path_entry: Some(PathEntry::new(index, &directory)),
             },
         ))
@@ -369,16 +453,20 @@ fn resolve_executable(name: &str) -> Option<(PathBuf, usize, PathBuf)> {
         };
         for suffix in &suffixes {
             let candidate = search_directory.join(format!("{name}{suffix}"));
-            if candidate.is_file() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if candidate.metadata().ok()?.permissions().mode() & 0o111 == 0 {
-                        continue;
-                    }
-                }
-                return Some((candidate, index, directory));
+            let Ok(metadata) = candidate.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
             }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 == 0 {
+                    continue;
+                }
+            }
+            return Some((candidate, index, directory));
         }
     }
     None
@@ -1195,12 +1283,59 @@ mod tests {
         std::fs::write(dir.path().join(".env"), "TOKEN=not-to-read\n").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(".env", dir.path().join("Cargo.lock")).unwrap();
-        let files = file_fingerprints(dir.path(), &[2u8; 32]);
+        let files = file_fingerprints(dir.path(), &[2u8; 32], &[]);
         assert_eq!(
             files.keys().map(String::as_str).collect::<Vec<_>>(),
             ["Cargo.toml"]
         );
         assert!(!files.values().any(|value| value.contains("not-to-read")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_snapshot_files_and_input_config_do_not_follow_links() {
+        use std::os::unix::fs::symlink;
+
+        let project = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let config = root.join(".whychanged/snapshot.json");
+        let external_config = outside.path().join("snapshot.json");
+        let contents = r#"{"files":["build.cfg","linked.cfg","linked-dir/settings","too-large","../outside","/absolute","C:/absolute"]}"#;
+        fs::write(&external_config, contents).unwrap();
+        symlink(outside.path(), root.join(".whychanged")).unwrap();
+        assert!(SnapshotInputs::load(root).files.is_empty());
+        fs::remove_file(root.join(".whychanged")).unwrap();
+        fs::create_dir(root.join(".whychanged")).unwrap();
+        symlink(&external_config, &config).unwrap();
+        assert!(SnapshotInputs::load(root).files.is_empty());
+        fs::remove_file(&config).unwrap();
+        fs::write(&config, contents).unwrap();
+
+        fs::write(root.join("build.cfg"), "fixture").unwrap();
+        fs::write(outside.path().join("settings"), "external fixture").unwrap();
+        symlink(outside.path().join("settings"), root.join("linked.cfg")).unwrap();
+        symlink(outside.path(), root.join("linked-dir")).unwrap();
+        File::create(root.join("too-large"))
+            .unwrap()
+            .set_len(MAX_CONFIG_BYTES + 1)
+            .unwrap();
+
+        let inputs = SnapshotInputs::load(root);
+        assert_eq!(
+            inputs.files,
+            [
+                "build.cfg",
+                "linked.cfg",
+                "linked-dir/settings",
+                "too-large"
+            ]
+        );
+        let files = file_fingerprints(root, &[1; 32], &inputs.files);
+        assert_eq!(
+            files.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["build.cfg"]
+        );
     }
 
     #[test]
@@ -1212,17 +1347,17 @@ mod tests {
         std::fs::write(&lockfile, "version = 4\n").unwrap();
         let key = [12u8; 32];
 
-        let first = file_fingerprints(dir.path(), &key);
-        let second = file_fingerprints(dir.path(), &key);
+        let first = file_fingerprints(dir.path(), &key, &[]);
+        let second = file_fingerprints(dir.path(), &key, &[]);
         assert_eq!(first, second);
 
         // Rewriting identical bytes does not change the fingerprint.
         std::fs::write(&manifest, "[package]\nname='a'\n").unwrap();
-        assert_eq!(first, file_fingerprints(dir.path(), &key));
+        assert_eq!(first, file_fingerprints(dir.path(), &key, &[]));
 
         // A real content change must remain visible.
         std::fs::write(&lockfile, "version = 5\n").unwrap();
-        let changed = file_fingerprints(dir.path(), &key);
+        let changed = file_fingerprints(dir.path(), &key, &[]);
         assert_eq!(first["Cargo.toml"], changed["Cargo.toml"]);
         assert_ne!(first["Cargo.lock"], changed["Cargo.lock"]);
     }
@@ -1231,7 +1366,7 @@ mod tests {
     fn runtime_probes_are_selected_from_project_markers() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("package.json"), "{}").unwrap();
-        let files = file_fingerprints(dir.path(), &[3u8; 32]);
+        let files = file_fingerprints(dir.path(), &[3u8; 32], &[]);
         let names = relevant_runtimes(dir.path(), &files);
         assert!(names.contains(&"node"));
         assert!(names.contains(&"npm"));
