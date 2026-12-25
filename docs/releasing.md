@@ -79,10 +79,11 @@ workflow run and each distribution before announcing availability.
   changed homepage, docs, or changelog URLs with retry handling. If a website
   content change is needed for the release, merge it and inspect that workflow
   run. A GitHub Release alone does not trigger IndexNow.
-- **Distribution health:** A daily distribution health monitor has been
-  implemented and is awaiting integration. Until its scheduled production run
-  is verified, check release assets, crates.io, Homebrew, Scoop, and the
-  website directly; do not report automated health monitoring as live.
+- **Distribution health:** The daily distribution health monitor is
+  integrated, but its scheduled production run has not yet been verified.
+  Until then, check release assets,
+  crates.io, Homebrew, Scoop, and the website directly; do not report
+  automated health monitoring as verified.
 
 ## Failures and closeout
 
@@ -122,6 +123,6 @@ workflow run and each distribution before announcing availability.
 
 **Implementation boundary:** source release, crates.io OIDC, Scoop updater,
 website sync, and IndexNow workflows exist. Production OIDC publication and
-scheduled distribution monitoring remain unverified; health monitoring is
-awaiting integration. Homebrew, community announcements, and COO reporting
-require human action.
+scheduled distribution monitoring remain unverified; the monitor is
+integrated, but its scheduled production run has not yet been verified.
+Homebrew, community announcements, and COO reporting require human action.
