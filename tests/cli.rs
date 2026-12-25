@@ -2830,6 +2830,40 @@ fn missing_child_executable_returns_127_and_is_recorded() {
     assert_eq!(value[0]["execution"]["execution"]["exit_code"], 127);
 }
 
+#[cfg(unix)]
+#[test]
+fn non_executable_child_returns_126_while_missing_child_returns_127() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+
+    let non_executable = root.join("non-executable-child");
+    fs::write(&non_executable, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&non_executable, fs::Permissions::from_mode(0o644)).unwrap();
+    let denied = invoke(
+        &data,
+        &root,
+        &["run", "--", non_executable.to_str().unwrap()],
+    );
+    assert_eq!(denied.status.code(), Some(126));
+
+    let missing = invoke(
+        &data,
+        &root,
+        &["run", "--", "whychanged-missing-child-for-exit-status-test"],
+    );
+    assert_eq!(missing.status.code(), Some(127));
+
+    let timeline = invoke(&data, &root, &["timeline", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&timeline.stdout).unwrap();
+    assert_eq!(value[0]["execution"]["execution"]["exit_code"], 127);
+    assert_eq!(value[1]["execution"]["execution"]["exit_code"], 126);
+}
+
 #[test]
 fn timeline_filters_retained_history_before_limiting_results() {
     use whychanged::{

@@ -210,7 +210,18 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 diagnostics::shorten(&command_label, 80),
                 diagnostics::sanitize_text(&error.to_string())
             );
-            Some(127)
+            #[cfg(unix)]
+            {
+                Some(if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    126
+                } else {
+                    127
+                })
+            }
+            #[cfg(not(unix))]
+            {
+                Some(127)
+            }
         }
     };
     let exit_code = exit_code.unwrap_or(1);
