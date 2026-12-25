@@ -37,6 +37,10 @@ enum Commands {
         #[arg(trailing_var_arg = true, required = true)]
         command: Vec<OsString>,
     },
+    /// Move an existing private file key to the operating-system credential store.
+    MigrateKey,
+    /// Write a private copy of the installed key before downgrading to an older release.
+    RestoreFileKey,
     /// Show tracking and the latest execution status.
     Status {
         #[arg(long)]
@@ -123,10 +127,17 @@ enum ShellCommands {
     #[command(hide = true)]
     Begin {
         #[arg(long)]
+        hook: bool,
+        #[arg(long)]
         fish: bool,
     },
     #[command(hide = true)]
-    Finish { id: String, exit: i32 },
+    Finish {
+        #[arg(long)]
+        hook: bool,
+        id: String,
+        exit: i32,
+    },
 }
 
 #[derive(Serialize)]
@@ -190,6 +201,7 @@ struct TimelineItem {
 struct DoctorReport {
     storage: String,
     storage_directory: PathBuf,
+    fingerprint_key: String,
     project_initialized: bool,
     project_root: Option<String>,
     automatic_tracking: bool,
@@ -220,20 +232,25 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Commands::Shell {
-            command: ShellCommands::Begin { fish },
+            command: ShellCommands::Begin { fish, hook },
         } => {
-            let id = if fish {
-                crate::shell::begin_fish()?
+            let result = if fish {
+                crate::shell::begin_fish()
             } else {
-                crate::shell::begin()?
+                crate::shell::begin()
             };
-            println!("{id}");
+            match result {
+                Ok(id) => println!("{id}"),
+                Err(error) => handle_shell_capture_error(error, hook)?,
+            }
             Ok(0)
         }
         Commands::Shell {
-            command: ShellCommands::Finish { id, exit },
+            command: ShellCommands::Finish { id, exit, hook },
         } => {
-            crate::shell::finish(&id, exit)?;
+            if let Err(error) = crate::shell::finish(&id, exit) {
+                handle_shell_capture_error(error, hook)?;
+            }
             Ok(0)
         }
         Commands::Shell {
@@ -244,6 +261,16 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Commands::Run { command } => Ok(execution::run_tracked(command)),
+        Commands::MigrateKey => {
+            crate::key_store::migrate(&platform::data_dir()?)?;
+            println!("The fingerprint key is stored in the operating-system credential store.");
+            Ok(0)
+        }
+        Commands::RestoreFileKey => {
+            crate::key_store::restore_file(&platform::data_dir()?)?;
+            println!("A private file copy of the fingerprint key is ready for downgrade.");
+            Ok(0)
+        }
         Commands::Status { json } => status(json),
         Commands::Diff { json, baseline } => diff(json, baseline),
         Commands::Compare {
@@ -263,6 +290,15 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
         }
     }
+}
+
+fn handle_shell_capture_error(error: crate::WhyChangedError, hook: bool) -> Result<()> {
+    if matches!(error, crate::WhyChangedError::Key(_)) {
+        eprintln!("whychanged: capture not recorded: {error}");
+    } else if !hook {
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn automatic(enabled: bool) -> Result<i32> {
@@ -302,7 +338,7 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     while [[ ! -f "$dir/.whychanged/automatic" && "$dir" != / ]]; do dir=${dir:h}; done
     [[ -f "$dir/.whychanged/automatic" ]] || return
     local token
-    token=$(print -rn -- "$cmd" | command whychanged shell begin 2>/dev/null) || return
+    token=$(print -rn -- "$cmd" | command whychanged shell begin --hook) || return
     [[ -n "$token" ]] || return
     __whychanged_pending=$token
   }
@@ -310,7 +346,7 @@ const ZSH_INIT: &str = r#"if [[ -o interactive ]] && (( ! ${+functions[__whychan
     local saved_status=$? token=$__whychanged_pending
     __whychanged_pending=''
     [[ -n "$token" ]] || return $saved_status
-    command whychanged shell finish "$token" "$saved_status" >/dev/null 2>&1
+    command whychanged shell finish --hook "$token" "$saved_status" >/dev/null
     return $saved_status
   }
   autoload -Uz add-zsh-hook
@@ -360,7 +396,7 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
       set __whychanged_directory "$__whychanged_parent"
     end
     test $__whychanged_enabled -eq 1; or return 0
-    set -l __whychanged_token (builtin printf '%s' "$__whychanged_command" | command whychanged shell begin --fish 2>/dev/null)
+    set -l __whychanged_token (builtin printf '%s' "$__whychanged_command" | command whychanged shell begin --fish --hook)
     or return 0
     set -g __whychanged_fish_pending "$__whychanged_token[1]"
   end
@@ -369,7 +405,7 @@ const FISH_INIT: &str = r#"if status is-interactive; and not functions -q __whyc
     set -l __whychanged_token $__whychanged_fish_pending
     set -g __whychanged_fish_pending ''
     test -n "$__whychanged_token"; or return $__whychanged_status
-    command whychanged shell finish "$__whychanged_token" "$__whychanged_status" >/dev/null 2>&1
+    command whychanged shell finish --hook "$__whychanged_token" "$__whychanged_status" >/dev/null
     return $__whychanged_status
   end
 end
@@ -387,7 +423,7 @@ end
 fn init() -> Result<i32> {
     let cwd = std::env::current_dir()?;
     let project = project::initialize(&cwd)?;
-    let storage = Storage::open_default()?;
+    let storage = Storage::open_history_default()?;
     storage.register_project(&project)?;
     println!(
         "Initialized WhyChanged for {}",
@@ -404,7 +440,7 @@ fn current_project() -> Result<project::Project> {
 fn status(json: bool) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
-    let cwd_key = privacy::cwd_fingerprint(&storage.key, &project.relative_cwd);
+    let cwd_key = privacy::cwd_fingerprint(storage.key(), &project.relative_cwd);
     let latest = storage.latest(&project.id, Some(&cwd_key))?;
     let baseline = if let Some(latest) = &latest {
         if latest.execution.succeeded() {
@@ -487,7 +523,7 @@ fn status(json: bool) -> Result<i32> {
 fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
     let project = current_project()?;
     let storage = Storage::open_default()?;
-    let cwd_key = privacy::cwd_fingerprint(&storage.key, &project.relative_cwd);
+    let cwd_key = privacy::cwd_fingerprint(storage.key(), &project.relative_cwd);
     let latest = storage.latest(&project.id, Some(&cwd_key))?;
     let baseline = match (&latest, baseline_id) {
         (Some(latest), None) if !latest.execution.succeeded() => {
@@ -595,7 +631,7 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
         environment_fingerprint_formats_differ: bool,
     }
 
-    let storage = Storage::open_default()?;
+    let storage = Storage::open_history_default()?;
     let runs = storage.executions_for_comparison(before_id, after_id)?;
     let find_run = |id, side| {
         runs.iter()
@@ -644,7 +680,7 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
 
 fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
     let project = current_project()?;
-    let storage = Storage::open_default()?;
+    let storage = Storage::open_history_default()?;
     let active = filters != TimelineFilters::default();
     let since = filters
         .since
@@ -754,7 +790,7 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
 
 fn show(run_id: i64, json: bool) -> Result<i32> {
     let project = current_project()?;
-    let storage = Storage::open_default()?;
+    let storage = Storage::open_history_default()?;
     let run = storage
         .execution_by_id(&project.id, run_id)?
         .ok_or_else(|| missing_run(run_id))?;
@@ -775,7 +811,7 @@ fn annotate(run_id: i64, note: Option<&str>) -> Result<i32> {
         ));
     }
     let project = current_project()?;
-    let storage = Storage::open_default()?;
+    let storage = Storage::open_history_default()?;
     if !storage.set_annotation(&project.id, run_id, note)? {
         return Err(missing_run(run_id));
     }
@@ -835,12 +871,15 @@ fn missing_run(run_id: i64) -> crate::WhyChangedError {
 fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
     let data_dir = platform::data_dir()?;
     let project = current_project().ok();
-    let result = Storage::open(&data_dir);
+    let result = Storage::open_history_default();
+    let key = crate::key_store::load(&data_dir);
     let mut runtimes = std::collections::BTreeMap::new();
     let mut runtime_diagnostics = std::collections::BTreeMap::new();
-    if let (Ok(storage), Some(project)) = (&result, &project) {
+    if let Ok(storage) = &result {
         storage.check()?;
-        let state = snapshot::capture(project, &storage.key);
+    }
+    if let (Ok(key), Some(project)) = (&key, &project) {
+        let state = snapshot::capture(project, key);
         runtimes = state.runtimes;
         runtime_diagnostics = state.runtime_diagnostics;
     }
@@ -852,6 +891,10 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
         }
         .into(),
         storage_directory: data_dir,
+        fingerprint_key: match key {
+            Ok(_) => "available".into(),
+            Err(error) => error.to_string(),
+        },
         project_initialized: project.is_some(),
         project_root: project
             .as_ref()
@@ -868,6 +911,7 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
     } else {
         println!("WhyChanged doctor");
         println!("Storage: {}", report.storage);
+        println!("Fingerprint key: {}", report.fingerprint_key);
         println!(
             "Data directory: {}",
             diagnostics::shorten(&report.storage_directory.display().to_string(), 72)

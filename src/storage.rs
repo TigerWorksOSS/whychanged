@@ -5,7 +5,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Result, WhyChangedError, platform, privacy,
+    Result, WhyChangedError, key_store, platform, privacy,
     project::Project,
     snapshot::{SnapshotState, now_epoch_seconds},
 };
@@ -201,7 +201,7 @@ pub struct NewExecution<'a> {
 pub struct Storage {
     conn: Connection,
     data_dir: PathBuf,
-    pub key: [u8; 32],
+    key: Option<key_store::Key>,
 }
 
 impl Storage {
@@ -210,8 +210,21 @@ impl Storage {
     }
 
     pub fn open(data_dir: &Path) -> Result<Self> {
+        Self::open_with_key(data_dir, Some(key_store::load(data_dir)?))
+    }
+
+    pub(crate) fn open_history_default() -> Result<Self> {
+        Self::open_with_key(&platform::data_dir()?, None)
+    }
+
+    pub fn key(&self) -> &[u8; 32] {
+        self.key
+            .as_ref()
+            .expect("storage was opened with a fingerprint key")
+    }
+
+    fn open_with_key(data_dir: &Path, key: Option<key_store::Key>) -> Result<Self> {
         platform::secure_dir(data_dir)?;
-        let key = privacy::load_or_create_key(data_dir)?;
         let db_path = data_dir.canonicalize()?.join("whychanged.sqlite3");
         let mut database_options = std::fs::OpenOptions::new();
         database_options.read(true).write(true).create(true);
@@ -231,6 +244,7 @@ impl Storage {
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(3))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         configure_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         migrate(&conn)?;
@@ -270,10 +284,13 @@ impl Storage {
         project: &Project,
         execution: NewExecution<'_>,
     ) -> Result<i64> {
+        let key = self.key.as_ref().ok_or(WhyChangedError::Key(
+            "history opened without a fingerprint key",
+        ))?;
         let duration_ms = encode_duration_ms(execution.duration_ms)?;
         self.register_project(project)?;
         let payload = serde_json::to_string(execution.state)?;
-        let snapshot_fingerprint = privacy::fingerprint(&self.key, payload.as_bytes());
+        let snapshot_fingerprint = privacy::fingerprint(key, payload.as_bytes());
         let tx = self.conn.transaction()?;
         tx.execute(
             "INSERT OR IGNORE INTO snapshots(project_id, content_fingerprint, payload, captured_at) \
@@ -652,6 +669,11 @@ fn prune_with_limits(
 
 #[cfg(test)]
 mod tests {
+
+    fn open_fixture(dir: &Path) -> Result<Storage> {
+        Storage::open_with_key(dir, Some([42; 32]))
+    }
+
     use super::*;
 
     fn duration_fixture() -> (tempfile::TempDir, Storage, Project, SnapshotState) {
@@ -669,14 +691,37 @@ mod tests {
             files: Default::default(),
             git: None,
         };
-        let storage = Storage::open(dir.path()).unwrap();
+        let storage = open_fixture(dir.path()).unwrap();
         (dir, storage, project, state)
+    }
+
+    #[test]
+    fn sqlite_temporary_tables_stay_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = open_fixture(dir.path()).unwrap();
+        storage.conn.execute_batch(
+            "CREATE TEMP TABLE temp_fixture(value BLOB); INSERT INTO temp_fixture VALUES (zeroblob(2000000));",
+        ).unwrap();
+        let temp_file: String = storage
+            .conn
+            .query_row(
+                "SELECT file FROM pragma_database_list WHERE name='temp'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let temp_store: i64 = storage
+            .conn
+            .pragma_query_value(None, "temp_store", |row| row.get(0))
+            .unwrap();
+        assert_eq!(temp_store, 2);
+        assert!(temp_file.is_empty());
     }
 
     #[test]
     fn schema_is_versioned_and_round_trips_runs() {
         let dir = tempfile::tempdir().unwrap();
-        let mut storage = Storage::open(dir.path()).unwrap();
+        let mut storage = open_fixture(dir.path()).unwrap();
         assert_eq!(
             storage
                 .conn
@@ -821,7 +866,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        Storage::open(dir.path()).unwrap();
+        open_fixture(dir.path()).unwrap();
         assert_eq!(
             std::fs::metadata(dir.path().join("whychanged.sqlite3"))
                 .unwrap()
@@ -835,7 +880,7 @@ mod tests {
     #[test]
     fn identical_snapshots_are_deduplicated_and_failure_baseline_is_same_command_and_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let mut storage = Storage::open(dir.path()).unwrap();
+        let mut storage = open_fixture(dir.path()).unwrap();
         let project = crate::project::initialize(dir.path()).unwrap();
         let state = SnapshotState {
             os: "test".into(),
@@ -945,7 +990,7 @@ mod tests {
         db.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
             .unwrap();
         drop(db);
-        let error = match Storage::open(dir.path()) {
+        let error = match open_fixture(dir.path()) {
             Ok(_) => panic!("newer schema should have been rejected"),
             Err(error) => error,
         };
@@ -963,7 +1008,7 @@ mod tests {
         .unwrap();
         drop(db);
 
-        let storage = Storage::open(dir.path()).unwrap();
+        let storage = open_fixture(dir.path()).unwrap();
         assert_eq!(
             storage
                 .conn
@@ -986,7 +1031,7 @@ mod tests {
     #[test]
     fn retention_prunes_old_executions_and_unreferenced_snapshots() {
         let dir = tempfile::tempdir().unwrap();
-        let mut storage = Storage::open(dir.path()).unwrap();
+        let mut storage = open_fixture(dir.path()).unwrap();
         let project = crate::project::initialize(dir.path()).unwrap();
         let state = SnapshotState {
             os: "test".into(),
@@ -1041,7 +1086,7 @@ mod tests {
     #[test]
     fn total_retention_bound_covers_multiple_projects() {
         let dir = tempfile::tempdir().unwrap();
-        let mut storage = Storage::open(dir.path()).unwrap();
+        let mut storage = open_fixture(dir.path()).unwrap();
         let first_root = dir.path().join("first");
         let second_root = dir.path().join("second");
         std::fs::create_dir_all(&first_root).unwrap();
@@ -1098,7 +1143,7 @@ mod tests {
     #[test]
     fn global_retention_removes_orphan_snapshots_from_other_active_projects() {
         let dir = tempfile::tempdir().unwrap();
-        let mut storage = Storage::open(dir.path()).unwrap();
+        let mut storage = open_fixture(dir.path()).unwrap();
         let first_root = dir.path().join("first");
         let second_root = dir.path().join("second");
         std::fs::create_dir_all(&first_root).unwrap();
@@ -1181,7 +1226,7 @@ mod tests {
                 let project = project.clone();
                 let state = state.clone();
                 std::thread::spawn(move || {
-                    let mut storage = Storage::open(&dir).unwrap();
+                    let mut storage = open_fixture(&dir).unwrap();
                     storage
                         .save_execution(
                             &project,
@@ -1202,7 +1247,7 @@ mod tests {
         for handle in handles {
             handle.join().unwrap();
         }
-        let base = Storage::open(dir.path()).unwrap();
+        let base = open_fixture(dir.path()).unwrap();
         assert_eq!(base.timeline(&project.id, 20).unwrap().len(), 6);
     }
 }

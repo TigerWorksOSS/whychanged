@@ -4,6 +4,7 @@ set -eu
 wc_bin="${1:?Pass the absolute path to a built whychanged binary}"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
+export WHICHANGED_KEY_BACKEND=file
 export WHICHANGED_DATA_DIR="$scratch/data"
 unset WHICHANGED_RUNTIMES
 export LANG=C
