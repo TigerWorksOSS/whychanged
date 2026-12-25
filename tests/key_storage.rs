@@ -329,7 +329,7 @@ fn live_rollback_journal_and_post_cleanup_artifacts_are_private() {
 
 #[cfg(unix)]
 #[test]
-fn pending_capture_contains_only_fingerprints_and_is_removed_after_key_failure() {
+fn pending_capture_is_retryable_after_key_failure() {
     use std::io::Write;
     let case = Case::new();
     case.seed();
@@ -359,7 +359,15 @@ fn pending_capture_contains_only_fingerprints_and_is_removed_after_key_failure()
         &["shell", "finish", "--hook", token.trim(), "9"],
     );
     assert!(String::from_utf8_lossy(&finish.stderr).contains("capture not recorded"));
+    assert!(pending.is_file());
+
+    let retry = case.record(
+        "finish-after-key-restored",
+        "ready",
+        &["shell", "finish", "--hook", token.trim(), "9"],
+    );
+    assert!(retry.status.success(), "{retry:?}");
     assert!(!pending.exists());
-    inspect_rows(&case.db(), 1);
+    inspect_rows(&case.db(), 2);
     case.scan();
 }

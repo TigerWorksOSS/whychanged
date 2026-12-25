@@ -186,7 +186,24 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         ));
     }
     let path = crate::platform::data_dir()?.join("pending").join(id);
-    let meta = std::fs::symlink_metadata(&path)?;
+    let mut storage = Storage::open_default()?;
+    if storage.shell_execution_exists(id)? {
+        remove_pending_file(&path);
+        return Ok(());
+    }
+    let meta = match std::fs::symlink_metadata(&path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A concurrent finisher may have committed and removed the file
+            // after our first database check.
+            return if storage.shell_execution_exists(id)? {
+                Ok(())
+            } else {
+                Err(error.into())
+            };
+        }
+        Err(error) => return Err(error.into()),
+    };
     if !meta.file_type().is_file() {
         return Err(WhyChangedError::Message(
             "unsafe pending execution record".into(),
@@ -200,17 +217,8 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         pending_file.custom_flags(libc::O_NOFOLLOW);
     }
     let pending: Pending = serde_json::from_reader(pending_file.open(&path)?)?;
-    let mut storage = match Storage::open_default() {
-        Ok(storage) => storage,
-        Err(error @ WhyChangedError::Key(_)) => {
-            let _ = std::fs::remove_file(&path);
-            return Err(error);
-        }
-        Err(error) => return Err(error),
-    };
     // A changed credential must not mix two keys in one snapshot record.
     if pending.key_check.as_deref() != Some(&crate::key_store::key_check(storage.key())) {
-        std::fs::remove_file(&path)?;
         return Err(WhyChangedError::Key(
             "pending capture belongs to a different key or older hook",
         ));
@@ -219,7 +227,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    storage.save_execution(
+    storage.save_shell_execution(
         &pending.project,
         NewExecution {
             command_key: &pending.command_key,
@@ -230,9 +238,21 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
             exit_code: Some(exit),
             started_at: pending.started_at,
         },
+        id,
     )?;
-    std::fs::remove_file(path)?;
+    remove_pending_file(&path);
     Ok(())
+}
+
+fn remove_pending_file(path: &std::path::Path) {
+    if let Err(error) = std::fs::remove_file(path) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            eprintln!(
+                "whychanged: saved shell execution but could not remove its pending record: {}",
+                crate::diagnostics::sanitize_text(&error.to_string())
+            );
+        }
+    }
 }
 
 #[cfg(test)]
