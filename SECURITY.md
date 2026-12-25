@@ -8,6 +8,20 @@ Use [GitHub's private advisory form](https://github.com/TigerWorksOSS/whychanged
 
 No versioned release or support window exists yet. Security fixes will be documented in the changelog as releases are prepared.
 
+## Update checks
+
+Automatic update checks are enabled by default. To prevent all automatic update
+requests, run `whychanged update disable` in your user profile. The explicit
+`whychanged update check` command still works after opting out.
+
+WhyChanged makes a direct, certificate-verified HTTPS request to the official
+TigerWorksOSS/whychanged latest-release API. It sends a fixed application user
+agent and accepts only a stable version from release metadata. GitHub receives
+ordinary network metadata, including the requesting IP address. Update checks
+send no tokens, telemetry, repository paths, command history, snapshots, or
+machine identifiers. WhyChanged constructs the release URL itself and never
+downloads or executes release assets.
+
 ## Local data
 
 Automatic Zsh and Fish tracking are disabled by default and enabled per project. They fingerprint eligible command text in memory; they do not store command text, arguments, output, or shell history. Fish accepts only literal simple command lines and rejects shell expansions and compound syntax before recording. Command text is sent to the helper through stdin, not in process arguments or environment variables, and is not evaluated by WhyChanged. Pending snapshot records are stored in the private local data directory with unique random identifiers and restrictive file permissions. A process killed before the post-execution hook can leave an incomplete record, which is not added to execution history.

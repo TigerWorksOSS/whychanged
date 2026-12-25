@@ -9,6 +9,7 @@ pub mod project;
 pub mod shell;
 pub mod snapshot;
 pub mod storage;
+mod update;
 
 use thiserror::Error;
 

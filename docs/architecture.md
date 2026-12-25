@@ -6,6 +6,17 @@
 
 The snapshot is intentionally shallow and bounded. It records platform identifiers, the project root and relative working directory, project-relevant runtime versions and executable paths, a bounded ordered list of PATH entries, keyed fingerprints of allowlisted environment variables, keyed fingerprints of selected root files, and Git commit/branch/clean state when Git configuration has no clean, smudge, or process filter commands. Git status can execute configured filters, so WhyChanged checks Git config names first and omits Git state if any such command is configured. It ignores dirty submodule contents so status does not recurse into another repository. Runtime probe output is drained concurrently, retained up to 4 MiB per stream, and collected under a 1.2-second deadline per probe. Probes run in groups of at most four; Git status collection runs alongside them. A descendant that inherits a probe pipe can outlive the direct probe process. Manifest, lockfile, and tool-version markers select relevant runtimes. Git metadata selects the Git probe. The `WHICHANGED_RUNTIMES` setting adds probes explicitly.
 
+## Update checks
+
+The explicit wrapper and interactive shell completion hooks consult a per-user
+cache once the tracked command has finished. The automatic path uses a
+non-blocking file lock and reserves a short lease before starting a detached
+worker. The worker verifies the lease and current setting under the same lock
+before making a bounded HTTPS request. The foreground uses cached metadata and
+records a notification marker before writing a notice to stderr. No worker
+inherits the shell's terminal streams. Update settings, release metadata, and
+notification markers live under `updates/` beside the history database.
+
 ## Runtime probes
 
 WhyChanged selects these probes when it can fingerprint any of the listed
