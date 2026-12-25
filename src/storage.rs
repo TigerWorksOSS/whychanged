@@ -10,7 +10,150 @@ use crate::{
     snapshot::{SnapshotState, now_epoch_seconds},
 };
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+#[derive(Serialize)]
+pub(crate) struct RetentionLimits {
+    pub max_executions: i64,
+    pub max_total_executions: i64,
+    pub retention_days: i64,
+}
+
+impl RetentionLimits {
+    fn configured() -> Self {
+        fn positive_env(name: &str, default: i64) -> i64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(default)
+        }
+
+        Self {
+            max_executions: positive_env("WHICHANGED_MAX_EXECUTIONS", 1000),
+            max_total_executions: positive_env("WHICHANGED_MAX_TOTAL_EXECUTIONS", 50_000),
+            retention_days: positive_env("WHICHANGED_RETENTION_DAYS", 365),
+        }
+    }
+
+    fn cutoff(&self, now: i64) -> i64 {
+        now.saturating_sub(self.retention_days.saturating_mul(86_400))
+    }
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct RetentionCounts {
+    pub age: i64,
+    pub project_limit: i64,
+    pub total_limit: i64,
+}
+
+impl RetentionCounts {
+    pub fn total(&self) -> i64 {
+        self.age + self.project_limit + self.total_limit
+    }
+}
+
+#[derive(Serialize)]
+pub(crate) struct CleanupReport {
+    pub completed_at: i64,
+    pub removed: RetentionCounts,
+}
+
+#[derive(Serialize)]
+pub(crate) struct RetentionPreview {
+    pub limits: RetentionLimits,
+    pub project_scope_available: bool,
+    pub eligible: RetentionCounts,
+    pub eligible_total: i64,
+    pub last_cleanup: Option<CleanupReport>,
+}
+
+pub(crate) fn retention_preview(
+    data_dir: &Path,
+    project_id: Option<&str>,
+) -> Result<RetentionPreview> {
+    let limits = RetentionLimits::configured();
+    let mut preview = RetentionPreview {
+        limits,
+        project_scope_available: project_id.is_some(),
+        eligible: RetentionCounts::default(),
+        eligible_total: 0,
+        last_cleanup: None,
+    };
+    let db_path = data_dir.join("whychanged.sqlite3");
+    match std::fs::symlink_metadata(&db_path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => {
+            return Err(WhyChangedError::Message(
+                "WhyChanged database is not a regular file".into(),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(preview),
+        Err(error) => return Err(error.into()),
+    }
+    let mut conn = Connection::open_with_flags(
+        data_dir.canonicalize()?.join("whychanged.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    conn.busy_timeout(Duration::from_secs(3))?;
+    let tx = conn.transaction()?;
+    let version = schema_version(&tx)?;
+    if version == 0 {
+        return Ok(preview);
+    }
+    let cutoff = preview.limits.cutoff(now_epoch_seconds());
+    preview.eligible = count_eligible(&tx, project_id, &preview.limits, cutoff)?;
+    preview.eligible_total = preview.eligible.total();
+    if version >= 3 {
+        preview.last_cleanup = tx
+            .query_row(
+                "SELECT completed_at, age, project_limit, total_limit FROM retention_cleanup WHERE id=1",
+                [],
+                |row| {
+                    Ok(CleanupReport {
+                        completed_at: row.get(0)?,
+                        removed: RetentionCounts {
+                            age: row.get(1)?,
+                            project_limit: row.get(2)?,
+                            total_limit: row.get(3)?,
+                        },
+                    })
+                },
+            )
+            .optional()?;
+    }
+    Ok(preview)
+}
+
+fn count_eligible(
+    conn: &Connection,
+    project_id: Option<&str>,
+    limits: &RetentionLimits,
+    cutoff: i64,
+) -> Result<RetentionCounts> {
+    let (total, recent): (i64, i64) = conn.query_row(
+        "SELECT count(*), count(CASE WHEN started_at>=?1 THEN 1 END) FROM executions",
+        [cutoff],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    // Apply each count limit to the executions left by the preceding limit.
+    let project_limit = if let Some(project_id) = project_id {
+        let recent_project: i64 = conn.query_row(
+            "SELECT count(*) FROM executions WHERE project_id=?1 AND started_at>=?2",
+            params![project_id, cutoff],
+            |row| row.get(0),
+        )?;
+        (recent_project - limits.max_executions).max(0)
+    } else {
+        0
+    };
+    Ok(RetentionCounts {
+        age: total - recent,
+        project_limit,
+        total_limit: (recent - project_limit - limits.max_total_executions).max(0),
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionRecord {
@@ -347,26 +490,25 @@ fn decode_duration_ms(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Resul
     })
 }
 
-fn migrate(conn: &Connection) -> Result<()> {
+fn schema_version(conn: &Connection) -> Result<i64> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > SCHEMA_VERSION {
         return Err(WhyChangedError::Message(format!(
             "database schema version {version} is newer than this WhyChanged build supports ({SCHEMA_VERSION})"
         )));
     }
+    Ok(version)
+}
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let version = schema_version(conn)?;
     if version == SCHEMA_VERSION {
         return Ok(());
     }
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version > SCHEMA_VERSION {
-        conn.execute_batch("ROLLBACK")?;
-        return Err(WhyChangedError::Message(format!(
-            "database schema version {version} is newer than this WhyChanged build supports ({SCHEMA_VERSION})"
-        )));
-    }
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let version = schema_version(&tx)?;
     if version == 0 {
-        conn.execute_batch(
+        tx.execute_batch(
             "CREATE TABLE projects (
                 project_id TEXT PRIMARY KEY,
                 root_path TEXT NOT NULL,
@@ -394,37 +536,36 @@ fn migrate(conn: &Connection) -> Result<()> {
              CREATE INDEX executions_project_time ON executions(project_id, id DESC);
              CREATE INDEX executions_baseline ON executions(project_id, command_key, cwd_key, exit_code, id DESC);
              CREATE INDEX executions_snapshot ON executions(snapshot_id);
-             CREATE INDEX snapshots_project ON snapshots(project_id);
-             PRAGMA user_version=2;",
+             CREATE INDEX snapshots_project ON snapshots(project_id);",
         )?;
     } else if version == 1 {
-        conn.execute_batch(
-            "CREATE INDEX executions_snapshot ON executions(snapshot_id);
-             PRAGMA user_version=2;",
+        tx.execute_batch("CREATE INDEX executions_snapshot ON executions(snapshot_id);")?;
+    }
+    if version < 3 {
+        tx.execute_batch(
+            "CREATE TABLE retention_cleanup (
+                id INTEGER PRIMARY KEY CHECK (id=1),
+                completed_at INTEGER NOT NULL,
+                age INTEGER NOT NULL,
+                project_limit INTEGER NOT NULL,
+                total_limit INTEGER NOT NULL
+             );
+             PRAGMA user_version=3;",
         )?;
     }
-    conn.execute_batch("COMMIT")?;
+    tx.commit()?;
     Ok(())
 }
 
 fn prune(tx: &rusqlite::Transaction<'_>, project_id: &str) -> Result<()> {
-    let max_executions = std::env::var("WHICHANGED_MAX_EXECUTIONS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(1000);
-    let retention_days = std::env::var("WHICHANGED_RETENTION_DAYS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(365);
-    let max_total_executions = std::env::var("WHICHANGED_MAX_TOTAL_EXECUTIONS")
-        .ok()
-        .and_then(|value| value.parse::<i64>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(50_000);
-    let cutoff = now_epoch_seconds().saturating_sub(retention_days.saturating_mul(86_400));
-    prune_with_limits(tx, project_id, max_executions, cutoff, max_total_executions)
+    let limits = RetentionLimits::configured();
+    prune_with_limits(
+        tx,
+        project_id,
+        limits.max_executions,
+        limits.cutoff(now_epoch_seconds()),
+        limits.max_total_executions,
+    )
 }
 
 fn prune_with_limits(
@@ -434,16 +575,16 @@ fn prune_with_limits(
     cutoff: i64,
     max_total_executions: i64,
 ) -> Result<()> {
-    tx.execute(
+    let age = tx.execute(
         "DELETE FROM executions WHERE started_at<?1",
         params![cutoff],
     )?;
-    tx.execute(
+    let project_limit = tx.execute(
         "DELETE FROM executions WHERE project_id=?1 AND id NOT IN \
          (SELECT id FROM executions WHERE project_id=?1 ORDER BY id DESC LIMIT ?2)",
         params![project_id, max_executions],
     )?;
-    tx.execute(
+    let total_limit = tx.execute(
         "DELETE FROM executions WHERE id NOT IN \
          (SELECT id FROM executions ORDER BY id DESC LIMIT ?1)",
         params![max_total_executions],
@@ -458,6 +599,18 @@ fn prune_with_limits(
          (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id)",
         [],
     )?;
+    if age + project_limit + total_limit > 0 {
+        tx.execute(
+            "INSERT OR REPLACE INTO retention_cleanup (id, completed_at, age, project_limit, total_limit)
+             VALUES (1, ?1, ?2, ?3, ?4)",
+            params![
+                now_epoch_seconds(),
+                age as i64,
+                project_limit as i64,
+                total_limit as i64
+            ],
+        )?;
+    }
     Ok(())
 }
 

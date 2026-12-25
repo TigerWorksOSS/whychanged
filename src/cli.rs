@@ -7,7 +7,7 @@ use crate::{
     Result,
     comparison::{self, Change},
     diagnostics, execution, platform, privacy, project, snapshot,
-    storage::{Storage, StoredExecution},
+    storage::{self, Storage, StoredExecution},
 };
 
 #[derive(Debug, Parser)]
@@ -62,6 +62,11 @@ enum Commands {
     /// Show the recorded environment snapshot for a run ID from timeline.
     Show {
         run_id: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview which stored executions are eligible for retention cleanup.
+    Retention {
         #[arg(long)]
         json: bool,
     },
@@ -219,6 +224,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             filters,
         } => timeline(json, limit.clamp(1, 100), filters),
         Commands::Show { run_id, json } => show(run_id, json),
+        Commands::Retention { json } => retention(json),
         Commands::Doctor { json, shell_hooks } => {
             doctor(json, shell_hooks.unwrap_or(ShellHooks::Unknown))
         }
@@ -651,6 +657,45 @@ fn show(run_id: i64, json: bool) -> Result<i32> {
     } else {
         diagnostics::print_execution(&run);
         diagnostics::print_snapshot(&run.snapshot);
+    }
+    Ok(0)
+}
+
+fn retention(json: bool) -> Result<i32> {
+    let project = current_project().ok();
+    let report = storage::retention_preview(
+        &platform::data_dir()?,
+        project.as_ref().map(|project| project.id.as_str()),
+    )?;
+    if json {
+        print_json(&report)?;
+    } else {
+        println!("Retention age limit: {} days", report.limits.retention_days);
+        println!(
+            "Per-project execution limit: {}",
+            report.limits.max_executions
+        );
+        println!(
+            "Total execution limit: {}",
+            report.limits.max_total_executions
+        );
+        println!("Eligible executions: {}", report.eligible_total);
+        println!("  Age limit: {}", report.eligible.age);
+        if report.project_scope_available {
+            println!("  Current project limit: {}", report.eligible.project_limit);
+        } else {
+            println!("  Current project limit: unavailable outside a tracked project");
+        }
+        println!("  Total limit: {}", report.eligible.total_limit);
+        if let Some(last_cleanup) = report.last_cleanup {
+            println!(
+                "Last recorded cleanup: removed {} executions at Unix timestamp {}",
+                last_cleanup.removed.total(),
+                last_cleanup.completed_at,
+            );
+        } else {
+            println!("Cleanup history: unavailable");
+        }
     }
     Ok(0)
 }
