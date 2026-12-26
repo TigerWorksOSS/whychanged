@@ -1,5 +1,12 @@
 # WhyChanged
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/whychanged-logo-dark.svg">
+  <img src="assets/branding/whychanged-logo-light.svg" alt="WhyChanged Terminal + Diff logo" width="284" height="64">
+</picture>
+
+[Brand assets and usage guide](assets/branding/README.md)
+
 **It worked yesterday. What changed?**
 
 WhyChanged is a local-first command-line tool for debugging failed builds, tests,
