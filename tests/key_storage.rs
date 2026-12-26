@@ -90,6 +90,7 @@ impl Case {
             .current_dir(&self.project)
             .env("WHICHANGED_DATA_DIR", &self.data)
             .env_remove("WHICHANGED_KEY_BACKEND")
+            .env_remove("WHICHANGED_TEST_SAVE_FAILURE")
             .env("WHICHANGED_TEST_KEY_STORE", backend)
             .env("LANG", TRACKED)
             .env("BUILD_TOKEN", EXCLUDED)
@@ -102,10 +103,23 @@ impl Case {
     }
 
     fn record(&self, name: &str, backend: &str, args: &[&str]) -> Output {
+        self.record_with_save_failure(name, backend, args, false)
+    }
+
+    fn record_with_save_failure(
+        &self,
+        name: &str,
+        backend: &str,
+        args: &[&str],
+        fail_save: bool,
+    ) -> Output {
         let stdout_path = self.logs.join(format!("{name}.out"));
         let stderr_path = self.logs.join(format!("{name}.err"));
-        let mut child = self
-            .cli(backend)
+        let mut command = self.cli(backend);
+        if fail_save {
+            command.env("WHICHANGED_TEST_SAVE_FAILURE", "1");
+        }
+        let mut child = command
             .args(args)
             .stdin(Stdio::null())
             .stdout(fs::File::create(&stdout_path).unwrap())
@@ -134,7 +148,11 @@ impl Case {
     }
 
     fn db(&self) -> Connection {
-        Connection::open(self.data.join("whychanged.sqlite3")).unwrap()
+        Connection::open_with_flags(
+            self.data.canonicalize().unwrap().join("whychanged.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap()
     }
 
     fn scan(&self) {
@@ -283,6 +301,17 @@ fn failed_and_slow_key_access_leave_the_child_and_retained_history_intact() {
             stderr.contains("capture not recorded") && stderr.contains(diagnostic),
             "{stderr}"
         );
+        let status: Value =
+            serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+                .unwrap();
+        assert_eq!(status["recorded"], false);
+        let expected_reason = match backend {
+            "denied" => "keystore-denied",
+            "cancelled" => "keystore-cancelled",
+            "timeout" => "keystore-timeout",
+            _ => "keystore-unavailable",
+        };
+        assert_eq!(status["reason"], expected_reason);
         inspect_rows(&case.db(), 1);
         assert_eq!(case.timeline("after-failure"), [seed]);
         assert_eq!(
@@ -291,16 +320,68 @@ fn failed_and_slow_key_access_leave_the_child_and_retained_history_intact() {
         );
         assert!(!case.data.join("fingerprint.key").exists());
         assert_recorded(&case.run("after-restore", "ready"));
+        let restored_status: Value =
+            serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+                .unwrap();
+        assert_eq!(restored_status, serde_json::json!({"recorded": true}));
         inspect_rows(&case.db(), 2);
         case.scan();
     }
 }
 
 #[test]
+fn failed_save_clears_a_previously_successful_recording_status() {
+    let case = Case::new();
+    let seed = case.seed();
+    let before: Value =
+        serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+            .unwrap();
+    assert_eq!(before, serde_json::json!({"recorded": true}));
+
+    #[cfg(unix)]
+    let args = ["run", "--", "/bin/sh", "-c", "printf child-ran; exit 9"];
+    #[cfg(windows)]
+    let args = ["run", "--", ".\\tracked.cmd"];
+    let output = case.record_with_save_failure("failed-save", "ready", &args, true);
+    assert_eq!(output.status.code(), Some(9), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "child-ran");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("result could not be stored"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let after: Value =
+        serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+            .unwrap();
+    assert_eq!(after, serde_json::json!({"recorded": false}));
+    assert_eq!(case.timeline("after-save-failure"), [seed]);
+    inspect_rows(&case.db(), 1);
+    case.scan();
+}
+
+#[test]
+fn privacy_scanner_detects_raw_canaries_in_sqlite_page_bytes() {
+    let case = Case::new();
+    let path = case.data.join("scanner-control.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("CREATE TABLE control(value TEXT)", [])
+        .unwrap();
+    conn.execute("INSERT INTO control(value) VALUES (?1)", [TRACKED])
+        .unwrap();
+    drop(conn);
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+        has_canary(&bytes),
+        "scanner must catch a deliberate raw-value leak in SQLite page data"
+    );
+}
+
+#[test]
 fn live_rollback_journal_and_post_cleanup_artifacts_are_private() {
     let case = Case::new();
     case.seed();
-    let mut conn = case.db();
+    let mut conn = Connection::open(case.data.join("whychanged.sqlite3")).unwrap();
     let mode: String = conn
         .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
         .unwrap();

@@ -50,10 +50,16 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 Some((storage, project, command_key, cwd_key, state))
             }
             Err(error @ crate::WhyChangedError::Key(_)) => {
+                if let Ok(data_dir) = crate::platform::data_dir() {
+                    let _ = crate::recording_status::record_key_failure(&data_dir, &error);
+                }
                 eprintln!("whychanged: capture not recorded: {error}");
                 None
             }
             Err(error) => {
+                if let Ok(data_dir) = crate::platform::data_dir() {
+                    let _ = crate::recording_status::record_failure(&data_dir);
+                }
                 eprintln!(
                     "whychanged: could not open local history; running command without history: {}",
                     diagnostics::sanitize_text(&error.to_string())
@@ -62,6 +68,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             }
         },
         Err(error) => {
+            if let Ok(data_dir) = crate::platform::data_dir() {
+                let _ = crate::recording_status::record_failure(&data_dir);
+            }
             eprintln!(
                 "whychanged: {}; running command without history",
                 diagnostics::sanitize_text(&error.to_string())
@@ -227,19 +236,31 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     let exit_code = exit_code.unwrap_or(1);
 
     if let Some((mut storage, project, command_key, cwd_key, state)) = context.take() {
-        match storage.save_execution(
-            &project,
-            NewExecution {
-                command_key: &command_key,
-                command_label: &command_label,
-                cwd_key: &cwd_key,
-                state: &state,
-                duration_ms,
-                exit_code: Some(exit_code),
-                started_at,
-            },
-        ) {
+        let execution = NewExecution {
+            command_key: &command_key,
+            command_label: &command_label,
+            cwd_key: &cwd_key,
+            state: &state,
+            duration_ms,
+            exit_code: Some(exit_code),
+            started_at,
+        };
+        #[cfg(all(debug_assertions, feature = "test-key-store"))]
+        let save_result = if std::env::var_os("WHICHANGED_TEST_SAVE_FAILURE").is_some() {
+            Err(crate::WhyChangedError::Message(
+                "injected test save failure".into(),
+            ))
+        } else {
+            storage.save_execution(&project, execution)
+        };
+        #[cfg(not(all(debug_assertions, feature = "test-key-store")))]
+        let save_result = storage.save_execution(&project, execution);
+
+        match save_result {
             Ok(id) if exit_code != 0 => {
+                if let Ok(data_dir) = storage.data_dir().canonicalize() {
+                    let _ = crate::recording_status::record_success(&data_dir);
+                }
                 let failed = ExecutionRecord {
                     id,
                     snapshot_id: 0,
@@ -295,11 +316,18 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     ),
                 }
             }
-            Ok(_) => {}
-            Err(error) => eprintln!(
-                "whychanged: command ran, but its result could not be stored: {}",
-                diagnostics::sanitize_text(&error.to_string())
-            ),
+            Ok(_) => {
+                if let Ok(data_dir) = storage.data_dir().canonicalize() {
+                    let _ = crate::recording_status::record_success(&data_dir);
+                }
+            }
+            Err(error) => {
+                let _ = crate::recording_status::record_failure(storage.data_dir());
+                eprintln!(
+                    "whychanged: command ran, but its result could not be stored: {}",
+                    diagnostics::sanitize_text(&error.to_string())
+                );
+            }
         }
     }
     exit_code
