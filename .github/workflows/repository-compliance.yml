@@ -1,0 +1,39 @@
+name: Repository protection compliance
+
+on:
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: repository-protection-compliance
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.repository == 'TigerWorksOSS/whychanged' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read repository protection
+        env:
+          PROTECTION_AUDIT_TOKEN: ${{ secrets.PROTECTION_AUDIT_TOKEN }}
+        run: |
+          if [[ -z "$PROTECTION_AUDIT_TOKEN" ]]; then
+            echo "::error::Configure the read-only PROTECTION_AUDIT_TOKEN secret before enabling this monitor."
+            exit 1
+          fi
+          python3 scripts/repository_compliance.py > "$RUNNER_TEMP/protection-report.md"
+      - name: Update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X PATCH repos/TigerWorksOSS/whychanged/issues/85 \
+            -F "body=@$RUNNER_TEMP/protection-report.md" --silent
