@@ -1,0 +1,101 @@
+use super::*;
+use crossterm::event::KeyCode::*;
+use ratatui::backend::TestBackend;
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| view::draw(frame, app)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+fn sample() -> App {
+    let mut app = App::default();
+    for (id, cmd, exit) in [(3, "cargo", 1), (2, "npm", 0), (1, "cargo", 0)] {
+        app.rows.push(HistoryRow {
+            id,
+            command: cmd.into(),
+            started: 42,
+            duration: 0,
+            exit: Some(exit),
+        });
+    }
+    app.filter();
+    app
+}
+
+#[test]
+fn filters_and_pins_survive_tab_navigation() {
+    let mut app = sample();
+    for key in [
+        End,
+        Char('b'),
+        Char('/'),
+        Char('C'),
+        Char('A'),
+        Enter,
+        Char('f'),
+        Tab,
+    ] {
+        app.key(key);
+    }
+    assert!(app.page == Page::Timeline);
+    assert_eq!(app.visible, [0]);
+    assert_eq!(app.pinned, Some(1));
+    app.key(Esc);
+    assert_eq!(app.visible.len(), 3);
+    for key in [Char('/'), Char('#'), Char('2'), Enter] {
+        app.key(key);
+    }
+    assert_eq!(app.current().unwrap().id, 2);
+    app.key(Char('/'));
+    app.key(Char('q'));
+    assert!(render(&mut app, 80, 24).contains("No matches"));
+    app.key(Esc);
+    assert!(!app.key(Char('q')));
+}
+
+#[test]
+fn resizing_scrolls_help_and_keeps_selection_in_view() {
+    let mut app = sample();
+    app.key(End);
+    assert!(render(&mut app, 20, 5).contains("Resize"));
+    assert!(render(&mut app, 36, 10).contains("#1"));
+    app.key(Char('?'));
+    app.key(End);
+    assert!(render(&mut app, 42, 10).contains("quit"));
+    app.key(Esc);
+    assert_eq!(app.current().unwrap().id, 1);
+    assert!(render(&mut app, 100, 30).contains("2 passed"));
+    assert!(render(&mut App::default(), 60, 15).contains("No recorded runs"));
+}
+
+#[test]
+fn comparison_redacts_values_and_stacks_when_narrow() {
+    let snapshot = |id, secret: &str| {
+        serde_json::from_value(serde_json::json!({
+        "execution":{"id":id,"snapshot_id":id,"command_key":"private","command_label":"npm\u{1b}[2J","cwd_key":"private","started_at":0,"duration_ms":1,"exit_code":0},
+        "snapshot":{"id":id,"captured_at":0,"state":{"os":"macos","architecture":"arm","project_root":"test","working_directory":"","runtimes":{},"environment":{"NODE_ENV":secret},"files":{"package.json":secret},"git":null}}
+    })).unwrap()
+    };
+    let mut app = App {
+        page: Page::Compare,
+        baseline: Some(snapshot(1, "private-one")),
+        detail: Some(snapshot(2, "private-two")),
+        ..App::default()
+    };
+    for width in [54, 110] {
+        let text = render(&mut app, width, 40);
+        assert!(text.contains("NODE_ENV") && text.contains("package.json"));
+        assert!(!text.contains("private") && !text.contains('\x1b'));
+        assert_eq!(text.contains("- Before"), width < 80);
+    }
+    app.page = Page::Snapshot;
+    let text = render(&mut app, 80, 24);
+    assert!(text.contains("NODE_ENV") && !text.contains("private"));
+}

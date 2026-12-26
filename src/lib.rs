@@ -10,6 +10,7 @@ mod recording_status;
 pub mod shell;
 pub mod snapshot;
 pub mod storage;
+mod tui;
 mod update;
 
 use thiserror::Error;
