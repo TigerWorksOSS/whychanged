@@ -30,6 +30,20 @@ fn catalogs(directory: &str) -> BTreeMap<String, Catalog> {
         .collect()
 }
 
+// Catalogs are embedded here, including when Cargo runs outside CI.
+// Match the Cc and Bidi_Control checks in scripts/check-locales.py.
+fn validate_display_text(code: &str, key: &str, text: &str) {
+    for ch in text.chars() {
+        let bidi = matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        assert!(
+            !ch.is_control() && !bidi,
+            "{code:?}:{key:?}: prohibited control U+{:04X}",
+            ch as u32
+        );
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=locales");
     let source = messages(Path::new("locales/en.json"));
@@ -44,6 +58,7 @@ fn main() {
     for code in codes {
         let metadata = registry.get(code);
         let name = metadata.and_then(|info| info.get("name")).unwrap_or(code);
+        validate_display_text(code, "name", name);
         let rtl = metadata
             .and_then(|info| info.get("direction"))
             .is_some_and(|dir| dir == "rtl");
@@ -56,6 +71,7 @@ fn main() {
             "Language {{ code: {code:?}, name: {name:?}, rtl: {rtl}, messages: &[\n"
         ));
         for (key, value) in messages.into_iter().flatten() {
+            validate_display_text(code, key, value);
             output.push_str(&format!("({key:?}, {value:?}),\n"));
         }
         output.push_str("]},\n");

@@ -57,6 +57,18 @@ def read_object(path):
     return data
 
 
+# Unicode Bidi_Control from PropList.txt. Other Cf characters include joiners.
+BIDI_CONTROL = re.compile(r"[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+
+
+def validate_display_text(label, value):
+    if any(unicodedata.category(char) == "Cc" for char in value):
+        raise ValueError(f"{label}: terminal control character")
+    match = BIDI_CONTROL.search(value)
+    if match:
+        raise ValueError(f"{label}: bidi control U+{ord(match.group()):04X}")
+
+
 def has_token(value, token):
     return re.search(rf"(?<![a-zA-Z]){re.escape(token)}(?![a-zA-Z])", value)
 
@@ -69,8 +81,7 @@ def validate(path, source=None):
             raise ValueError(f"{label}: unknown or invalid key")
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{label}: use a nonempty string or omit the key")
-        if any(unicodedata.category(char) == "Cc" for char in value):
-            raise ValueError(f"{label}: terminal control character")
+        validate_display_text(label, value)
         if any(char in PLACEHOLDER.sub("", value) for char in "{}"):
             raise ValueError(f"{label}: malformed placeholder")
         if source is not None and Counter(PLACEHOLDER.findall(value)) != Counter(
@@ -94,10 +105,10 @@ def main():
             or not isinstance(metadata, dict)
             or not isinstance(metadata.get("name"), str)
             or not metadata["name"].strip()
-            or any(unicodedata.category(char) == "Cc" for char in metadata["name"])
             or metadata.get("direction", "ltr") not in {"ltr", "rtl"}
         ):
             raise ValueError(f"languages.json:{code}: invalid locale metadata")
+        validate_display_text(f"languages.json:{code}:name", metadata["name"])
     reviewed = {
         path.stem: validate(path, source)
         for path in (ROOT / "reviewed").glob("*.json")
