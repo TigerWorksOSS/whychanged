@@ -102,6 +102,20 @@ databases, private workflow files, or machine-specific configuration. Sanitize
 diagnostics and paths before sharing them. Follow [SECURITY.md](SECURITY.md) to
 report vulnerabilities privately.
 
+Use synthetic fixtures, history, commands, and output. Capture screenshots
+and recordings from an isolated temporary profile and a synthetic project.
+Use a generic account name such as `demo`, a generic hostname, and
+`example.com` addresses. Use project-relative paths or supported home-directory
+notation in examples. Keep real databases and fingerprint keys out of fixtures.
+
+Capture just the terminal content. Review the final exported image at full size
+and review every distinct scene or frame in recordings. Check the title bar,
+prompt, tabs, background, backgrounds behind transparent areas, and any
+displayed commands or environment data. Strip screenshot EXIF, XMP, and comments
+before committing; for example, export a fresh PNG with metadata disabled.
+Run `python3 scripts/check_privacy.py` with ExifTool installed. The check
+inspects metadata and tracked paths. The visual review is a separate step.
+
 ## Commits and sign-off
 
 The repository does not currently require Developer Certificate of Origin

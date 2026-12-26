@@ -10,6 +10,8 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from check_privacy import has_private_home_path
+
 
 ARCHIVES = (
     "whychanged-aarch64-apple-darwin.tar.gz",
@@ -25,6 +27,11 @@ def fail(message: str) -> None:
     raise ValueError(message)
 
 
+def verify_member_privacy(path: Path, data: bytes) -> None:
+    if has_private_home_path(data, allow_runner=True):
+        fail(f"{path.name}: archive contains a private home path")
+
+
 def verify_archive(path: Path) -> None:
     executable = "whychanged.exe" if path.suffix == ".zip" else "whychanged"
     expected = {"README.md", "LICENSE", executable}
@@ -34,21 +41,37 @@ def verify_archive(path: Path) -> None:
             members = archive.infolist()
             names = [member.filename for member in members]
             if set(names) != expected or len(names) != len(expected):
-                fail(f"{path.name}: expected root-level files {sorted(expected)}, got {names}")
+                fail(f"{path.name}: expected root-level files {sorted(expected)}")
             if any(member.is_dir() for member in members):
                 fail(f"{path.name}: unexpected directory entry")
+            verify_member_privacy(path, archive.comment)
+            for member in members:
+                verify_member_privacy(path, member.comment + member.extra)
+                verify_member_privacy(path, archive.read(member))
         return
 
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
         names = [member.name for member in members]
         if set(names) != expected or len(names) != len(expected):
-            fail(f"{path.name}: expected root-level files {sorted(expected)}, got {names}")
+            fail(f"{path.name}: expected root-level files {sorted(expected)}")
         if any(not member.isfile() for member in members):
             fail(f"{path.name}: archive entries must be regular files")
         binary = next(member for member in members if member.name == executable)
         if binary.mode & 0o111 == 0:
             fail(f"{path.name}: {executable} is not marked executable")
+        for member in members:
+            if member.uname not in {"", "root", "runner"} or member.gname not in {
+                "", "root", "runner", "admin", "staff", "wheel", "docker"
+            }:
+                fail(f"{path.name}: archive contains unexpected owner metadata")
+            for value in member.pax_headers.values():
+                verify_member_privacy(path, value.encode())
+            contents = archive.extractfile(member)
+            if contents is None:
+                fail(f"{path.name}: could not read archive member")
+            with contents:
+                verify_member_privacy(path, contents.read())
 
 
 def verify(directory: Path) -> None:

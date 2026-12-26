@@ -29,7 +29,10 @@ workflow run and each distribution before announcing availability.
    tag against `Cargo.toml`, then runs formatting, Clippy, tests on Linux,
    macOS, and Windows, and a locked crates.io package dry-run. It builds five
    supported platform archives and checks archive contents and SHA-256 files
-   before creating a GitHub Release. Inspect every job in the run.
+   before creating a GitHub Release. The archive check scans member data and
+   archive metadata for private home paths. Inspect every job in the run and
+   review any new asset filenames, archive contents, and embedded metadata
+   before publishing. Use CI-built archives and synthetic examples.
 3. **Create and push the stable tag** from the merged commit:
 
    ```sh

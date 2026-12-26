@@ -12,7 +12,16 @@ export WHICHANGED_KEY_BACKEND=file
 mkdir "$demo/project"
 cd "$demo/project"
 
-whychanged init
+# The program initializes the actual temporary project. Show a stable path
+# in the transcript so recordings stay independent of the capture machine.
+initialized=$(whychanged init)
+printf '%s\n' "$initialized" | awk -v project="$(pwd -P)" '
+    {
+        start = index($0, project)
+        if (start) $0 = substr($0, 1, start - 1) "./demo-project" substr($0, start + length(project))
+        print
+    }
+'
 printf '22\n' > .node-version
 printf '\n$ whychanged run -- sh -c "grep -qx 22 .node-version && echo check-passed"\n'
 whychanged run -- sh -c 'grep -qx 22 .node-version && echo check-passed'
