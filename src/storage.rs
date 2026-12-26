@@ -217,8 +217,15 @@ impl Storage {
     /// Unlike CLI capture, browsing must never initialize or migrate a history.
     pub(crate) fn browse(dir: &Path) -> Result<Option<Self>> {
         let name = "whychanged.sqlite3";
-        if !dir.join(name).try_exists()? {
-            return Ok(None);
+        match std::fs::symlink_metadata(dir.join(name)) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => {
+                return Err(WhyChangedError::Message(
+                    "WhyChanged database is not a regular file".into(),
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
         }
         let conn = Connection::open_with_flags(
             dir.canonicalize()?.join(name),

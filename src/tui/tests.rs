@@ -72,7 +72,7 @@ fn resizing_scrolls_help_and_keeps_selection_in_view() {
     app.key(Esc);
     assert_eq!(app.current().unwrap().id, 1);
     assert!(render(&mut app, 100, 30).contains("2 passed"));
-    assert!(render(&mut App::default(), 60, 15).contains("No recorded runs"));
+    assert!(render(&mut App::default(), 60, 15).contains("No history yet"));
 }
 
 #[test]
@@ -350,4 +350,84 @@ fn beta_acceptance_is_persistent_and_corruption_fails_closed() {
     save_beta_acceptance(&path).unwrap();
     assert!(beta_accepted(&path));
     assert!(save_beta_acceptance(&dir.path().join("data")).is_err());
+}
+
+#[test]
+fn missing_empty_and_populated_history_refresh_without_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let mut app = App::default();
+    app.reload_from(Storage::browse(&missing));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("No history yet") && screen.contains("whychanged run -- cargo test"));
+    assert!(screen.contains("Then press r to refresh") && !screen.contains("Cannot read"));
+    assert!(!missing.exists());
+
+    std::fs::create_dir(&missing).unwrap();
+    let path = missing.join("whychanged.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(project_id TEXT, root_path TEXT);
+        CREATE TABLE executions(id INTEGER, project_id TEXT, command_label TEXT,
+        started_at INTEGER, duration_ms INTEGER, exit_code INTEGER);",
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    app.reload_from(Storage::browse(&missing));
+    assert!(render(&mut app, 80, 24).contains("No history yet"));
+    assert!(app.message.is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    db.execute_batch(
+        "INSERT INTO projects VALUES ('a','/project');
+        INSERT INTO executions VALUES (1,'a','cargo test',1,20,0);",
+    )
+    .unwrap();
+    app.reload_from(Storage::browse(&missing));
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("cargo test") && !screen.contains("No history yet"));
+    assert!(app.message.is_empty());
+}
+
+#[test]
+fn broken_database_and_incompatible_schema_remain_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whychanged.sqlite3");
+    for content in [&b"private-canary is not a database"[..], &b""[..]] {
+        std::fs::write(&path, content).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut app = App::default();
+        app.reload_from(Storage::browse(dir.path()));
+        let screen = render(&mut app, 80, 24);
+        assert!(
+            screen.contains("History unavailable") && screen.contains("Cannot read local history")
+        );
+        assert!(!screen.contains("private-canary") && !screen.contains("No history yet"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(Storage::browse(dir.path()).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_history_is_not_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let restricted = dir.path().join("restricted");
+    std::fs::create_dir(&restricted).unwrap();
+    std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = Storage::browse(&restricted);
+    std::fs::set_permissions(&restricted, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut app = App::default();
+    app.reload_from(result);
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("Cannot read local history"));
+    assert!(!screen.contains("No history yet"));
 }
