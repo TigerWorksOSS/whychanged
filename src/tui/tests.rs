@@ -99,3 +99,34 @@ fn comparison_redacts_values_and_stacks_when_narrow() {
     let text = render(&mut app, 80, 24);
     assert!(text.contains("NODE_ENV") && !text.contains("private"));
 }
+
+#[test]
+fn malformed_snapshot_errors_do_not_echo_values() {
+    let error = serde_json::from_str::<crate::snapshot::SnapshotState>(
+        r#"{"environment":"private-canary"}"#,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("private-canary"));
+    let db_error =
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error));
+    assert!(!safe_error(&db_error.into()).contains("private-canary"));
+}
+
+#[test]
+fn stored_control_sequences_are_inert_in_list_rows() {
+    let mut app = sample();
+    app.rows[0].command = "npm\x1b]52;c;test\x07\x1b[2J\u{9b}31m".into();
+    let text = render(&mut app, 160, 20);
+    assert!(text.contains("npm\\u{001B}"));
+    assert!(!text.chars().any(char::is_control));
+}
+
+#[test]
+fn tiny_terminal_keeps_quit_available_during_search() {
+    let mut app = sample();
+    app.key(Char('/'));
+    render(&mut app, 30, 7);
+    app.key(Char('x'));
+    assert!(app.query.is_empty());
+    assert!(!app.key(Char('q')));
+}

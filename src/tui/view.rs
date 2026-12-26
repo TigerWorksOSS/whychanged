@@ -64,7 +64,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     use Page::*;
     let a = frame.area();
     let ink = Ink::new(app.theme);
-    if a.width < 36 || a.height < 10 {
+    app.too_small = a.width < 36 || a.height < 10;
+    if app.too_small {
         frame.render_widget(
             Paragraph::new("Resize to 36 × 10 or larger.  q quit").wrap(Wrap { trim: true }),
             a,
@@ -195,11 +196,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             } else if count == 0 {
                 lines.push(Line::raw(" No matches. Esc clears filters."));
             } else {
-                let passed = app
-                    .visible
-                    .iter()
-                    .filter(|&&i| app.rows[i].exit == Some(0))
-                    .count();
+                let passed = app.passed;
                 if app.page == Overview && app.height >= 6 {
                     lines.push(Line::from(vec![
                         ink.title(format!(" {count} runs ")),
@@ -228,13 +225,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                     );
                 }
                 app.height -= lines.len();
-                let peak = app
-                    .visible
-                    .iter()
-                    .map(|&i| app.rows[i].duration)
-                    .max()
-                    .unwrap_or(1)
-                    .max(1);
+                let peak = app.peak;
                 for pos in item_window(app.selected, count, app.height) {
                     let r = &app.rows[app.visible[pos]];
                     let ok = r.exit == Some(0);

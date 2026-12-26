@@ -296,7 +296,8 @@ Run `whychanged tui` in an interactive terminal. The browser opens the most
 recently active project. It reads up to 10,000 recent run summaries per project
 and loads snapshots on demand. It works without the fingerprint key and does
 not initialize or migrate history, run commands, probe runtimes or check for
-updates. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
+updates. SQLite may create its usual `-shm` and `-wal` sidecars when opening a
+WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
 
 | Keys | Action |
 | --- | --- |

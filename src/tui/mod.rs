@@ -6,9 +6,7 @@ mod view;
 mod windows;
 
 use crate::{
-    Result, WhyChangedError,
-    diagnostics::sanitize_text,
-    platform,
+    Result, WhyChangedError, platform,
     storage::{HistoryRow, Storage, StoredExecution},
 };
 use crossterm::{
@@ -134,7 +132,19 @@ struct App {
     message: String,
     scroll: usize,
     height: usize,
+    too_small: bool,
+    passed: usize,
+    peak: u64,
     theme: usize,
+}
+
+// SQLite and serde errors can quote values from a malformed record. Only
+// application-authored messages are suitable for display in the browser.
+fn safe_error(error: &WhyChangedError) -> &str {
+    match error {
+        WhyChangedError::Message(message) => message,
+        _ => "Cannot read local history. Press r to retry.",
+    }
 }
 
 impl App {
@@ -146,10 +156,7 @@ impl App {
             ..Self::default()
         };
         if let Err(e) = self.load(id) {
-            self.message = format!(
-                "Cannot open history: {}  [r] Retry",
-                sanitize_text(&e.to_string())
-            );
+            self.message = safe_error(&e).to_owned();
         }
     }
 
@@ -205,6 +212,14 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        // Recompute aggregates only when the visible set changes, not on
+        // every cursor movement or resize.
+        self.passed = 0;
+        self.peak = 1;
+        for &i in &self.visible {
+            self.passed += usize::from(self.rows[i].exit == Some(0));
+            self.peak = self.peak.max(self.rows[i].duration);
+        }
         self.selected = 0;
     }
 
@@ -252,6 +267,9 @@ impl App {
     fn key(&mut self, key: KeyCode) -> bool {
         use KeyCode::*;
         use Page::*;
+        if self.too_small {
+            return key != Char('q');
+        }
         if self.editing {
             match key {
                 Esc => {
@@ -309,7 +327,7 @@ impl App {
             }
             Enter if self.page == Projects && !self.projects.is_empty() => {
                 if let Err(e) = self.select_project(self.project_cursor) {
-                    self.message = sanitize_text(&e.to_string())
+                    self.message = safe_error(&e).to_owned()
                 }
             }
             Char('1'..='3') | Tab | BackTab | Left | Right if list => {
@@ -335,8 +353,7 @@ impl App {
             }
             Enter | Char('c') if list || self.page == Snapshot => {
                 if let Err(e) = self.inspect(key == Char('c')) {
-                    self.message =
-                        format!("Snapshot unavailable: {}", sanitize_text(&e.to_string()))
+                    self.message = safe_error(&e).to_owned()
                 }
             }
             _ => {
