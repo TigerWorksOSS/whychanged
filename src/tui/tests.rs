@@ -301,3 +301,13 @@ fn unicode_truncation_preserves_display_columns_and_clusters() {
     assert_eq!(view::path_tail("/projects/e\u{301}甲", 4), "…e\u{301}甲");
     assert_eq!(view::clip("ก\u{0e49}中Z", 3), "ก\u{0e49}…");
 }
+
+#[test]
+fn navigation_keeps_full_labels_at_the_single_row_threshold() {
+    for width in [46, 47, 48] {
+        let screen = render(&mut sample(), width, 16);
+        for label in ["1 Overview", "2 History", "3 Timeline", "p Projects"] {
+            assert!(screen.contains(label), "{width}: {screen}");
+        }
+    }
+}

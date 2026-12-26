@@ -113,7 +113,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         1
     };
     let tabs_per_line = tabs.len() / usize::from(nav_height);
-    let tab_budget = usize::from(a.width) / tabs_per_line;
+    let tab_budget = if nav_height == 1 {
+        usize::from(a.width)
+    } else {
+        usize::from(a.width) / tabs_per_line
+    };
     for (i, chunk) in tabs.chunks(tabs_per_line).enumerate() {
         let mut nav = Vec::new();
         for &(page, key, title) in chunk {

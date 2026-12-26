@@ -76,12 +76,20 @@ jobs:
             fi
             exit 0
           fi
-          git -c user.name='github-actions[bot]' \
-              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-              commit --signoff -m 'Update Crowdin-approved TUI translations'
           ref="refs/heads/$branch"
           previous=$(git ls-remote origin "$ref" | cut -f1)
-          git push --force-with-lease="$ref:$previous" origin "HEAD:$ref"
+          previous_tree=""
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags --depth=1 origin "$previous"
+            previous_tree=$(git rev-parse "$previous^{tree}")
+          fi
+          proposed_tree=$(git write-tree)
+          if [[ "$proposed_tree" != "$previous_tree" ]]; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit --signoff -m 'Update Crowdin-approved TUI translations'
+            git push --force-with-lease="$ref:$previous" origin "HEAD:$ref"
+          fi
           existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
           if [[ -z "$existing" ]]; then
             gh pr create --head "$branch" --base main \
