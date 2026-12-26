@@ -24,6 +24,8 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Browse local history interactively in a terminal (read-only).
+    Tui,
     /// Initialize project tracking.
     Init,
     Enable,
@@ -219,6 +221,7 @@ struct DoctorReport {
 
 pub fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
+        Commands::Tui => crate::tui::run(),
         Commands::Init => init(),
         Commands::Update { command } => crate::update::dispatch(command),
         Commands::Enable => automatic(true),

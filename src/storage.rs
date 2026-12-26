@@ -204,7 +204,68 @@ pub struct Storage {
     key: Option<key_store::Key>,
 }
 
+/// Small list rows keep snapshot payloads and private keys out of the UI cache.
+pub(crate) struct HistoryRow {
+    pub id: i64,
+    pub command: String,
+    pub started: i64,
+    pub duration: u64,
+    pub exit: Option<i32>,
+}
+
 impl Storage {
+    /// Unlike CLI capture, browsing must never initialize or migrate a history.
+    pub(crate) fn browse(dir: &Path) -> Result<Option<Self>> {
+        let name = "whychanged.sqlite3";
+        if !dir.join(name).try_exists()? {
+            return Ok(None);
+        }
+        let conn = Connection::open_with_flags(
+            dir.canonicalize()?.join(name),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        conn.busy_timeout(Duration::from_millis(600))?;
+        conn.execute_batch(
+            "PRAGMA query_only=ON; PRAGMA temp_store=MEMORY; PRAGMA trusted_schema=OFF;",
+        )?;
+        if schema_version(&conn)? != SCHEMA_VERSION {
+            return Err(WhyChangedError::Message(
+                "Older history schema. Use the CLI to upgrade it before browsing.".into(),
+            ));
+        }
+        Ok(Some(Self {
+            conn,
+            data_dir: dir.to_owned(),
+            key: None,
+        }))
+    }
+
+    pub(crate) fn history_projects(&self) -> Result<Vec<(String, String)>> {
+        let mut query = self.conn.prepare(
+            "SELECT project_id,root_path FROM projects p ORDER BY
+             (SELECT max(id) FROM executions WHERE project_id=p.project_id) DESC,root_path",
+        )?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub(crate) fn history_rows(&self, project: &str) -> Result<Vec<HistoryRow>> {
+        let mut query = self.conn.prepare(
+            "SELECT id,command_label,started_at,duration_ms,exit_code
+             FROM executions WHERE project_id=?1 ORDER BY id DESC LIMIT 10000",
+        )?;
+        let rows = query.query_map([project], |r| {
+            Ok(HistoryRow {
+                id: r.get(0)?,
+                command: r.get(1)?,
+                started: r.get(2)?,
+                duration: decode_duration_ms(r, 3)?,
+                exit: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn open_default() -> Result<Self> {
         Self::open(&platform::data_dir()?)
     }
@@ -767,6 +828,63 @@ mod tests {
         };
         let storage = open_fixture(dir.path()).unwrap();
         (dir, storage, project, state)
+    }
+
+    #[test]
+    fn browsing_neither_creates_nor_migrates_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whychanged.sqlite3");
+        assert!(Storage::browse(dir.path()).unwrap().is_none());
+        assert!(!path.exists());
+        for version in [3, SCHEMA_VERSION + 1] {
+            Connection::open(&path)
+                .unwrap()
+                .pragma_update(None, "user_version", version)
+                .unwrap();
+            let before = std::fs::read(&path).unwrap();
+            assert!(Storage::browse(dir.path()).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn browser_reads_cli_records_without_a_key_and_rejects_writes() {
+        let (dir, mut writer, project, state) = duration_fixture();
+        writer
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "key",
+                    command_label: "cargo",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 42,
+                    exit_code: Some(9),
+                    started_at: now_epoch_seconds(),
+                },
+            )
+            .unwrap();
+        let reader = Storage::browse(dir.path()).unwrap().unwrap();
+        assert!(reader.key.is_none());
+        assert!(reader.conn.is_readonly(rusqlite::MAIN_DB).unwrap());
+        let projects = reader.history_projects().unwrap();
+        assert_eq!(projects[0].0, project.id);
+        let rows = reader.history_rows(&project.id).unwrap();
+        assert_eq!(rows[0].command, "cargo");
+        assert_eq!(rows[0].exit, Some(9));
+        assert!(
+            reader
+                .set_annotation(&project.id, rows[0].id, Some("forbidden"))
+                .is_err()
+        );
+        assert!(
+            writer
+                .execution_by_id(&project.id, rows[0].id)
+                .unwrap()
+                .unwrap()
+                .annotation
+                .is_none()
+        );
     }
 
     #[test]

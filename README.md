@@ -290,6 +290,33 @@ with `whychanged status`. To diagnose a skipped command on `main`, pipe a
 sanitized example to `whychanged shell check` (add `--fish` for Fish).
 This checks syntax and project settings without running or recording it.
 
+## Browse history in the terminal
+
+Run `whychanged tui` in an interactive terminal. The browser opens the most
+recently active project. It reads up to 10,000 recent run summaries per project
+and loads snapshots on demand. It works without the fingerprint key and does
+not initialize or migrate history, run commands, probe runtimes or check for
+updates. SQLite may create its usual `-shm` and `-wal` sidecars when opening a
+WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
+
+| Keys | Action |
+| --- | --- |
+| `p`, then arrows and Enter | Select a recorded project |
+| `1`, `2`, `3` or Tab | Switch between overview, history and duration timeline |
+| ↑ / ↓ or `k` / `j` | Select a run or scroll details |
+| `/` then Enter, `f` | Search command labels or run IDs, toggle failures only |
+| Enter | Inspect the selected snapshot |
+| `c` | Compare with the earlier successful run matching the command and directory |
+| `b` | Pin or clear a manual baseline, then select another run and press `c` |
+| `t`, `r` | Cycle dark, light and monochrome themes, or reload history |
+| `?`, Esc, `q` | Show help, go back or clear filters, quit |
+
+Comparisons stack on narrow terminals. Environment changes appear by variable
+name without values or fingerprint strings. Paths, runtime versions and branch
+names may be sensitive. Set `NO_COLOR` for monochrome output. For scripts and
+CI use `whychanged timeline --json` or `whychanged compare ID ID --json`.
+The TUI requires terminal input and output and exits with status 2 if redirected.
+
 ## CLI reference
 
 Run `whychanged --help` or add `--help` to a subcommand for its options.
@@ -302,6 +329,7 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
 | `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees (on `main`). |
+| `whychanged tui` | Browse recorded projects and snapshots interactively (on `main`). |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
 | `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run (on `main`). |

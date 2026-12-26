@@ -1,0 +1,213 @@
+use super::*;
+use crossterm::event::KeyCode::*;
+use ratatui::backend::TestBackend;
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| view::draw(frame, app)).unwrap();
+    terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
+
+fn sample() -> App {
+    let mut app = App::default();
+    for (id, cmd, exit) in [(3, "cargo", 1), (2, "npm", 0), (1, "cargo", 0)] {
+        app.rows.push(HistoryRow {
+            id,
+            command: cmd.into(),
+            started: 42,
+            duration: 0,
+            exit: Some(exit),
+        });
+    }
+    app.filter();
+    app
+}
+
+#[test]
+fn filters_and_pins_survive_tab_navigation() {
+    let mut app = sample();
+    for key in [
+        End,
+        Char('b'),
+        Char('/'),
+        Char('C'),
+        Char('A'),
+        Enter,
+        Char('f'),
+        Tab,
+    ] {
+        app.key(key);
+    }
+    assert!(app.page == Page::Timeline);
+    assert_eq!(app.visible, [0]);
+    assert_eq!(app.pinned, Some(1));
+    app.key(Esc);
+    assert_eq!(app.visible.len(), 3);
+    for key in [Char('/'), Char('#'), Char('2'), Enter] {
+        app.key(key);
+    }
+    assert_eq!(app.current().unwrap().id, 2);
+    app.key(Char('/'));
+    app.key(Char('q'));
+    assert!(render(&mut app, 80, 24).contains("No matches"));
+    app.key(Esc);
+    assert!(!app.key(Char('q')));
+}
+
+#[test]
+fn resizing_scrolls_help_and_keeps_selection_in_view() {
+    let mut app = sample();
+    app.key(End);
+    assert!(render(&mut app, 20, 5).contains("Resize"));
+    assert!(render(&mut app, 36, 10).contains("#1"));
+    app.key(Char('?'));
+    app.key(End);
+    assert!(render(&mut app, 42, 10).contains("quit"));
+    app.key(Esc);
+    assert_eq!(app.current().unwrap().id, 1);
+    assert!(render(&mut app, 100, 30).contains("2 passed"));
+    assert!(render(&mut App::default(), 60, 15).contains("No recorded runs"));
+}
+
+#[test]
+fn comparison_redacts_values_and_stacks_when_narrow() {
+    let snapshot = |id, secret: &str| {
+        serde_json::from_value(serde_json::json!({
+        "execution":{"id":id,"snapshot_id":id,"command_key":"private","command_label":"npm\u{1b}[2J","cwd_key":"private","started_at":0,"duration_ms":1,"exit_code":0},
+        "snapshot":{"id":id,"captured_at":0,"state":{"os":"macos","architecture":"arm","project_root":"test","working_directory":"","runtimes":{"node":{"version":"20","executable":if id==1 {"/old/node"}else{"/new/node\x1b"}}},"environment":{"NODE_ENV":secret},"files":{"package.json":secret},"git":null}}
+    })).unwrap()
+    };
+    let mut app = App {
+        page: Page::Compare,
+        baseline: Some(snapshot(1, "private-one")),
+        detail: Some(snapshot(2, "private-two")),
+        ..App::default()
+    };
+    for width in [54, 110] {
+        let text = render(&mut app, width, 40);
+        assert!(text.contains("NODE_ENV") && text.contains("package.json"));
+        assert!(!text.contains("private") && !text.contains('\x1b'));
+        assert!(text.contains("/old/node") && text.contains("/new/node"));
+        assert_eq!(text.contains("- Before"), width < 80);
+    }
+    app.page = Page::Snapshot;
+    app.baseline = None;
+    let text = render(&mut app, 80, 24);
+    assert!(text.contains("Runtimes") && !text.contains("/old/node"));
+    assert!(text.contains("NODE_ENV") && !text.contains("private"));
+}
+
+#[test]
+fn malformed_snapshot_errors_do_not_echo_values() {
+    let error = serde_json::from_str::<crate::snapshot::SnapshotState>(
+        r#"{"environment":"private-canary"}"#,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("private-canary"));
+    let db_error =
+        rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error));
+    assert!(!safe_error(&db_error.into()).contains("private-canary"));
+}
+
+#[test]
+fn stored_control_sequences_are_inert_in_list_rows() {
+    let mut app = sample();
+    app.rows[0].command = "npm\x1b]52;c;test\x07\x1b[2J\u{9b}31m".into();
+    let text = render(&mut app, 160, 20);
+    assert!(text.contains("npm\\u{001B}"));
+    assert!(!text.chars().any(char::is_control));
+}
+
+#[test]
+fn tiny_terminal_keeps_quit_available_during_search() {
+    let mut app = sample();
+    app.key(Char('/'));
+    render(&mut app, 30, 7);
+    app.key(Char('x'));
+    assert!(app.query.is_empty());
+    assert!(!app.key(Char('q')));
+}
+
+#[test]
+fn refresh_restores_ids_across_insertions_and_clears_missing_pins() {
+    let mut old = sample();
+    old.projects.push(("a".into(), "atlas".into()));
+    for key in [Down, Char('b'), Char('/'), Char('c'), Enter, Char('f')] {
+        old.key(key);
+    }
+    let mut fresh = sample();
+    fresh.projects = old.projects.clone();
+    fresh.rows.insert(
+        0,
+        HistoryRow {
+            id: 4,
+            command: "cargo".into(),
+            started: 43,
+            duration: 1,
+            exit: Some(1),
+        },
+    );
+    fresh.restore_context(&old);
+    assert_eq!(fresh.current().unwrap().id, 3);
+    assert_eq!(fresh.pinned, Some(2));
+    assert!(fresh.failures && fresh.query == "c" && fresh.page == Page::History);
+    fresh.rows.retain(|r| r.id != 2);
+    fresh.restore_context(&old);
+    assert!(fresh.pinned.is_none() && fresh.message.contains("cleared"));
+    let mut other = sample();
+    other.projects.push(("b".into(), "other".into()));
+    other.restore_context(&old);
+    assert!(other.pinned.is_none() && other.query.is_empty() && !other.failures);
+}
+
+#[test]
+fn broken_newest_project_keeps_healthy_history_accessible() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("whychanged.sqlite3")).unwrap();
+    db.pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(project_id TEXT, root_path TEXT);
+        CREATE TABLE executions(id INTEGER, project_id TEXT, command_label TEXT,
+            started_at INTEGER, duration_ms INTEGER, exit_code INTEGER);
+        INSERT INTO projects VALUES ('a','/older'),('b','/newest');
+        INSERT INTO executions VALUES (1,'a','cargo',1,20,0),(2,'b','private-canary',2,-1,1);",
+    )
+    .unwrap();
+    drop(db);
+    let mut app = App::default();
+    app.reload_from(Storage::browse(dir.path()));
+    let screen = render(&mut app, 100, 20);
+    assert!(screen.contains("Cannot read local history"));
+    assert!(!screen.contains("private-canary"));
+    app.key(Char('p'));
+    let picker = render(&mut app, 100, 20);
+    assert!(picker.contains("/newest") && picker.contains("/older"));
+    app.key(Down);
+    app.key(Enter);
+    assert_eq!(app.current().unwrap().command, "cargo");
+    assert!(app.message.is_empty());
+}
+
+#[test]
+fn narrow_picker_preserves_distinct_wide_path_endings() {
+    let mut app = App::default();
+    for suffix in ["甲", "乙"] {
+        app.projects.push((
+            suffix.into(),
+            format!("/開発環境/共有作業場所/利用者/試験用/案件{suffix}"),
+        ));
+    }
+    app.key(Char('p'));
+    for width in [36, 40, 44] {
+        let screen = render(&mut app, width, 14);
+        assert!(screen.contains('甲') && screen.contains('乙'), "{screen}");
+        assert_eq!(screen.matches('…').count(), 2);
+    }
+}
