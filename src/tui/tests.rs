@@ -431,3 +431,42 @@ fn inaccessible_history_is_not_empty() {
     assert!(screen.contains("Cannot read local history"));
     assert!(!screen.contains("No history yet"));
 }
+
+#[test]
+fn empty_history_remains_usable_at_minimum_size() {
+    let mut app = App::default();
+    let screen = render(&mut app, 36, 10);
+    assert!(screen.contains("No history yet"));
+    assert!(screen.contains("whychanged run -- cargo test"));
+    assert!(screen.contains("Then press r to refresh"));
+}
+
+#[test]
+fn failed_refresh_of_empty_database_shows_unavailable_until_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("whychanged.sqlite3");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(project_id TEXT, root_path TEXT);
+        CREATE TABLE executions(id INTEGER, project_id TEXT, command_label TEXT,
+        started_at INTEGER, duration_ms INTEGER, exit_code INTEGER);",
+    )
+    .unwrap();
+    let mut app = App::default();
+    app.reload_from(Storage::browse(dir.path()));
+    assert!(app.db.is_some() && app.rows.is_empty());
+    app.reload_from(Err(std::io::Error::new(
+        std::io::ErrorKind::PermissionDenied,
+        "private-canary",
+    )
+    .into()));
+    app.key(Down);
+    let screen = render(&mut app, 80, 24);
+    assert!(screen.contains("History unavailable"));
+    assert!(!screen.contains("No matches") && !screen.contains("private-canary"));
+    app.reload_from(Storage::browse(dir.path()));
+    assert!(render(&mut app, 80, 24).contains("No history yet"));
+    assert!(!app.history_unavailable);
+}

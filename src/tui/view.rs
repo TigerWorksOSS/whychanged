@@ -305,11 +305,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         }
         _ => {
             let count = app.visible.len();
-            if app.db.is_none() && app.history_unavailable {
+            if app.rows.is_empty() && app.history_unavailable {
                 lines.push(Line::raw(t("history_unavailable")));
             } else if empty_history {
                 lines.push(ink.title(t("no_history_yet")).into());
-                lines.push(Line::raw(t("empty_history_instruction")));
+                if app.height >= 4 {
+                    lines.push(Line::raw(t("empty_history_instruction")));
+                }
                 lines.push(ink.title("whychanged run -- cargo test").into());
                 lines.push(Line::raw(t("empty_history_refresh")));
             } else if count == 0 {
