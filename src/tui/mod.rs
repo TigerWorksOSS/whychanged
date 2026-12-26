@@ -535,7 +535,9 @@ impl App {
                 }
             }
             _ => {
-                let (cursor, max) = if list {
+                let (cursor, max) = if list && self.rows.is_empty() {
+                    (&mut self.scroll, usize::MAX)
+                } else if list {
                     (&mut self.selected, self.visible.len().saturating_sub(1))
                 } else if self.page == Projects {
                     (

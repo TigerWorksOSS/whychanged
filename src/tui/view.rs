@@ -131,7 +131,17 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             .and_then(|name| name.to_str())
             .unwrap_or(&p.1)
     });
-    let project = project.map_or_else(|| t("no_project").to_owned(), sanitize_text);
+    let project = project.map_or_else(
+        || {
+            t(if app.history_unavailable {
+                "no_project"
+            } else {
+                "no_history_yet"
+            })
+            .to_owned()
+        },
+        sanitize_text,
+    );
     let read_only = if wide { t("read_only") } else { "" };
     let remaining = w.saturating_sub(19 + Span::raw(read_only).width());
     frame.render_widget(
@@ -214,6 +224,9 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let body = block.inner(area);
     frame.render_widget(block, area);
     app.height = body.height as usize;
+    let empty_history = matches!(app.page, Overview | History | Timeline)
+        && app.rows.is_empty()
+        && !app.history_unavailable;
     let mut lines = Vec::new();
     let mut status = String::new();
     let foot = match app.page {
@@ -292,12 +305,15 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         }
         _ => {
             let count = app.visible.len();
-            if app.db.is_none() && app.history_unavailable {
+            if app.rows.is_empty() && app.history_unavailable {
                 lines.push(Line::raw(t("history_unavailable")));
-            } else if app.rows.is_empty() {
-                lines.push(Line::raw(t("empty_history")));
-                lines.push(Line::raw(t("track_first")));
-                lines.push(ink.title(" whychanged run -- cargo test").into());
+            } else if empty_history {
+                lines.push(ink.title(t("no_history_yet")).into());
+                if app.height >= 4 {
+                    lines.push(Line::raw(t("empty_history_instruction")));
+                }
+                lines.push(ink.title("whychanged run -- cargo test").into());
+                lines.push(Line::raw(t("empty_history_refresh")));
             } else if count == 0 {
                 lines.push(Line::raw(t("no_matches")));
             } else {
@@ -439,7 +455,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
     };
-    let mut paragraph = Paragraph::new(lines).alignment(alignment);
+    let mut paragraph = Paragraph::new(lines).alignment(if empty_history {
+        Alignment::Center
+    } else {
+        alignment
+    });
     let wrap_body = match app.page {
         Snapshot | Compare | Help => true,
         Projects => app.projects.is_empty(),
@@ -469,6 +489,17 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             paragraph = paragraph.scroll((*scroll as u16, 0));
         }
     }
+    let body = if empty_history {
+        let height = paragraph.line_count(body.width).min(body.height as usize) as u16;
+        Rect::new(
+            body.x,
+            body.y + (body.height - height) / 2,
+            body.width,
+            height,
+        )
+    } else {
+        body
+    };
     frame.render_widget(paragraph, body);
     let info = if app.message.is_empty() {
         Span::raw(status)
