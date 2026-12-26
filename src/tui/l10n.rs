@@ -7,7 +7,6 @@ pub(super) struct Language {
     pub code: &'static str,
     pub name: &'static str,
     pub rtl: bool,
-    pub has_draft: bool,
     messages: &'static [(&'static str, &'static str)],
 }
 
@@ -168,7 +167,6 @@ mod tests {
             code: "test",
             name: "Test",
             rtl: false,
-            has_draft: true,
             messages: &[("title_history", "Translated title")],
         };
         assert_eq!(message(&partial, "title_history"), "Translated title");

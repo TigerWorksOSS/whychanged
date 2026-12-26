@@ -143,11 +143,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     };
     let foot_height = if a.height >= 12 { 2 } else { 1 };
     let top = 1 + nav_height;
-    let status_height = if app.page == Language || !app.message.is_empty() {
-        2
-    } else {
-        1
-    };
+    let status_height = if !app.message.is_empty() { 2 } else { 1 };
     let area = Rect::new(
         1,
         top,
@@ -206,17 +202,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             let window = item_window(app.language_cursor, count, app.height);
             for (i, (name, code)) in options.enumerate().skip(window.start).take(window.len()) {
                 let marker = if i == app.language_choice { "●" } else { " " };
-                let draft = i
-                    .checked_sub(1)
-                    .and_then(|i| super::l10n::Locale::all().nth(i))
-                    .is_some_and(|locale| locale.language().has_draft);
-                let provenance = if draft { " *" } else { "" };
                 lines.push(
-                    Line::raw(format!(" {marker} {name}  {code}{provenance}"))
+                    Line::raw(format!(" {marker} {name}  {code}"))
                         .style(selected(i == app.language_cursor)),
                 );
             }
-            status = t("draft_legend").into();
             t("foot_language")
         }
         Projects => {
@@ -393,10 +383,13 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         }
     };
     let mut paragraph = Paragraph::new(lines).alignment(alignment);
-    if matches!(app.page, Snapshot | Compare | Help)
-        || app.page == Projects && app.projects.is_empty()
-        || app.visible.is_empty() && !matches!(app.page, Projects | Language)
-    {
+    let wrap_body = match app.page {
+        Snapshot | Compare | Help => true,
+        Projects => app.projects.is_empty(),
+        Language => false,
+        _ => app.visible.is_empty(),
+    };
+    if wrap_body {
         paragraph = paragraph.wrap(Wrap { trim: false });
         let total = paragraph.line_count(body.width);
         let scroll = if app.page == Help {

@@ -86,5 +86,5 @@ jobs:
           if [[ -z "$existing" ]]; then
             gh pr create --head "$branch" --base main \
               --title 'Update Crowdin-approved TUI translations' \
-              --body 'Automated export of approved translations from Crowdin. Missing messages use the local draft catalog, then the canonical English catalog.'
+              --body 'Automated export of approved translations from Crowdin. Missing messages use the canonical English catalog.'
           fi

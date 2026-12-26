@@ -37,7 +37,6 @@
   "dependencies": "Dependencies & configuration",
   "detached": "detached",
   "directory": "Directory  {path}",
-  "draft_legend": "* Includes unreviewed translations",
   "empty_history": " No recorded runs here.",
   "environment": "Environment · fingerprints only",
   "exit_code": "Exit {code}",

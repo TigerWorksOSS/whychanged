@@ -368,10 +368,10 @@ impl App {
                 self.language_choice = self.language_cursor;
                 self.page = self.language_from;
                 self.message.clear();
-                if !self
+                if self
                     .preference
                     .as_deref()
-                    .is_some_and(|path| l10n::save_preference(path, choice).is_ok())
+                    .is_none_or(|path| l10n::save_preference(path, choice).is_err())
                 {
                     self.message = self.locale.text("preference_error").into();
                 }

@@ -1,49 +1,47 @@
 # TUI localization
 
-`locales/en.json` is the English source catalog. The TUI reads compiled-in
-catalogs and keeps working offline. For each message it tries a Crowdin-approved
-translation, a locally bundled draft, and then English. The initial drafts in
-`locales/draft/` were generated with a local language model and edited for
-terminology and rendering. They are unreviewed. `locales/reviewed/` is
-reserved for approved exports. The picker marks languages that still use
-draft strings with an asterisk.
+`locales/en.json` is the canonical English catalog. The TUI embeds approved
+community translations from `locales/reviewed/` at build time. Missing messages
+fall back to English. The language picker can list a locale before its first
+approved export.
 
-## Translate a message
+## Contribute translations
 
-Translate in the WhyChanged Crowdin project or submit a pull request editing
-a draft JSON catalog. Keep each English key and copy placeholders such as
-`{path}`, `{count}`, and `{command}` verbatim. You can reorder placeholders
-for your language. Retain the keyboard shortcuts, command examples, IDs, and
-technical names. Omit a key when its translation is unavailable. Duplicate
-keys, unknown keys, and altered placeholders fail CI.
+Community contributors submit translations in Crowdin. Keep placeholders such
+as `{path}`, `{count}`, and `{command}` verbatim. You can reorder them for your
+language. Keep keyboard shortcuts, command examples, IDs, and technical names.
 
-Run `python3 scripts/check-locales.py` to validate catalogs and see key coverage.
-The report counts accepted keys independently of linguistic quality.
+Translators propose wording. Maintainers assign the Proofreader role to trusted
+reviewers for their languages. Proofreaders review suggestions before approving
+them. GitHub receives approved entries only.
+
+Run `python3 scripts/check-locales.py` to validate keys, placeholders, and
+shortcuts. The report counts bundled keys. Crowdin is the source for live
+translation and approval progress.
 
 ## Add a language
 
-Crowdin can export additional target languages without a Rust change. The
-build automatically embeds every exported catalog. Add an entry to
-`locales/languages.json` for a native display name. A locale with no entry is
-displayed by its locale tag. The picker can expose a locale before its
-Crowdin export if it has a registry entry. Keep using BCP 47 tags such as
-`pt-BR`.
-
-The registry accepts `"direction": "rtl"` for future right-to-left locales.
-The renderer uses the direction for alignment and retains the logical order of
-interpolated paths and commands. Adding an RTL translation also requires
-checking bidirectional layout, shaping, and cursor behavior in target
-terminals.
+Add it to the Crowdin target list while preserving existing targets. Crowdin
+can export additional locales without a Rust change. Optionally add the native
+display name to `locales/languages.json` and use BCP 47 tags such as `pt-BR`.
+Unregistered locales appear by tag. The registry accepts `"direction": "rtl"`
+for future locales. Check bidirectional layout, shaping, and cursor behavior in
+target terminals before rolling out an RTL locale.
 
 ## Connect Crowdin and GitHub
 
-Use the repository's existing WhyChanged file-based project when available.
-Set English as its source and add any missing initial targets from
-`locales/languages.json` while keeping the current target list. Crowdin's
-`es-ES` target exports to the app's `es` catalog. The workflow uploads the
-English catalog and exports approved entries only. Community review and
-approval happen in Crowdin. Initial drafts are local and the workflow does
-not upload or approve them.
+Use a public, file-based WhyChanged project on Crowdin's Free plan or an
+approved open-source plan. Set English as its source and enable Thai,
+Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, French,
+German, Brazilian Portuguese, Russian, Vietnamese, Indonesian, Turkish, and
+Polish. Keep any additional existing targets. Crowdin's `es-ES` target maps to
+the app's `es` catalog.
+
+Allow community members to join as translators. Assign the Proofreader role to
+trusted accounts per language and enable **Export only approved translations**
+and **Skip untranslated strings** in the project settings. Keep automatic
+pre-translation and approval disabled. Existing approved translations stay in
+Crowdin and continue to export.
 
 Set these repository variables and secrets in GitHub Actions settings.
 
@@ -56,23 +54,14 @@ Set these repository variables and secrets in GitHub Actions settings.
 | Variable | `CROWDIN_SYNC_ENABLED` | `true` to enable sync |
 
 Grant the GitHub App write access to repository contents and pull requests.
-Its installation token allows the automated translation PR to trigger the
-same CI as contributor PRs. After the workflow is on `main`, run
-**Crowdin synchronization** manually and check the source upload and
-approved export. Future runs follow English source changes and run daily.
-The workflow opens or updates a signed-off translation PR when the approved
-export changes. Review the PR before merging.
+Its installation token lets the translation PR trigger the same CI as other
+PRs. After the workflow is on `main`, run **Crowdin synchronization** manually
+and check the source upload and approved export. The workflow syncs daily and
+after English source changes. It validates the export and opens or updates a
+signed-off translation PR. Review the PR before merging.
 
 When removing an English key or changing its placeholders, update or remove
-the affected entries in both local catalog directories in the same change.
-The next Crowdin sync refreshes the approved exports.
+affected approved catalog entries in the same change. The next Crowdin sync
+refreshes the exports.
 
-## Terminal screenshots
-
-These captures show the running TUI in macOS Terminal with synthetic local run
-history. The Traditional Chinese capture uses a narrow terminal.
-
-[English](localization-screenshots/en.png) ·
-[Thai](localization-screenshots/th.png) ·
-[Traditional Chinese](localization-screenshots/zh-TW.png) ·
-[French](localization-screenshots/fr.png)
+[English TUI screenshot](localization-screenshots/en.png)

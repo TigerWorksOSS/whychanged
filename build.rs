@@ -33,17 +33,12 @@ fn catalogs(directory: &str) -> BTreeMap<String, Catalog> {
 fn main() {
     println!("cargo:rerun-if-changed=locales");
     let source = messages(Path::new("locales/en.json"));
-    let draft = catalogs("locales/draft");
     let reviewed = catalogs("locales/reviewed");
     let registry: BTreeMap<String, BTreeMap<String, String>> =
         serde_json::from_str(&json(Path::new("locales/languages.json"))).unwrap();
     assert!(registry.contains_key("en"), "English must be registered");
     let mut output = String::from("static LANGUAGES: &[Language] = &[\n");
-    let mut codes: Vec<_> = registry
-        .keys()
-        .chain(reviewed.keys())
-        .chain(draft.keys())
-        .collect();
+    let mut codes: Vec<_> = registry.keys().chain(reviewed.keys()).collect();
     codes.sort_by_key(|code| (code.as_str() != "en", code.to_ascii_lowercase()));
     codes.dedup();
     for code in codes {
@@ -52,30 +47,15 @@ fn main() {
         let rtl = metadata
             .and_then(|info| info.get("direction"))
             .is_some_and(|dir| dir == "rtl");
-        let mut merged = if code == "en" {
-            source.clone()
+        let messages = if code == "en" {
+            Some(&source)
         } else {
-            Catalog::new()
+            reviewed.get(code)
         };
-        for layer in [&draft, &reviewed] {
-            merged.extend(
-                layer
-                    .get(code)
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, value)| !value.is_empty())
-                    .map(|(key, value)| (key.clone(), value.clone())),
-            );
-        }
-        let has_draft = draft.get(code).is_some_and(|catalog| {
-            catalog.keys().any(|key| {
-                !reviewed.get(code).is_some_and(|reviewed| {
-                    reviewed.get(key).is_some_and(|value| !value.is_empty())
-                })
-            })
-        });
-        output.push_str(&format!("Language {{ code: {code:?}, name: {name:?}, rtl: {rtl}, has_draft: {has_draft}, messages: &[\n"));
-        for (key, value) in merged {
+        output.push_str(&format!(
+            "Language {{ code: {code:?}, name: {name:?}, rtl: {rtl}, messages: &[\n"
+        ));
+        for (key, value) in messages.into_iter().flatten() {
             output.push_str(&format!("({key:?}, {value:?}),\n"));
         }
         output.push_str("]},\n");

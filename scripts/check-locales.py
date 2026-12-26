@@ -98,27 +98,25 @@ def main():
             or metadata.get("direction", "ltr") not in {"ltr", "rtl"}
         ):
             raise ValueError(f"languages.json:{code}: invalid locale metadata")
-    draft, reviewed = (
-        {path.stem: validate(path, source) for path in (ROOT / folder).glob("*.json")}
-        for folder in ("draft", "reviewed")
-    )
-    codes = registry.keys() | draft.keys() | reviewed.keys()
+    reviewed = {
+        path.stem: validate(path, source)
+        for path in (ROOT / "reviewed").glob("*.json")
+    }
+    codes = registry.keys() | reviewed.keys()
     if len({code.lower() for code in codes}) != len(codes):
         raise ValueError("locale identifiers differ only in case")
     for code in codes:
         if not LOCALE.fullmatch(code):
             raise ValueError(f"invalid locale identifier {code!r}")
-    if "en" in draft or "en" in reviewed:
+    if "en" in reviewed:
         raise ValueError("English must only come from locales/en.json")
 
     total = len(source)
     print(f"en: {total}/{total} (100.0%) canonical English")
     for code in sorted(codes - {"en"}):
-        approved = reviewed.get(code, {}).keys()
-        unreviewed = draft.get(code, {}).keys() - approved
-        covered = len(approved | unreviewed)
-        print(f"{code}: {covered}/{total} ({covered / total:.1%}), "
-              f"{len(approved)} approved, {len(unreviewed)} draft")
+        bundled = len(reviewed.get(code, {}))
+        print(f"{code}: {bundled}/{total} ({bundled / total:.1%}) bundled approved keys")
+
 
 
 if __name__ == "__main__":

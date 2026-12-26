@@ -329,9 +329,8 @@ The TUI follows your system language by default. Press uppercase `L`, choose a
 language with the arrows, and press Enter. Your selection is saved under the
 WhyChanged data directory as `tui-language`. Choose **System default** to
 restore automatic detection. Messages missing from the selected language
-appear in English. The picker marks languages that include unreviewed
-translations with an asterisk. See the [localization guide](docs/localization.md)
-to contribute.
+appear in English until a community translation is approved and bundled. See the
+[localization guide](docs/localization.md) to contribute.
 
 ## CLI reference
 
