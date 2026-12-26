@@ -77,7 +77,7 @@
   "incomplete": "incomplete",
   "ini": "Loaded: {loaded}, files: {count}",
   "interrupted": "Interrupted",
-  "language_hint": "L language",
+  "language_hint": "l language",
   "language_title": " Language ",
   "latest": " Latest  ",
   "latest_limit": " · Latest 10,000",

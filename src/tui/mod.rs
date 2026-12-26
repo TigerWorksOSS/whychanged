@@ -438,7 +438,7 @@ impl App {
         let step = self.height.max(1);
         match key {
             Char('q') => return false,
-            Esc | Char('L') if self.page == Language => self.page = self.language_from,
+            Esc | Char('l' | 'L') if self.page == Language => self.page = self.language_from,
             Enter if self.page == Language => {
                 let choice = self
                     .language_cursor
@@ -460,7 +460,7 @@ impl App {
                 self.language_cursor =
                     move_cursor(key, self.language_cursor, step).min(Locale::all().len());
             }
-            Char('L') => {
+            Char('l' | 'L') => {
                 self.language_from = self.page;
                 self.language_cursor = self.language_choice;
                 self.page = Language;
