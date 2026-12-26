@@ -26,21 +26,24 @@ RULESET_REVISIONS = {
 }
 
 
-def get(path, *, allow_missing=False):
-    request = Request(
-        f"https://api.github.com/{path}",
-        headers={
-            "Authorization": f"Bearer {os.environ['PROTECTION_AUDIT_TOKEN']}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2026-03-10",
-        },
-    )
+def get(path, *, authenticated=True, allow_missing=False, allow_denied=False):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2026-03-10",
+    }
+    if authenticated:
+        headers["Authorization"] = f"Bearer {os.environ['PROTECTION_AUDIT_TOKEN']}"
+    request = Request(f"https://api.github.com/{path}", headers=headers)
     try:
         with urlopen(request, timeout=30) as response:
             return json.load(response)
     except HTTPError as error:
         if allow_missing and error.code == 404:
             return {}
+        if allow_denied and error.code == 403:
+            message = error.read().lower()
+            if b"resource not accessible by" in message:
+                return {}
         # Avoid exposing repository names in public workflow logs.
         raise RuntimeError(f"GitHub audit request failed with HTTP {error.code}") from None
 
@@ -58,11 +61,13 @@ def inventory():
 def inspect(repo):
     branch = quote(repo["default_branch"], safe="")
     root = f"repos/{ORG}/{quote(repo['name'], safe='')}"
-    details = get(f"{root}/branches/{branch}", allow_missing=True)
-    if not details:
-        return ["Default branch is missing or inaccessible."]
-    classic = get(f"{root}/branches/{branch}/protection", allow_missing=True)
-    rules = get(f"{root}/rules/branches/{branch}")
+    public = repo["visibility"] == "public"
+    if public:
+        details = get(f"{root}/branches/{branch}", authenticated=False, allow_missing=True)
+        if not details:
+            return ["Default branch is missing or inaccessible."]
+    classic = get(f"{root}/branches/{branch}/protection", allow_missing=True, allow_denied=True)
+    rules = get(f"{root}/rules/branches/{branch}", authenticated=not public)
     by_type = {rule["type"] for rule in rules}
     reviews = classic.get("required_pull_request_reviews") or {}
     settings = classic.get("restrictions") or {}
@@ -78,7 +83,7 @@ def inspect(repo):
     expected = CHECKS.get(repo["name"], {})
     findings = []
 
-    if not details["protected"]:
+    if not (details["protected"] if public else classic or rules):
         findings.append("Default branch is unprotected.")
     if "pull_request" not in by_type and not reviews.get("required_approving_review_count"):
         findings.append("Pull requests are not required.")
@@ -104,12 +109,13 @@ def inspect(repo):
     # A read-only credential might not receive bypass_actors. A changed revision
     # must then be reviewed by an owner before it is added to the verified baseline.
     for rule_id in sorted({rule["ruleset_id"] for rule in rules}):
-        ruleset = get(f"{root}/rulesets/{rule_id}")
+        ruleset = get(f"{root}/rulesets/{rule_id}", authenticated=not public)
         if ruleset.get("bypass_actors"):
             findings.append(f"Default-branch ruleset {rule_id} grants a bypass.")
         elif "bypass_actors" not in ruleset:
             revision = RULESET_REVISIONS.get(rule_id)
-            if not revision or datetime.fromisoformat(revision) != datetime.fromisoformat(ruleset["updated_at"]):
+            updated = datetime.fromisoformat(ruleset["updated_at"].replace("Z", "+00:00"))
+            if not revision or datetime.fromisoformat(revision) != updated:
                 findings.append(f"Default-branch ruleset {rule_id} needs an owner to verify its bypass permissions.")
     return findings
 
@@ -157,7 +163,7 @@ def render(repositories, old, today):
 
 
 def main():
-    issue = get(ISSUE)
+    issue = get(ISSUE, authenticated=False)
     marker = re.search(r"<!-- protection-monitor-state\n(.+)\n-->", issue["body"] or "")
     old = json.loads(marker[1]) if marker else {}
     repos = list(inventory())
