@@ -1,7 +1,5 @@
 # WhyChanged branding
 
-Terminal + Diff assets for owner review.
-
 ## Choose an asset
 
 | Use | Asset |
