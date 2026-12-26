@@ -245,7 +245,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 ("r", t("help_reload")),
                 ("t", t("help_theme")),
                 ("Esc", t("help_back")),
-                ("L", t("help_language")),
+                ("l", t("help_language")),
                 ("? / q", t("help_quit")),
             ] {
                 lines.push(Line::from(vec![

@@ -321,7 +321,7 @@ WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`
 | `c` | Compare with the earlier successful run matching the command and directory |
 | `b` | Pin or clear a manual baseline, then select another run and press `c` |
 | `t`, `r` | Cycle dark, light and monochrome themes, or reload history |
-| `L` | Choose the TUI language or follow the system language |
+| `l` | Choose the TUI language or follow the system language |
 | `?`, Esc, `q` | Show help, go back or clear filters, quit |
 
 Comparisons stack on narrow terminals. Environment changes appear by variable
@@ -330,7 +330,7 @@ names may be sensitive. Set `NO_COLOR` for monochrome output. For scripts and
 CI use `whychanged timeline --json` or `whychanged compare ID ID --json`.
 The TUI requires terminal input and output and exits with status 2 if redirected.
 
-The TUI follows your system language by default. Press uppercase `L`, choose a
+The TUI follows your system language by default. Press `l` (or uppercase `L`), choose a
 language with the arrows, and press Enter. Your selection is saved under the
 WhyChanged data directory as `tui-language`. Choose **System default** to
 restore automatic detection. Messages missing from the selected language

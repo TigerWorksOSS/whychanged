@@ -25,7 +25,7 @@ PROTECTED = {
     "foot_wide": ("↑↓", "Enter", "/", "f", "b", "c", "?", "q"),
     "help_find": ("#ID",),
     "history_unavailable": ("r",),
-    "language_hint": ("L",),
+    "language_hint": ("l",),
     "modules": ("PHP", "Zend"),
     "no_color": ("NO_COLOR",),
     "no_matches": ("Esc",),

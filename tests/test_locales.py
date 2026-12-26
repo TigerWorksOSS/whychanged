@@ -24,7 +24,7 @@ class LocaleValidation(unittest.TestCase):
         shutil.copyfile(CHECKER, self.script)
         self.locales = root / "locales"
         (self.locales / "reviewed").mkdir(parents=True)
-        self.source = {"before": "Before #{id} {command}", "language_hint": "L language"}
+        self.source = {"before": "Before #{id} {command}", "language_hint": "l language"}
 
     def check(self, translation, name="فارسی", error=None):
         files = {
@@ -59,7 +59,7 @@ class LocaleValidation(unittest.TestCase):
     def test_terminal_controls(self):
         for char in ("\x1b", "\x9b"):
             with self.subTest(char=char):
-                self.check({"language_hint": "L " + char}, error="terminal control")
+                self.check({"language_hint": "l " + char}, error="terminal control")
                 self.check({}, name="test" + char, error="terminal control")
 
     def test_multilingual_text_joiners_and_reordered_placeholders(self):

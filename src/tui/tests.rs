@@ -228,13 +228,29 @@ fn all_initial_locales_render_help_and_history_at_minimum_width() {
         for width in [36, 60, 110] {
             let screen = render(&mut app, width, 16);
             assert!(screen.contains("cargo test"), "{code}: {screen}");
-            assert!(screen.contains("L "), "{code}: {screen}");
+            assert!(screen.contains("l "), "{code}: {screen}");
         }
         app.key(Char('?'));
         let help = render(&mut app, 36, 10);
         assert!(help.contains("Tab") && help.contains("↑"), "{code}: {help}");
         app.key(End);
         assert!(render(&mut app, 36, 10).contains("? / q"));
+    }
+}
+
+#[test]
+fn language_shortcuts_work_without_interfering_with_search() {
+    for shortcut in [Char('l'), Char('L')] {
+        let mut app = sample();
+        app.key(shortcut);
+        assert!(app.page == Page::Language);
+        app.key(shortcut);
+        assert!(app.page == Page::Overview);
+
+        app.key(Char('/'));
+        app.key(shortcut);
+        assert!(app.page == Page::History && app.editing);
+        assert_eq!(app.query, if shortcut == Char('l') { "l" } else { "L" });
     }
 }
 
