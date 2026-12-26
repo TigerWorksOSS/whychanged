@@ -134,7 +134,11 @@ impl Case {
     }
 
     fn db(&self) -> Connection {
-        Connection::open(self.data.join("whychanged.sqlite3")).unwrap()
+        Connection::open_with_flags(
+            self.data.canonicalize().unwrap().join("whychanged.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap()
     }
 
     fn scan(&self) {
@@ -283,6 +287,17 @@ fn failed_and_slow_key_access_leave_the_child_and_retained_history_intact() {
             stderr.contains("capture not recorded") && stderr.contains(diagnostic),
             "{stderr}"
         );
+        let status: Value =
+            serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+                .unwrap();
+        assert_eq!(status["recorded"], false);
+        let expected_reason = match backend {
+            "denied" => "keystore-denied",
+            "cancelled" => "keystore-cancelled",
+            "timeout" => "keystore-timeout",
+            _ => "keystore-unavailable",
+        };
+        assert_eq!(status["reason"], expected_reason);
         inspect_rows(&case.db(), 1);
         assert_eq!(case.timeline("after-failure"), [seed]);
         assert_eq!(
@@ -291,16 +306,37 @@ fn failed_and_slow_key_access_leave_the_child_and_retained_history_intact() {
         );
         assert!(!case.data.join("fingerprint.key").exists());
         assert_recorded(&case.run("after-restore", "ready"));
+        let restored_status: Value =
+            serde_json::from_slice(&fs::read(case.data.join("recording-status.json")).unwrap())
+                .unwrap();
+        assert_eq!(restored_status, serde_json::json!({"recorded": true}));
         inspect_rows(&case.db(), 2);
         case.scan();
     }
 }
 
 #[test]
+fn privacy_scanner_detects_raw_canaries_in_sqlite_page_bytes() {
+    let case = Case::new();
+    let path = case.data.join("scanner-control.sqlite3");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute("CREATE TABLE control(value TEXT)", [])
+        .unwrap();
+    conn.execute("INSERT INTO control(value) VALUES (?1)", [TRACKED])
+        .unwrap();
+    drop(conn);
+    let bytes = fs::read(&path).unwrap();
+    assert!(
+        has_canary(&bytes),
+        "scanner must catch a deliberate raw-value leak in SQLite page data"
+    );
+}
+
+#[test]
 fn live_rollback_journal_and_post_cleanup_artifacts_are_private() {
     let case = Case::new();
     case.seed();
-    let mut conn = case.db();
+    let mut conn = Connection::open(case.data.join("whychanged.sqlite3")).unwrap();
     let mode: String = conn
         .query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))
         .unwrap();

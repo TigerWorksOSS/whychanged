@@ -50,6 +50,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 Some((storage, project, command_key, cwd_key, state))
             }
             Err(error @ crate::WhyChangedError::Key(_)) => {
+                if let Ok(data_dir) = crate::platform::data_dir() {
+                    let _ = crate::recording_status::record_key_failure(&data_dir, &error);
+                }
                 eprintln!("whychanged: capture not recorded: {error}");
                 None
             }
@@ -240,6 +243,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             },
         ) {
             Ok(id) if exit_code != 0 => {
+                if let Ok(data_dir) = storage.data_dir().canonicalize() {
+                    let _ = crate::recording_status::record_success(&data_dir);
+                }
                 let failed = ExecutionRecord {
                     id,
                     snapshot_id: 0,
@@ -295,7 +301,11 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     ),
                 }
             }
-            Ok(_) => {}
+            Ok(_) => {
+                if let Ok(data_dir) = storage.data_dir().canonicalize() {
+                    let _ = crate::recording_status::record_success(&data_dir);
+                }
+            }
             Err(error) => eprintln!(
                 "whychanged: command ran, but its result could not be stored: {}",
                 diagnostics::sanitize_text(&error.to_string())

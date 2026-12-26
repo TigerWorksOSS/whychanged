@@ -6,6 +6,7 @@ mod key_store;
 pub mod platform;
 pub mod privacy;
 pub mod project;
+mod recording_status;
 pub mod shell;
 pub mod snapshot;
 pub mod storage;
