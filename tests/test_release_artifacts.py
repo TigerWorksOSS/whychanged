@@ -36,9 +36,9 @@ def write_tar(path: Path, wrap_in_directory: bool = False) -> None:
             archive.addfile(info, io.BytesIO(contents))
 
 
-def write_zip(path: Path) -> None:
+def write_zip(path: Path, executable: bytes = b"binary") -> None:
     with zipfile.ZipFile(path, "w") as archive:
-        archive.writestr("whychanged.exe", b"binary")
+        archive.writestr("whychanged.exe", executable)
         archive.writestr("README.md", b"readme")
         archive.writestr("LICENSE", b"license")
 
@@ -83,6 +83,14 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected release artifact set", result.stderr)
 
+    def test_rejects_extra_artifacts_without_printing_their_names(self) -> None:
+        name = "fixture-sensitive-filename.txt"
+        (self.directory / name).touch()
+        result = self.run_verifier()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexpected file count=1", result.stderr)
+        self.assertNotIn(name, result.stderr)
+
     def test_rejects_wrapped_unix_archive_even_with_matching_checksum(self) -> None:
         name = ARCHIVES[0]
         write_tar(self.directory / name, wrap_in_directory=True)
@@ -99,6 +107,16 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         result = self.run_verifier()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checksum mismatch", result.stderr)
+
+    def test_rejects_private_paths_without_printing_them(self) -> None:
+        name = ARCHIVES[-1]
+        private_path = b"C:\\" + b"Users\\fixture-account\\Documents"
+        write_zip(self.directory / name, private_path)
+        write_checksum(self.directory, name)
+        result = self.run_verifier()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("private home path", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
 
 
 if __name__ == "__main__":

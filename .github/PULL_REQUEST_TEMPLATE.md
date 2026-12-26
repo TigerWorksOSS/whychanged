@@ -19,6 +19,9 @@
 ## Privacy and security
 
 - [ ] No secrets, private data, or machine-specific configuration added
+- [ ] Fixtures and examples use synthetic data. Any new or changed media was
+      reviewed at full size, including window chrome and animation frames,
+      and checked for embedded metadata.
 - [ ] Security and privacy implications considered (describe below)
 - [ ] No new network access, data collection, or permissions without documenting the impact
 

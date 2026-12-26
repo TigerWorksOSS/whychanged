@@ -87,3 +87,10 @@ for (image, delay) in frames {
     ]] as CFDictionary)
 }
 precondition(CGImageDestinationFinalize(destination))
+
+if CommandLine.arguments.count > 3, let (image, _) = frames.last {
+    let preview = URL(fileURLWithPath: CommandLine.arguments[3]) as CFURL
+    let destination = CGImageDestinationCreateWithURL(preview, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, image, nil)
+    precondition(CGImageDestinationFinalize(destination))
+}
