@@ -6,7 +6,7 @@ license = "MIT"
 description = "A local-first CLI that explains what changed since your last successful development command."
 repository = "https://github.com/TigerWorksOSS/whychanged"
 rust-version = "1.85"
-exclude = ["tutorial-review/**", ".github/**", "tests/**", "docs/**"]
+exclude = ["desktop/**", "tutorial-review/**", ".github/**", "tests/**", "docs/**"]
 
 [features]
 # Opt-in for integration-test binaries. Release builds ignore the fixture.
