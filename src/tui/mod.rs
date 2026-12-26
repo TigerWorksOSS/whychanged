@@ -150,13 +150,48 @@ fn safe_error(error: &WhyChangedError) -> &str {
 impl App {
     fn reload(&mut self) {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
-        let theme = self.theme;
-        *self = Self {
-            theme,
+        let mut fresh = Self {
+            theme: self.theme,
             ..Self::default()
         };
-        if let Err(e) = self.load(id) {
+        if let Err(e) = fresh.load(id) {
             self.message = safe_error(&e).to_owned();
+            return;
+        }
+        fresh.restore_context(self);
+        *self = fresh;
+    }
+
+    fn restore_context(&mut self, previous: &Self) {
+        let Some((id, _)) = self.projects.get(self.project) else {
+            return;
+        };
+        if previous
+            .projects
+            .get(previous.project)
+            .is_none_or(|p| &p.0 != id)
+        {
+            return;
+        }
+        self.page = match previous.page {
+            Page::History | Page::Overview | Page::Timeline => previous.page,
+            _ => previous.previous,
+        };
+        self.query.clone_from(&previous.query);
+        self.failures = previous.failures;
+        self.filter();
+        if let Some(run) = previous.current() {
+            self.selected = self
+                .visible
+                .iter()
+                .position(|&i| self.rows[i].id == run.id)
+                .unwrap_or(0);
+        }
+        self.pinned = previous
+            .pinned
+            .filter(|id| self.rows.iter().any(|r| r.id == *id));
+        if previous.pinned != self.pinned {
+            self.message = "Pinned run no longer listed. Baseline cleared.".into();
         }
     }
 

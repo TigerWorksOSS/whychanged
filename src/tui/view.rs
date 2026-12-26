@@ -434,6 +434,16 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
             let l = c.before.as_deref().unwrap_or("not recorded");
             let r = c.after.as_deref().unwrap_or("not recorded");
             pair(lines, ink, w, l.to_owned(), r.to_owned());
+            if let Some(comparison::ChangeDetails::RuntimeResolution { before, after }) = c.details
+            {
+                let path = |exe: Option<comparison::Executable>| match exe {
+                    Some(e) if e.truncated => format!("{} [truncated]", e.path),
+                    Some(e) => e.path,
+                    None => "not recorded".to_owned(),
+                };
+                // pair escapes terminal controls and stacks paths that do not fit.
+                pair(lines, ink, w, path(before), path(after));
+            }
             let hint = match c.category.as_str() {
                 "environment" => "Check where this variable is set. Values stay hidden.",
                 "dependency/configuration" => "Check tracked files and dependency resolution.",

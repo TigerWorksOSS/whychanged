@@ -80,7 +80,7 @@ fn comparison_redacts_values_and_stacks_when_narrow() {
     let snapshot = |id, secret: &str| {
         serde_json::from_value(serde_json::json!({
         "execution":{"id":id,"snapshot_id":id,"command_key":"private","command_label":"npm\u{1b}[2J","cwd_key":"private","started_at":0,"duration_ms":1,"exit_code":0},
-        "snapshot":{"id":id,"captured_at":0,"state":{"os":"macos","architecture":"arm","project_root":"test","working_directory":"","runtimes":{},"environment":{"NODE_ENV":secret},"files":{"package.json":secret},"git":null}}
+        "snapshot":{"id":id,"captured_at":0,"state":{"os":"macos","architecture":"arm","project_root":"test","working_directory":"","runtimes":{"node":{"version":"20","executable":if id==1 {"/old/node"}else{"/new/node\x1b"}}},"environment":{"NODE_ENV":secret},"files":{"package.json":secret},"git":null}}
     })).unwrap()
     };
     let mut app = App {
@@ -93,10 +93,13 @@ fn comparison_redacts_values_and_stacks_when_narrow() {
         let text = render(&mut app, width, 40);
         assert!(text.contains("NODE_ENV") && text.contains("package.json"));
         assert!(!text.contains("private") && !text.contains('\x1b'));
+        assert!(text.contains("/old/node") && text.contains("/new/node"));
         assert_eq!(text.contains("- Before"), width < 80);
     }
     app.page = Page::Snapshot;
+    app.baseline = None;
     let text = render(&mut app, 80, 24);
+    assert!(text.contains("Runtimes") && !text.contains("/old/node"));
     assert!(text.contains("NODE_ENV") && !text.contains("private"));
 }
 
@@ -129,4 +132,36 @@ fn tiny_terminal_keeps_quit_available_during_search() {
     app.key(Char('x'));
     assert!(app.query.is_empty());
     assert!(!app.key(Char('q')));
+}
+
+#[test]
+fn refresh_restores_ids_across_insertions_and_clears_missing_pins() {
+    let mut old = sample();
+    old.projects.push(("a".into(), "atlas".into()));
+    for key in [Down, Char('b'), Char('/'), Char('c'), Enter, Char('f')] {
+        old.key(key);
+    }
+    let mut fresh = sample();
+    fresh.projects = old.projects.clone();
+    fresh.rows.insert(
+        0,
+        HistoryRow {
+            id: 4,
+            command: "cargo".into(),
+            started: 43,
+            duration: 1,
+            exit: Some(1),
+        },
+    );
+    fresh.restore_context(&old);
+    assert_eq!(fresh.current().unwrap().id, 3);
+    assert_eq!(fresh.pinned, Some(2));
+    assert!(fresh.failures && fresh.query == "c" && fresh.page == Page::History);
+    fresh.rows.retain(|r| r.id != 2);
+    fresh.restore_context(&old);
+    assert!(fresh.pinned.is_none() && fresh.message.contains("cleared"));
+    let mut other = sample();
+    other.projects.push(("b".into(), "other".into()));
+    other.restore_context(&old);
+    assert!(other.pinned.is_none() && other.query.is_empty() && !other.failures);
 }
