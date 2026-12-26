@@ -41,6 +41,16 @@ pub(crate) fn record_success(data_dir: &Path) -> Result<()> {
     )
 }
 
+pub(crate) fn record_failure(data_dir: &Path) -> Result<()> {
+    write(
+        data_dir,
+        RecordingStatus {
+            recorded: false,
+            reason: None,
+        },
+    )
+}
+
 fn write(data_dir: &Path, status: RecordingStatus) -> Result<()> {
     crate::platform::secure_dir(data_dir)?;
     let path = data_dir.join("recording-status.json");
@@ -56,4 +66,26 @@ fn write(data_dir: &Path, status: RecordingStatus) -> Result<()> {
     temp.persist(&path).map_err(|error| error.error)?;
     crate::platform::secure_file(&path)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_recording_failure_clears_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        record_key_failure(
+            dir.path(),
+            &crate::WhyChangedError::Key("credential access denied"),
+        )
+        .unwrap();
+        record_failure(dir.path()).unwrap();
+
+        let status: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("recording-status.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status, serde_json::json!({"recorded": false}));
+    }
 }

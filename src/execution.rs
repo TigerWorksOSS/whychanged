@@ -57,6 +57,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 None
             }
             Err(error) => {
+                if let Ok(data_dir) = crate::platform::data_dir() {
+                    let _ = crate::recording_status::record_failure(&data_dir);
+                }
                 eprintln!(
                     "whychanged: could not open local history; running command without history: {}",
                     diagnostics::sanitize_text(&error.to_string())
@@ -65,6 +68,9 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             }
         },
         Err(error) => {
+            if let Ok(data_dir) = crate::platform::data_dir() {
+                let _ = crate::recording_status::record_failure(&data_dir);
+            }
             eprintln!(
                 "whychanged: {}; running command without history",
                 diagnostics::sanitize_text(&error.to_string())
@@ -306,10 +312,13 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     let _ = crate::recording_status::record_success(&data_dir);
                 }
             }
-            Err(error) => eprintln!(
-                "whychanged: command ran, but its result could not be stored: {}",
-                diagnostics::sanitize_text(&error.to_string())
-            ),
+            Err(error) => {
+                let _ = crate::recording_status::record_failure(storage.data_dir());
+                eprintln!(
+                    "whychanged: command ran, but its result could not be stored: {}",
+                    diagnostics::sanitize_text(&error.to_string())
+                );
+            }
         }
     }
     exit_code
