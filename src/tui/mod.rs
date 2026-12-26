@@ -85,8 +85,46 @@ pub(super) fn run() -> Result<i32> {
             .map_or(0, |i| i + 1),
         ..App::default()
     };
+    let beta_path = platform::data_dir().ok().map(|dir| dir.join("tui-beta"));
+    let mut save_failed = false;
+    if !beta_path.as_deref().is_some_and(beta_accepted) {
+        let mut continue_selected = false;
+        loop {
+            let mut usable = false;
+            terminal.draw(|frame| {
+                usable = view::draw_beta(frame, app.locale, continue_selected);
+            })?;
+            if stop.load(Ordering::Relaxed) {
+                return Ok(130);
+            }
+            if !event::poll(Duration::from_millis(200))? {
+                continue;
+            }
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Release {
+                    continue;
+                }
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+                    return Ok(130);
+                }
+                match beta_key(key.code, usable, &mut continue_selected) {
+                    BetaAction::Exit => return Ok(0),
+                    BetaAction::Accept => {
+                        save_failed = beta_path
+                            .as_deref()
+                            .is_none_or(|path| save_beta_acceptance(path).is_err());
+                        break;
+                    }
+                    BetaAction::Wait => {}
+                }
+            }
+        }
+    }
     terminal.draw(|frame| frame.render_widget(app.locale.text("loading"), frame.area()))?;
     app.reload();
+    if save_failed {
+        app.message = app.locale.text("beta_save_error").into();
+    }
     loop {
         terminal.draw(|frame| view::draw(frame, &mut app))?;
         loop {
@@ -109,6 +147,48 @@ pub(super) fn run() -> Result<i32> {
             _ => {}
         }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum BetaAction {
+    Wait,
+    Exit,
+    Accept,
+}
+
+fn beta_key(key: KeyCode, usable: bool, continue_selected: &mut bool) -> BetaAction {
+    match key {
+        KeyCode::Esc => BetaAction::Exit,
+        KeyCode::Enter if usable && !*continue_selected => BetaAction::Exit,
+        KeyCode::Enter if usable => BetaAction::Accept,
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Tab
+        | KeyCode::BackTab
+            if usable =>
+        {
+            *continue_selected = !*continue_selected;
+            BetaAction::Wait
+        }
+        _ => BetaAction::Wait,
+    }
+}
+
+fn beta_accepted(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|value| value == b"accepted-v1\n")
+}
+
+fn save_beta_acceptance(path: &std::path::Path) -> io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    platform::secure_dir(dir)?;
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(b"accepted-v1\n")?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    Ok(())
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]

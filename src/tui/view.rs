@@ -60,6 +60,58 @@ fn item_window(cursor: usize, count: usize, height: usize) -> std::ops::Range<us
     start..(start + height).min(count)
 }
 
+pub(super) fn draw_beta(
+    frame: &mut Frame,
+    locale: super::l10n::Locale,
+    continue_selected: bool,
+) -> bool {
+    let area = frame.area();
+    let t = |key| locale.text(key);
+    if area.width < 60 || area.height < 14 {
+        frame.render_widget(
+            Paragraph::new(t("beta_resize")).wrap(Wrap { trim: true }),
+            area,
+        );
+        return false;
+    }
+    let ink = Ink::new(0);
+    let lines = vec![
+        Line::from(Span::raw(format!(" WhyChanged  /  {} ", t("beta_badge")))),
+        Line::default(),
+        Line::from(t("beta_notice")),
+        Line::default(),
+        Line::from(t("beta_report")),
+        Line::from("https://github.com/TigerWorksOSS/whychanged/issues"),
+        Line::default(),
+        Line::from(vec![
+            Span::raw(format!(
+                "{}[{}]",
+                if continue_selected { "> " } else { "  " },
+                t("beta_continue")
+            )),
+            Span::raw("    "),
+            Span::raw(format!(
+                "{}[{}]",
+                if continue_selected { "  " } else { "> " },
+                t("beta_exit")
+            )),
+        ]),
+        Line::from(t("beta_keys")),
+    ];
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(ink.accent))
+                    .title(Span::raw(t("beta_title"))),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+    true
+}
+
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     use Page::*;
     let a = frame.area();
@@ -81,10 +133,11 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     });
     let project = project.map_or_else(|| t("no_project").to_owned(), sanitize_text);
     let read_only = if wide { t("read_only") } else { "" };
-    let remaining = w.saturating_sub(13 + Span::raw(read_only).width());
+    let remaining = w.saturating_sub(19 + Span::raw(read_only).width());
     frame.render_widget(
         Line::from(vec![
             ink.title(" WhyChanged "),
+            ink.title(format!("{} ", t("beta_badge"))),
             Span::raw(" /  "),
             Span::raw(clip(&project, remaining)).bold(),
             Span::raw(read_only),
