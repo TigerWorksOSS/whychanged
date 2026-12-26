@@ -1,0 +1,98 @@
+name: Crowdin synchronization
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'locales/en.json'
+      - 'crowdin.yml'
+      - '.github/workflows/crowdin.yml'
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crowdin-tui
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' && vars.CROWDIN_SYNC_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Configure SHA-256 repository format
+        run: git config --global init.defaultObjectFormat sha256
+
+      - name: Create translation PR token
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        with:
+          client-id: ${{ vars.CROWDIN_SYNC_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CROWDIN_SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Start with a clean export directory
+        run: rm -f locales/reviewed/*.json
+
+      - name: Upload source and fetch approved translations
+        uses: crowdin/github-action@c056ce8775da27bb0648edc1b2164349b2a25cc0 # v3
+        with:
+          upload_sources: true
+          upload_translations: false
+          download_translations: true
+          export_only_approved: true
+          skip_untranslated_strings: true
+          push_translations: false
+          create_pull_request: false
+          skip_ref_checkout: true
+          user: auto
+        env:
+          CROWDIN_PROJECT_ID: ${{ vars.CROWDIN_PROJECT_ID }}
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
+
+      - name: Validate approved export
+        run: python3 scripts/check-locales.py
+
+      - name: Update translation pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -euo pipefail
+          branch=crowdin/tui-translations
+          git add -- locales/reviewed
+          if git diff --cached --quiet; then
+            existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
+            if [[ -n "$existing" ]]; then
+              gh pr close "$existing"
+            fi
+            exit 0
+          fi
+          ref="refs/heads/$branch"
+          previous=$(git ls-remote origin "$ref" | cut -f1)
+          previous_tree=""
+          if [[ -n "$previous" ]]; then
+            git fetch --no-tags --depth=1 origin "$previous"
+            previous_tree=$(git rev-parse "$previous^{tree}")
+          fi
+          proposed_tree=$(git write-tree)
+          if [[ "$proposed_tree" != "$previous_tree" ]]; then
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit --signoff -m 'Update Crowdin-approved TUI translations'
+            git push --force-with-lease="$ref:$previous" origin "HEAD:$ref"
+          fi
+          existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
+          if [[ -z "$existing" ]]; then
+            gh pr create --head "$branch" --base main \
+              --title 'Update Crowdin-approved TUI translations' \
+              --body 'Automated export of approved translations from Crowdin. Missing messages use the canonical English catalog.'
+          fi

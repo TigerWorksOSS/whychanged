@@ -29,6 +29,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Validate translation catalogs
+        run: |
+          python3 tests/test_locales.py
+          python3 scripts/check-locales.py
+
       - name: Decide whether Rust checks are needed
         id: scope
         env:

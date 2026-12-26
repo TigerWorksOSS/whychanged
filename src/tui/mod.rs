@@ -1,4 +1,5 @@
 //! Read-only terminal history browser. No capture, shell or update paths.
+mod l10n;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -15,6 +16,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use l10n::Locale;
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::{
     io::{self, IsTerminal},
@@ -48,7 +50,9 @@ pub(super) fn run() -> Result<i32> {
         || !io::stdout().is_terminal()
         || std::env::var_os("TERM").is_some_and(|term| term == "dumb")
     {
-        return Err(WhyChangedError::Message("tui requires an interactive terminal on stdin and stdout. Use 'whychanged timeline --json' for scripts.".into()));
+        return Err(WhyChangedError::Message(
+            Locale::default().text("terminal_required").into(),
+        ));
     }
     #[cfg(unix)]
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -71,8 +75,17 @@ pub(super) fn run() -> Result<i32> {
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut app = App::default();
-    terminal.draw(|frame| frame.render_widget(" Reading local history…", frame.area()))?;
+    let preference = l10n::preference_path().ok();
+    let choice = preference.as_deref().and_then(l10n::load_preference);
+    let mut app = App {
+        preference,
+        locale: choice.unwrap_or_else(Locale::system),
+        language_choice: Locale::all()
+            .position(|locale| Some(locale) == choice)
+            .map_or(0, |i| i + 1),
+        ..App::default()
+    };
+    terminal.draw(|frame| frame.render_widget(app.locale.text("loading"), frame.area()))?;
     app.reload();
     loop {
         terminal.draw(|frame| view::draw(frame, &mut app))?;
@@ -108,6 +121,7 @@ enum Page {
     Snapshot,
     Compare,
     Help,
+    Language,
 }
 
 #[derive(Default)]
@@ -130,21 +144,18 @@ struct App {
     detail: Option<StoredExecution>,
     baseline: Option<StoredExecution>,
     message: String,
+    history_unavailable: bool,
     scroll: usize,
     height: usize,
     too_small: bool,
     passed: usize,
     peak: u64,
     theme: usize,
-}
-
-// SQLite and serde errors can quote values from a malformed record. Only
-// application-authored messages are suitable for display in the browser.
-fn safe_error(error: &WhyChangedError) -> &str {
-    match error {
-        WhyChangedError::Message(message) => message,
-        _ => "Cannot read local history. Press r to retry.",
-    }
+    locale: Locale,
+    preference: Option<std::path::PathBuf>,
+    language_choice: usize,
+    language_cursor: usize,
+    language_from: Page,
 }
 
 impl App {
@@ -156,16 +167,20 @@ impl App {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
         let mut fresh = Self {
             theme: self.theme,
+            locale: self.locale,
+            preference: self.preference.clone(),
+            language_choice: self.language_choice,
             ..Self::default()
         };
-        if let Err(e) = db.and_then(|db| fresh.load(db, id)) {
+        if db.and_then(|db| fresh.load(db, id)).is_err() {
             // Keep a usable previous view on refresh. On first open, the
             // project list can still be used even if one history is corrupt.
             if self.db.is_none() && fresh.db.is_some() {
                 fresh.page = Page::Projects;
                 *self = fresh;
             }
-            self.message = safe_error(&e).to_owned();
+            self.history_unavailable = true;
+            self.message = self.locale.text("read_error").into();
             return;
         }
         fresh.restore_context(self);
@@ -201,7 +216,7 @@ impl App {
             .pinned
             .filter(|id| self.rows.iter().any(|r| r.id == *id));
         if previous.pinned != self.pinned {
-            self.message = "Pinned run no longer listed. Baseline cleared.".into();
+            self.message = self.locale.text("pin_cleared").into();
         }
     }
 
@@ -278,22 +293,27 @@ impl App {
         };
         let project = &self.projects[self.project].0;
         let db = self.db.as_ref().unwrap();
-        let missing = || WhyChangedError::Message("Run unavailable. Press r to refresh.".into());
-        let run = db.execution_by_id(project, row.id)?.ok_or_else(missing)?;
+        let Some(run) = db.execution_by_id(project, row.id)? else {
+            self.message = self.locale.text("run_missing").into();
+            return Ok(());
+        };
         self.baseline = if !compare {
             None
         } else if let Some(id) = self.pinned {
             if id == row.id {
-                self.message = "Select another run or press b to unpin.".into();
+                self.message = self.locale.text("pin_same").into();
                 return Ok(());
             }
-            Some(db.execution_by_id(project, id)?.ok_or_else(missing)?)
+            let Some(baseline) = db.execution_by_id(project, id)? else {
+                self.message = self.locale.text("run_missing").into();
+                return Ok(());
+            };
+            Some(baseline)
         } else {
             db.baseline_for(&run.execution, project)?
         };
         if compare && self.baseline.is_none() {
-            self.message =
-                "No earlier success for this command here. Pin another run with b.".into();
+            self.message = self.locale.text("baseline_missing").into();
             return Ok(());
         }
         self.detail = Some(run);
@@ -338,13 +358,46 @@ impl App {
         let step = self.height.max(1);
         match key {
             Char('q') => return false,
+            Esc | Char('L') if self.page == Language => self.page = self.language_from,
+            Enter if self.page == Language => {
+                let choice = self
+                    .language_cursor
+                    .checked_sub(1)
+                    .and_then(|i| Locale::all().nth(i));
+                self.locale = choice.unwrap_or_else(Locale::system);
+                self.language_choice = self.language_cursor;
+                self.page = self.language_from;
+                self.message.clear();
+                if self
+                    .preference
+                    .as_deref()
+                    .is_none_or(|path| l10n::save_preference(path, choice).is_err())
+                {
+                    self.message = self.locale.text("preference_error").into();
+                }
+            }
+            _ if self.page == Language => {
+                self.language_cursor =
+                    move_cursor(key, self.language_cursor, step).min(Locale::all().len());
+            }
+            Char('L') => {
+                self.language_from = self.page;
+                self.language_cursor = self.language_choice;
+                self.page = Language;
+            }
             Char('t') => {
                 self.theme = (self.theme + 1) % 3;
                 if self.db.is_some() {
                     self.message = if std::env::var_os("NO_COLOR").is_some() {
-                        "NO_COLOR · Monochrome".into()
+                        self.locale.text("no_color").into()
                     } else {
-                        format!("Theme: {}", ["Dark", "Light", "Monochrome"][self.theme])
+                        self.locale.format(
+                            "theme",
+                            &[(
+                                "name",
+                                self.locale.text(["dark", "light", "mono"][self.theme]),
+                            )],
+                        )
                     }
                 }
             }
@@ -371,8 +424,8 @@ impl App {
                 self.page = Projects;
             }
             Enter if self.page == Projects && !self.projects.is_empty() => {
-                if let Err(e) = self.select_project(self.project_cursor) {
-                    self.message = safe_error(&e).to_owned()
+                if self.select_project(self.project_cursor).is_err() {
+                    self.message = self.locale.text("read_error").into()
                 }
             }
             Char('1'..='3') | Tab | BackTab | Left | Right if list => {
@@ -397,8 +450,8 @@ impl App {
                 self.pinned = if id == self.pinned { None } else { id };
             }
             Enter | Char('c') if list || self.page == Snapshot => {
-                if let Err(e) = self.inspect(key == Char('c')) {
-                    self.message = safe_error(&e).to_owned()
+                if self.inspect(key == Char('c')).is_err() {
+                    self.message = self.locale.text("read_error").into()
                 }
             }
             _ => {

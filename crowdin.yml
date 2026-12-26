@@ -1,0 +1,21 @@
+project_id_env: CROWDIN_PROJECT_ID
+api_token_env: CROWDIN_PERSONAL_TOKEN
+preserve_hierarchy: true
+files:
+  - source: /locales/en.json
+    translation: /locales/reviewed/%locale%.json
+    languages_mapping:
+      locale:
+        de: de
+        es-ES: es
+        fr: fr
+        id: id
+        ja: ja
+        ko: ko
+        pl: pl
+        ru: ru
+        th: th
+        tr: tr
+        vi: vi
+    skip_untranslated_strings: true
+    export_only_approved: true
