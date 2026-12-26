@@ -1,12 +1,12 @@
 use super::{App, Page};
 use crate::{
     comparison,
-    diagnostics::{format_time, sanitize_text, shorten},
+    diagnostics::{format_time, sanitize_text},
     snapshot::DiagnosticResult,
 };
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Alignment, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph, Wrap},
@@ -64,65 +64,100 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     use Page::*;
     let a = frame.area();
     let ink = Ink::new(app.theme);
+    let t = |key| app.locale.text(key);
+    let f = |key: &str, args: &[(&str, &str)]| app.locale.format(key, args);
     app.too_small = a.width < 36 || a.height < 10;
     if app.too_small {
-        frame.render_widget(
-            Paragraph::new("Resize to 36 × 10 or larger.  q quit").wrap(Wrap { trim: true }),
-            a,
-        );
+        frame.render_widget(Paragraph::new(t("resize")).wrap(Wrap { trim: true }), a);
         return;
     }
     let wide = a.width >= 76;
     let w = usize::from(a.width) - 4;
-    let project = app
-        .projects
-        .get(app.project)
-        .map(|p| p.1.as_str())
-        .unwrap_or("No project");
-    let name = std::path::Path::new(project)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(project);
-    let mut header = vec![
-        ink.title(" WhyChanged "),
-        Span::raw(" /  "),
-        Span::raw(shorten(name, w.saturating_sub(if wide { 31 } else { 13 }))).bold(),
+    let project = app.projects.get(app.project).map(|p| {
+        let path = std::path::Path::new(&p.1);
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(&p.1)
+    });
+    let project = project.map_or_else(|| t("no_project").to_owned(), sanitize_text);
+    let read_only = if wide { t("read_only") } else { "" };
+    let remaining = w.saturating_sub(13 + Span::raw(read_only).width());
+    frame.render_widget(
+        Line::from(vec![
+            ink.title(" WhyChanged "),
+            Span::raw(" /  "),
+            Span::raw(clip(&project, remaining)).bold(),
+            Span::raw(read_only),
+        ]),
+        a,
+    );
+
+    let alignment = if app.locale.language().rtl {
+        Alignment::Right
+    } else {
+        Alignment::Left
+    };
+    let tabs = [
+        (Overview, "1", "nav_overview"),
+        (History, "2", "nav_history"),
+        (Timeline, "3", "nav_timeline"),
+        (Projects, "p", "nav_projects"),
     ];
-    if wide {
-        header.push(Span::raw("    LOCAL · READ ONLY"))
+    let nav_width: usize = tabs
+        .iter()
+        .map(|(_, _, title)| Span::raw(t(title)).width() + 4)
+        .sum();
+    let nav_height = if nav_width > usize::from(a.width) {
+        2
+    } else {
+        1
+    };
+    let tabs_per_line = tabs.len() / usize::from(nav_height);
+    let tab_budget = usize::from(a.width) / tabs_per_line;
+    for (i, chunk) in tabs.chunks(tabs_per_line).enumerate() {
+        let mut nav = Vec::new();
+        for &(page, key, title) in chunk {
+            nav.push(Span::styled(
+                format!(" {key} {} ", clip(t(title), tab_budget - 4)),
+                selected(app.page == page),
+            ));
+        }
+        frame.render_widget(
+            Line::from(nav).alignment(alignment),
+            Rect::new(0, 1 + i as u16, a.width, 1),
+        );
     }
-    frame.render_widget(Line::from(header), a);
-    let mut nav = vec![Span::raw(" ")];
-    for (page, title, compact) in [
-        (Overview, "1 Overview", "1 Home"),
-        (History, "2 History", "2 Runs"),
-        (Timeline, "3 Timeline", "3 Time"),
-        (Projects, "p Projects", "p Pick"),
-    ] {
-        nav.push(Span::styled(
-            format!(" {} ", if wide { title } else { compact }),
-            selected(app.page == page),
-        ));
-    }
-    frame.render_widget(Line::from(nav), Rect::new(0, 1, a.width, 1));
     let title = match app.page {
-        Projects => " Project folders ".to_owned(),
-        Snapshot => " Recorded snapshot ".into(),
-        Compare => " What changed? ".into(),
-        Help => " Keyboard guide ".into(),
+        Projects => t("title_projects").to_owned(),
+        Snapshot => t("title_snapshot").into(),
+        Compare => t("title_compare").into(),
+        Help => t("title_help").into(),
+        Language => t("language_title").into(),
         _ if app.editing || !app.query.is_empty() => {
             format!(" / {}{} ", app.query, if app.editing { "▏" } else { "" })
         }
-        _ if app.failures => " Failed runs ".into(),
-        Overview => " Recent activity ".into(),
-        History => " Command history ".into(),
-        Timeline => " Run duration · newest first ".into(),
+        _ if app.failures => t("title_failed").into(),
+        Overview => t("title_overview").into(),
+        History => t("title_history").into(),
+        Timeline => t("title_timeline").into(),
     };
-    let area = Rect::new(1, 2, a.width - 2, a.height - 4);
+    let foot_height = if a.height >= 12 { 2 } else { 1 };
+    let top = 1 + nav_height;
+    let status_height = if app.page == Language || !app.message.is_empty() {
+        2
+    } else {
+        1
+    };
+    let area = Rect::new(
+        1,
+        top,
+        a.width - 2,
+        a.height - top - status_height - foot_height,
+    );
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ink.accent))
-        .title(ink.title(title));
+        .title(ink.title(clip(&title, w)));
     let body = block.inner(area);
     frame.render_widget(block, area);
     app.height = body.height as usize;
@@ -131,20 +166,21 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let foot = match app.page {
         Help => {
             for (key, desc) in [
-                ("1 2 3 / Tab", "Overview, history, timeline"),
-                ("p / Enter", "Choose project"),
-                ("↑ ↓ / k j", "Select or scroll"),
-                ("PgUp PgDn", "Move one page"),
-                ("Home End", "First or last"),
-                ("/", "Find command or #ID"),
-                ("f", "Toggle failures only"),
-                ("Enter", "Inspect snapshot"),
-                ("b", "Pin / clear baseline"),
-                ("c", "Compare to pin or last matching success"),
-                ("r", "Reload local history"),
-                ("t", "Dark / light / mono"),
-                ("Esc", "Back or clear filters"),
-                ("? / q", "Help / quit"),
+                ("1 2 3 / Tab", t("help_tabs")),
+                ("p / Enter", t("help_projects")),
+                ("↑ ↓ / k j", t("help_select")),
+                ("PgUp PgDn", t("help_page")),
+                ("Home End", t("help_ends")),
+                ("/", t("help_find")),
+                ("f", t("help_failed")),
+                ("Enter", t("help_snapshot")),
+                ("b", t("help_pin")),
+                ("c", t("help_compare")),
+                ("r", t("help_reload")),
+                ("t", t("help_theme")),
+                ("Esc", t("help_back")),
+                ("L", t("help_language")),
+                ("? / q", t("help_quit")),
             ] {
                 lines.push(Line::from(vec![
                     ink.title(format!(" {key:<12}")),
@@ -152,12 +188,36 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 ]))
             }
             if let Some(db) = &app.db {
-                lines.push(Line::raw(format!(
-                    " Data: {}",
-                    sanitize_text(&db.data_dir().to_string_lossy())
+                lines.push(Line::raw(f(
+                    "data_path",
+                    &[("path", &sanitize_text(&db.data_dir().to_string_lossy()))],
                 )))
             }
-            "↑↓ scroll   Esc back   q quit"
+            t("foot_help")
+        }
+        Language => {
+            let options = std::iter::once((t("system_language"), "")).chain(
+                super::l10n::Locale::all().map(|locale| {
+                    let language = locale.language();
+                    (language.name, language.code)
+                }),
+            );
+            let count = super::l10n::Locale::all().len() + 1;
+            let window = item_window(app.language_cursor, count, app.height);
+            for (i, (name, code)) in options.enumerate().skip(window.start).take(window.len()) {
+                let marker = if i == app.language_choice { "●" } else { " " };
+                let draft = i
+                    .checked_sub(1)
+                    .and_then(|i| super::l10n::Locale::all().nth(i))
+                    .is_some_and(|locale| locale.language().has_draft);
+                let provenance = if draft { " *" } else { "" };
+                lines.push(
+                    Line::raw(format!(" {marker} {name}  {code}{provenance}"))
+                        .style(selected(i == app.language_cursor)),
+                );
+            }
+            status = t("draft_legend").into();
+            t("foot_language")
         }
         Projects => {
             for i in item_window(app.project_cursor, app.projects.len(), app.height) {
@@ -171,58 +231,78 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 )
             }
             if lines.is_empty() {
-                lines.push(Line::raw(" No projects recorded."))
+                lines.push(Line::raw(t("no_projects")))
             }
-            "↑↓ choose   Enter open   Esc back"
+            t("foot_projects")
         }
         Snapshot | Compare => {
             details(app, ink, w, &mut lines);
             if app.page == Snapshot {
-                "↑↓ scroll   c compare   Esc back"
+                t("foot_snapshot")
             } else {
-                "↑↓ scroll   Esc back   ? help"
+                t("foot_compare")
             }
         }
         _ => {
             let count = app.visible.len();
-            if app.db.is_none() && !app.message.is_empty() {
-                lines.push(Line::raw(" History unavailable. Press r to retry."));
+            if app.db.is_none() && app.history_unavailable {
+                lines.push(Line::raw(t("history_unavailable")));
             } else if app.rows.is_empty() {
-                lines.push(Line::raw(" No recorded runs here."));
-                lines.push(Line::raw(
-                    " Track a command with the CLI, then refresh with r.",
-                ));
+                lines.push(Line::raw(t("empty_history")));
+                lines.push(Line::raw(t("track_first")));
                 lines.push(ink.title(" whychanged run -- cargo test").into());
             } else if count == 0 {
-                lines.push(Line::raw(" No matches. Esc clears filters."));
+                lines.push(Line::raw(t("no_matches")));
             } else {
                 let passed = app.passed;
                 if app.page == Overview && app.height >= 6 {
-                    lines.push(Line::from(vec![
-                        ink.title(format!(" {count} runs ")),
-                        Span::raw(format!(" {passed} passed ")).fg(ink.pass),
-                        Span::raw(format!(" {} failed", count - passed)).fg(ink.fail),
-                    ]));
-                    let mut chart = vec![Span::raw(" Latest  ")];
-                    for &i in app.visible.iter().take(w.saturating_sub(10)) {
-                        let ok = app.rows[i].exit == Some(0);
-                        chart.push(Span::raw(if ok { "▪" } else { "×" }).fg(ink.outcome(ok)));
-                    }
-                    lines.push(Line::from(chart));
-                    lines.push(Line::raw(""));
-                }
-                if wide && app.height - lines.len() >= 3 {
-                    let scale = if app.page == Timeline {
-                        "Relative time  "
-                    } else {
-                        ""
-                    };
-                    lines.push(
-                        ink.title(format!(
-                            "  Run    State Started (UTC)          Duration  {scale}Command"
+                    let summary = Line::from(vec![
+                        ink.title(f("count_runs", &[("count", &count.to_string())])),
+                        Span::raw(f("count_passed", &[("count", &passed.to_string())]))
+                            .fg(ink.pass),
+                        Span::raw(f(
+                            "count_failed",
+                            &[("count", &(count - passed).to_string())],
                         ))
-                        .into(),
-                    );
+                        .fg(ink.fail),
+                    ]);
+                    if summary.width() <= w {
+                        lines.push(summary);
+                    } else {
+                        lines.extend(summary.spans.into_iter().map(Line::from));
+                    }
+                    if lines.len() + 2 < app.height {
+                        let latest = Span::raw(t("latest"));
+                        let capacity = w.saturating_sub(latest.width());
+                        let mut chart = vec![latest];
+                        for &i in app.visible.iter().take(capacity) {
+                            let ok = app.rows[i].exit == Some(0);
+                            chart.push(Span::raw(if ok { "▪" } else { "×" }).fg(ink.outcome(ok)));
+                        }
+                        lines.push(Line::from(chart));
+                        lines.push(Line::raw(""));
+                    }
+                }
+                let state_width = if wide { 10 } else { 5 };
+                let bar_width = if wide {
+                    14
+                } else if w >= 40 {
+                    4
+                } else {
+                    1
+                };
+                if wide && app.height - lines.len() >= 3 {
+                    let mut columns = vec![
+                        field(t("column_run"), 9),
+                        field(t("column_state"), state_width + 1),
+                        field(t("column_started"), 23),
+                        field(t("column_duration"), 11),
+                    ];
+                    if app.page == Timeline {
+                        columns.push(field(t("column_relative"), bar_width + 1));
+                    }
+                    columns.push(Span::raw(t("column_command")));
+                    lines.push(Line::from(columns).style(Style::default().fg(ink.accent).bold()));
                 }
                 app.height -= lines.len();
                 let peak = app.peak;
@@ -236,11 +316,26 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                     } else {
                         " "
                     };
+                    let id = if wide {
+                        format!("{mark} #{:<5} ", r.id)
+                    } else {
+                        format!("{mark} #{} ", r.id)
+                    };
                     let mut row = vec![
-                        Span::raw(format!("{mark} #{:<5} ", r.id)),
-                        Span::raw(if ok { "PASS " } else { "FAIL " })
-                            .fg(ink.outcome(ok))
-                            .bold(),
+                        Span::raw(id),
+                        field(
+                            if Span::raw(t(if ok { "pass" } else { "fail" })).width() <= state_width
+                            {
+                                t(if ok { "pass" } else { "fail" })
+                            } else if ok {
+                                "✓"
+                            } else {
+                                "×"
+                            },
+                            state_width + 1,
+                        )
+                        .fg(ink.outcome(ok))
+                        .bold(),
                     ];
                     if wide {
                         row.push(Span::raw(format!(
@@ -248,23 +343,23 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                             format_time(r.started).trim_end_matches(" UTC")
                         )));
                     }
-                    row.push(Span::raw(format!("{:>9}  ", duration(r.duration))));
+                    let elapsed = duration(r.duration);
+                    row.push(Span::raw(if wide {
+                        format!("{elapsed:>9}  ")
+                    } else {
+                        format!("{elapsed}  ")
+                    }));
                     if app.page == Timeline {
-                        let size = if wide {
-                            14
-                        } else if w >= 40 {
-                            4
-                        } else {
-                            1
-                        };
                         let bars =
-                            ((r.duration as f64 / peak as f64) * size as f64).ceil() as usize;
+                            ((r.duration as f64 / peak as f64) * bar_width as f64).ceil() as usize;
                         row.push(
-                            Span::raw(format!("{:<size$} ", "━".repeat(bars.max(1))))
-                                .fg(ink.outcome(ok)),
-                        )
+                            field(&"━".repeat(bars.max(1)), bar_width + 1).fg(ink.outcome(ok)),
+                        );
                     }
-                    row.push(Span::raw(sanitize_text(&r.command)).bold());
+                    let used: usize = row.iter().map(Span::width).sum();
+                    row.push(
+                        Span::raw(clip(&sanitize_text(&r.command), w.saturating_sub(used))).bold(),
+                    );
                     let mut line = Line::from(row);
                     if pos == app.selected {
                         line.push_span(" ".repeat(w.saturating_sub(line.width())));
@@ -276,12 +371,12 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             status = format!(
                 "{} / {count}{}{}{}",
                 if count > 0 { app.selected + 1 } else { 0 },
-                if app.failures { " · Failed only" } else { "" },
                 app.pinned
-                    .map(|id| format!(" · Pin #{id}"))
+                    .map(|id| f("pin_status", &[("id", &id.to_string())]))
                     .unwrap_or_default(),
+                if app.failures { t("failed_only") } else { "" },
                 if app.rows.len() == 10000 {
-                    " · Latest 10,000"
+                    t("latest_limit")
                 } else if wide {
                     " · UTC"
                 } else {
@@ -289,17 +384,18 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 }
             );
             if app.editing {
-                "Enter apply   Esc clear"
+                t("foot_search")
             } else if wide {
-                "↑↓ move  Enter inspect  / find  f failed  b pin  c compare  ? help  q quit"
+                t("foot_wide")
             } else {
-                "↑↓  Enter view  / find  ? help  q"
+                t("foot_compact")
             }
         }
     };
-    let mut paragraph = Paragraph::new(lines);
+    let mut paragraph = Paragraph::new(lines).alignment(alignment);
     if matches!(app.page, Snapshot | Compare | Help)
-        || app.visible.is_empty() && app.page != Projects
+        || app.page == Projects && app.projects.is_empty()
+        || app.visible.is_empty() && !matches!(app.page, Projects | Language)
     {
         paragraph = paragraph.wrap(Wrap { trim: false });
         let total = paragraph.line_count(body.width);
@@ -312,7 +408,14 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             .min(total.saturating_sub(app.height))
             .min(u16::MAX as usize);
         if total > app.height {
-            status = format!("Lines {}–{} of {total}", *scroll + 1, *scroll + app.height);
+            status = f(
+                "line_status",
+                &[
+                    ("first", &(*scroll + 1).to_string()),
+                    ("last", &(*scroll + app.height).to_string()),
+                    ("total", &total.to_string()),
+                ],
+            );
             paragraph = paragraph.scroll((*scroll as u16, 0));
         }
     }
@@ -322,23 +425,88 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         Span::raw(app.message.clone()).fg(ink.fail)
     };
-    frame.render_widget(Line::from(info), Rect::new(2, a.height - 2, a.width - 3, 1));
+    let foot_width = a.width - 3;
+    let footer = if matches!(app.page, Overview | History | Timeline) && !app.editing {
+        format!("{}   {foot}", t("language_hint"))
+    } else {
+        foot.into()
+    };
     frame.render_widget(
-        Line::from(ink.title(foot)),
-        Rect::new(2, a.height - 1, a.width - 3, 1),
+        Paragraph::new(Line::from(info))
+            .alignment(alignment)
+            .wrap(Wrap { trim: true }),
+        Rect::new(
+            2,
+            a.height - foot_height - status_height,
+            foot_width,
+            status_height,
+        ),
+    );
+    let wrapped = |text| {
+        Paragraph::new(Line::from(ink.title(text)))
+            .alignment(alignment)
+            .wrap(Wrap { trim: true })
+    };
+    let mut footer = wrapped(footer);
+    if footer.line_count(foot_width) > usize::from(foot_height) {
+        // Keep every active shortcut visible when space is at a premium.
+        let keys = match app.page {
+            Help => "↑↓  Esc  q",
+            Language | Projects => "↑↓  Enter  Esc",
+            Snapshot => "↑↓  c  Esc",
+            Compare => "↑↓  Esc  ?",
+            _ if app.editing => "Enter  Esc",
+            _ => "L  ↑↓  Enter  /  f  b  c  ?  q",
+        };
+        footer = wrapped(keys.into());
+    }
+    frame.render_widget(
+        footer,
+        Rect::new(2, a.height - foot_height, foot_width, foot_height),
     );
 }
 
-fn directory(value: &str) -> String {
-    format!("Directory  {}", if value.is_empty() { "." } else { value })
+fn directory(locale: super::l10n::Locale, value: &str) -> String {
+    locale.format(
+        "directory",
+        &[("path", if value.is_empty() { "." } else { value })],
+    )
 }
 
-fn exit_label(code: Option<i32>) -> String {
-    code.map(|n| format!("Exit {n}"))
-        .unwrap_or_else(|| "Interrupted".into())
+fn exit_label(locale: super::l10n::Locale, code: Option<i32>) -> String {
+    let t = |key| locale.text(key);
+    code.map(|n| locale.format("exit_code", &[("code", &n.to_string())]))
+        .unwrap_or_else(|| t("interrupted").into())
 }
 
-fn path_tail(path: &str, width: usize) -> String {
+fn field(text: &str, width: usize) -> Span<'static> {
+    let mut span = clip(text, width - 1);
+    span.push_str(&" ".repeat(width - Span::raw(&span).width()));
+    Span::raw(span)
+}
+
+pub(super) fn clip(text: &str, width: usize) -> String {
+    let span = Span::raw(text);
+    if span.width() <= width {
+        return text.into();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut used = 0;
+    let mut result = String::new();
+    for grapheme in span.styled_graphemes(Style::default()) {
+        used += Span::raw(grapheme.symbol).width();
+        if used >= width {
+            break;
+        }
+        result.push_str(grapheme.symbol);
+    }
+    result.push('…');
+    result
+}
+
+pub(super) fn path_tail(path: &str, width: usize) -> String {
     let safe = sanitize_text(path);
     let span = Span::raw(safe.as_str());
     let mut columns = span.width();
@@ -378,40 +546,60 @@ fn pair(lines: &mut Vec<Line<'static>>, ink: Ink, w: usize, left: String, right:
     }
 }
 
+fn category(app: &App, category: &str) -> &'static str {
+    app.locale.text(match category {
+        "environment" => "category_environment",
+        "dependency/configuration" => "category_dependency",
+        "runtime" => "category_runtime",
+        "git" => "category_git",
+        _ => "category_platform",
+    })
+}
+
 fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
     let Some(run) = &app.detail else { return };
+    let t = |key| app.locale.text(key);
+    let f = |key: &str, args: &[(&str, &str)]| app.locale.format(key, args);
     let s = &run.snapshot.state;
     let e = &run.execution;
     if let Some(old) = &app.baseline {
         let a = &old.execution;
         let before = &old.snapshot.state;
-        let changes = comparison::compare(before, s);
+        let changes = comparison::compare_with_text(before, s, |key, _, args| f(key, args));
         lines.push(
-            ink.title(format!(
-                " #{} → #{}   {} recorded changes",
-                a.id,
-                e.id,
-                changes.len()
+            ink.title(f(
+                "changes",
+                &[
+                    ("before", &a.id.to_string()),
+                    ("after", &e.id.to_string()),
+                    ("count", &changes.len().to_string()),
+                ],
             ))
             .into(),
         );
         lines.push(Line::raw(if app.pinned.is_some() {
-            " Pinned pair · Check command and directory"
+            t("pair_pinned")
         } else {
-            " Earlier success · Same command and directory"
+            t("pair_success")
         }));
         if comparison::environment_fingerprint_formats_differ(before, s) {
-            lines.push(Line::raw(" Environment fingerprint formats differ.").fg(ink.fail));
+            lines.push(Line::raw(t("fingerprints_differ")).fg(ink.fail));
         }
         if comparison::git_content_coverage_incomplete(before, s) {
-            lines.push(Line::raw(" Git content coverage is incomplete.").fg(ink.fail));
+            lines.push(Line::raw(t("coverage_incomplete")).fg(ink.fail));
         }
         pair(
             lines,
             ink,
             w,
-            format!("Before  #{}  {}", a.id, a.command_label),
-            format!("After   #{}  {}", e.id, e.command_label),
+            f(
+                "before",
+                &[("id", &a.id.to_string()), ("command", &a.command_label)],
+            ),
+            f(
+                "after",
+                &[("id", &e.id.to_string()), ("command", &e.command_label)],
+            ),
         );
         pair(
             lines,
@@ -424,52 +612,60 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
             lines,
             ink,
             w,
-            format!("{} · {}", exit_label(a.exit_code), duration(a.duration_ms)),
-            format!("{} · {}", exit_label(e.exit_code), duration(e.duration_ms)),
+            format!(
+                "{} · {}",
+                exit_label(app.locale, a.exit_code),
+                duration(a.duration_ms)
+            ),
+            format!(
+                "{} · {}",
+                exit_label(app.locale, e.exit_code),
+                duration(e.duration_ms)
+            ),
         );
         pair(
             lines,
             ink,
             w,
-            directory(&before.working_directory),
-            directory(&s.working_directory),
+            directory(app.locale, &before.working_directory),
+            directory(app.locale, &s.working_directory),
         );
         if changes.is_empty() {
-            lines.push(Line::raw(
-                " No recorded changes. Untracked inputs may still differ.",
-            ))
+            lines.push(Line::raw(t("no_changes")))
         }
         for c in changes {
             lines.push(Line::raw(""));
             lines.push(
-                ink.title(format!(" {}  /  {}", c.category, sanitize_text(&c.item)))
-                    .into(),
+                ink.title(format!(
+                    " {}  /  {}",
+                    category(app, &c.category),
+                    sanitize_text(&c.item)
+                ))
+                .into(),
             );
-            let l = c.before.as_deref().unwrap_or("not recorded");
-            let r = c.after.as_deref().unwrap_or("not recorded");
+            let l = c.before.as_deref().unwrap_or(t("not_recorded"));
+            let r = c.after.as_deref().unwrap_or(t("not_recorded"));
             pair(lines, ink, w, l.to_owned(), r.to_owned());
             if let Some(comparison::ChangeDetails::RuntimeResolution { before, after }) = c.details
             {
                 let path = |exe: Option<comparison::Executable>| match exe {
-                    Some(e) if e.truncated => format!("{} [truncated]", e.path),
+                    Some(e) if e.truncated => f("truncated", &[("path", &e.path)]),
                     Some(e) => e.path,
-                    None => "not recorded".to_owned(),
+                    None => t("not_recorded").to_owned(),
                 };
                 // pair escapes terminal controls and stacks paths that do not fit.
                 pair(lines, ink, w, path(before), path(after));
             }
             let hint = match c.category.as_str() {
-                "environment" => "Check where this variable is set. Values stay hidden.",
-                "dependency/configuration" => "Check tracked files and dependency resolution.",
-                "runtime" => "Check tool versions and executable search order.",
-                "git" => "Review the revision and local edits.",
-                _ => "Check platform-specific behavior.",
+                "environment" => t("hint_environment"),
+                "dependency/configuration" => t("hint_dependency"),
+                "runtime" => t("hint_runtime"),
+                "git" => t("hint_git"),
+                _ => t("hint_platform"),
             };
             lines.push(Line::raw(format!(" {hint}")));
         }
-        lines.push(Line::raw(
-            " Only tracked inputs are compared. Differences may be unrelated.",
-        ));
+        lines.push(Line::raw(t("tracked_only")));
         return;
     }
     lines.push(
@@ -480,59 +676,72 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
         " {} · {} · {}",
         format_time(e.started_at),
         duration(e.duration_ms),
-        exit_label(e.exit_code)
+        exit_label(app.locale, e.exit_code)
     )));
     lines.push(Line::raw(format!(
         " {} / {}   {}",
         sanitize_text(&s.os),
         sanitize_text(&s.architecture),
-        sanitize_text(&directory(&s.working_directory))
+        sanitize_text(&directory(app.locale, &s.working_directory))
     )));
     lines.push(ink.title(" Git").into());
     lines.push(Line::raw(match &s.git {
         Some(g) => format!(
             " {} · {} · {}",
-            sanitize_text(g.branch.as_deref().unwrap_or("detached")),
-            shorten(g.commit.as_deref().unwrap_or("no commit"), 12),
-            if g.clean { "clean" } else { "modified" }
+            sanitize_text(g.branch.as_deref().unwrap_or(t("detached"))),
+            g.commit.as_deref().map_or_else(
+                || t("no_commit").to_owned(),
+                |commit| clip(&sanitize_text(commit), 12)
+            ),
+            if g.clean { t("clean") } else { t("modified") }
         ),
-        None => " Unavailable".into(),
+        None => format!(" {}", t("unavailable")),
     }));
-    lines.push(ink.title(" Runtimes").into());
+    lines.push(ink.title(t("runtimes")).into());
     if s.runtimes.is_empty() {
-        lines.push(Line::raw(" No versions recorded"))
+        lines.push(Line::raw(t("no_versions")))
     }
     for (k, r) in &s.runtimes {
         lines.push(Line::raw(format!(
             " {}  {}",
             sanitize_text(k),
-            shorten(&r.version, 256)
+            clip(&sanitize_text(&r.version), 256)
         )));
         lines.push(Line::raw(format!("   {}", sanitize_text(&r.executable))));
     }
     for (probe, result) in &s.runtime_diagnostics {
         let value = match result {
-            DiagnosticResult::Unavailable => "unavailable".into(),
-            DiagnosticResult::Incomplete => "incomplete".into(),
+            DiagnosticResult::Unavailable => t("unavailable").into(),
+            DiagnosticResult::Incomplete => t("incomplete").into(),
             DiagnosticResult::Version { version } => sanitize_text(version),
-            DiagnosticResult::Modules { php, zend } => {
-                format!("{} PHP, {} Zend modules", php.len(), zend.len())
-            }
+            DiagnosticResult::Modules { php, zend } => f(
+                "modules",
+                &[
+                    ("php", &php.len().to_string()),
+                    ("zend", &zend.len().to_string()),
+                ],
+            ),
             DiagnosticResult::Ini {
                 loaded,
                 scanned_files,
                 ..
-            } => format!("loaded: {loaded}, {scanned_files} files"),
+            } => f(
+                "ini",
+                &[
+                    ("loaded", &loaded.to_string()),
+                    ("count", &scanned_files.to_string()),
+                ],
+            ),
         };
         lines.push(Line::raw(format!(" {}  {value}", probe.name())));
     }
     for (label, map) in [
-        ("Dependencies & configuration", &s.files),
-        ("Environment · fingerprints only", &s.environment),
+        (t("dependencies"), &s.files),
+        (t("environment"), &s.environment),
     ] {
         lines.push(ink.title(format!(" {label}  ({})", map.len())).into());
         if map.is_empty() {
-            lines.push(Line::raw(" None recorded"))
+            lines.push(Line::raw(t("none_recorded")))
         }
         for k in map.keys() {
             lines.push(Line::raw(format!(" • {}", sanitize_text(k))))

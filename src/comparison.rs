@@ -188,18 +188,30 @@ impl ComparisonSummary {
 }
 
 pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
+    compare_with_text(before, after, |_, english, args| match args {
+        [("runtime", value)] => english.replace("{runtime}", value),
+        _ => english.to_owned(),
+    })
+}
+
+pub(crate) fn compare_with_text(
+    before: &SnapshotState,
+    after: &SnapshotState,
+    text: impl Fn(&str, &str, &[(&str, &str)]) -> String,
+) -> Vec<Change> {
+    let label = |key: &str, english: &str| text(key, english, &[]);
     let mut changes = Vec::new();
     add_if_changed(
         &mut changes,
         "platform",
-        "operating system",
+        &label("change_operating_system", "operating system"),
         Some(before.os.clone()),
         Some(after.os.clone()),
     );
     add_if_changed(
         &mut changes,
         "platform",
-        "architecture",
+        &label("change_architecture", "architecture"),
         Some(before.architecture.clone()),
         Some(after.architecture.clone()),
     );
@@ -217,7 +229,11 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
             changes.push(Change {
                 category: "runtime".into(),
                 item: if location_changed {
-                    format!("{key} (executable location changed)")
+                    text(
+                        "change_executable",
+                        "{runtime} (executable location changed)",
+                        &[("runtime", key)],
+                    )
                 } else {
                     key.clone()
                 },
@@ -235,16 +251,18 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         &before.files,
         &after.files,
         &mut changes,
-        |_, _| Some("changed".into()),
+        label,
+        |_, _| Some(label("change_changed", "changed")),
     );
     compare_map(
         "environment",
         &before.environment,
         &after.environment,
         &mut changes,
+        label,
         |old, new| {
             (environment_fingerprint_format(old) == environment_fingerprint_format(new))
-                .then(|| "fingerprint changed".into())
+                .then(|| label("change_fingerprint_changed", "fingerprint changed"))
         },
     );
 
@@ -259,14 +277,14 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         add_if_changed(
             &mut changes,
             "git",
-            "commit",
+            &label("change_commit", "commit"),
             old.commit.clone(),
             new.commit.clone(),
         );
         add_if_changed(
             &mut changes,
             "git",
-            "branch",
+            &label("change_branch", "branch"),
             old.branch.clone(),
             new.branch.clone(),
         );
@@ -304,18 +322,32 @@ pub fn compare(before: &SnapshotState, after: &SnapshotState) -> Vec<Change> {
         {
             changes.push(Change {
                 category: "git".into(),
-                item: "possible working tree change".into(),
+                item: label(
+                    "change_possible_working_tree_change",
+                    "possible working tree change",
+                ),
                 before: None,
-                after: Some("file metadata changed while content was unavailable".into()),
+                after: Some(label(
+                    "change_file_metadata_changed_while_content_was_unavailable",
+                    "file metadata changed while content was unavailable",
+                )),
                 details: None,
             });
         }
         if old.clean != new.clean || old_status != new_status || content_changed {
             changes.push(Change {
                 category: "git".into(),
-                item: "working tree".into(),
-                before: Some(if old.clean { "clean" } else { "modified" }.into()),
-                after: Some(if new.clean { "clean" } else { "modified" }.into()),
+                item: label("change_working_tree", "working tree"),
+                before: Some(if old.clean {
+                    label("clean", "clean")
+                } else {
+                    label("modified", "modified")
+                }),
+                after: Some(if new.clean {
+                    label("clean", "clean")
+                } else {
+                    label("modified", "modified")
+                }),
                 details: None,
             });
         }
@@ -349,6 +381,7 @@ fn compare_map<T, F>(
     before: &std::collections::BTreeMap<String, T>,
     after: &std::collections::BTreeMap<String, T>,
     changes: &mut Vec<Change>,
+    label: impl Fn(&str, &str) -> String,
     mut changed_value: F,
 ) where
     T: PartialEq,
@@ -361,13 +394,13 @@ fn compare_map<T, F>(
                 category: category.into(),
                 item: key.clone(),
                 before: None,
-                after: Some("added".into()),
+                after: Some(label("change_added", "added")),
                 details: None,
             }),
             (Some(_), None) => changes.push(Change {
                 category: category.into(),
                 item: key.clone(),
-                before: Some("present".into()),
+                before: Some(label("change_present", "present")),
                 after: None,
                 details: None,
             }),
@@ -377,7 +410,7 @@ fn compare_map<T, F>(
                         changes.push(Change {
                             category: category.into(),
                             item: key.clone(),
-                            before: Some("previous".into()),
+                            before: Some(label("change_previous", "previous")),
                             after: Some(detail),
                             details: None,
                         });

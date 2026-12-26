@@ -112,7 +112,10 @@ fn malformed_snapshot_errors_do_not_echo_values() {
     assert!(error.to_string().contains("private-canary"));
     let db_error =
         rusqlite::Error::FromSqlConversionFailure(9, rusqlite::types::Type::Text, Box::new(error));
-    assert!(!safe_error(&db_error.into()).contains("private-canary"));
+    let mut app = App::default();
+    app.reload_from(Err(db_error.into()));
+    assert_eq!(app.message, app.locale.text("read_error"));
+    assert!(!app.message.contains("private-canary"));
 }
 
 #[test]
@@ -210,4 +213,91 @@ fn narrow_picker_preserves_distinct_wide_path_endings() {
         assert!(screen.contains('甲') && screen.contains('乙'), "{screen}");
         assert_eq!(screen.matches('…').count(), 2);
     }
+}
+
+#[test]
+fn all_initial_locales_render_help_and_history_at_minimum_width() {
+    for code in [
+        "en", "th", "zh-CN", "zh-TW", "ja", "ko", "es", "fr", "de", "pt-BR", "ru", "vi", "id",
+        "tr", "pl",
+    ] {
+        let mut app = sample();
+        app.locale = Locale::resolve(code).unwrap();
+        assert_eq!(app.locale.language().code, code);
+        app.rows[0].command = "cargo test -- café-e\u{301}-案件".into();
+        for width in [36, 60, 110] {
+            let screen = render(&mut app, width, 16);
+            assert!(screen.contains("cargo test"), "{code}: {screen}");
+            assert!(screen.contains("L "), "{code}: {screen}");
+        }
+        app.key(Char('?'));
+        let help = render(&mut app, 36, 10);
+        assert!(help.contains("Tab") && help.contains("↑"), "{code}: {help}");
+        app.key(End);
+        assert!(render(&mut app, 36, 10).contains("? / q"));
+    }
+}
+
+#[test]
+fn picker_switches_language_and_replaces_persisted_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs/tui-language");
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    assert!(!path.exists());
+    app.key(Char('L'));
+    assert!(app.page == Page::Language);
+    let thai = Locale::resolve("th-TH").unwrap();
+    let index = Locale::all().position(|locale| locale == thai).unwrap() + 1;
+    for _ in 0..index {
+        app.key(Down);
+    }
+    assert!(render(&mut app, 36, 10).contains("ไทย"));
+    app.key(Enter);
+    assert!(app.page == Page::Overview);
+    assert_eq!(app.locale, thai);
+    assert_eq!(l10n::load_preference(&path), Some(thai));
+
+    app.reload_from(Ok(None));
+    assert_eq!(app.locale, thai);
+    app.key(Char('L'));
+    app.key(Home);
+    app.key(Esc);
+    assert_eq!(l10n::load_preference(&path), Some(thai));
+    app.key(Char('L'));
+    app.key(Home);
+    app.key(Enter);
+    assert_eq!(app.language_choice, 0);
+    assert_eq!(l10n::load_preference(&path), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "system\n");
+}
+
+#[test]
+fn resolves_posix_and_bcp47_tags() {
+    for (input, expected) in [
+        ("zh_HK.UTF-8", "zh-TW"),
+        ("zh-Hans-TW", "zh-CN"),
+        ("zh-hant-HK", "zh-TW"),
+        ("zh_SG", "zh-CN"),
+        ("pt_BR.UTF-8", "pt-BR"),
+        ("es-MX", "es"),
+        ("de_DE.UTF-8@euro", "de"),
+        ("C.UTF-8", "en"),
+        ("POSIX", "en"),
+    ] {
+        assert_eq!(Locale::resolve(input).unwrap().language().code, expected);
+    }
+    assert_eq!(Locale::resolve("zz-ZZ"), None);
+    assert_eq!(
+        Locale::resolve("zz-ZZ").unwrap_or_default(),
+        Locale::default()
+    );
+}
+
+#[test]
+fn unicode_truncation_preserves_display_columns_and_clusters() {
+    assert_eq!(view::clip("e\u{301}中Z", 3), "e\u{301}…");
+    assert_eq!(view::clip("中A", 2), "…");
+    assert_eq!(view::path_tail("/projects/e\u{301}甲", 4), "…e\u{301}甲");
+    assert_eq!(view::clip("ก\u{0e49}中Z", 3), "ก\u{0e49}…");
 }
