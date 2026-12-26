@@ -349,5 +349,5 @@ fn beta_acceptance_is_persistent_and_corruption_fails_closed() {
     assert!(!beta_accepted(&path));
     save_beta_acceptance(&path).unwrap();
     assert!(beta_accepted(&path));
-    assert!(save_beta_acceptance(dir.path()).is_err());
+    assert!(save_beta_acceptance(&dir.path().join("data")).is_err());
 }
