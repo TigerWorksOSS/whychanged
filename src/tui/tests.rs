@@ -311,3 +311,43 @@ fn navigation_keeps_full_labels_at_the_single_row_threshold() {
         }
     }
 }
+
+#[test]
+fn beta_confirmation_requires_explicit_selection_and_handles_resize() {
+    let mut selected = false;
+    assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Exit);
+    assert_eq!(beta_key(Tab, false, &mut selected), BetaAction::Wait);
+    assert!(!selected);
+    assert_eq!(beta_key(Esc, false, &mut selected), BetaAction::Exit);
+    assert_eq!(beta_key(Left, true, &mut selected), BetaAction::Wait);
+    assert_eq!(beta_key(Enter, false, &mut selected), BetaAction::Wait);
+    assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Accept);
+    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+    terminal
+        .draw(|frame| assert!(view::draw_beta(frame, Locale::default(), false)))
+        .unwrap();
+    let text: String = terminal
+        .backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("https://github.com/TigerWorksOSS/whychanged/issues"));
+    assert!(text.contains("Enter confirms"));
+    assert!(render(&mut App::default(), 80, 24).contains("BETA"));
+}
+
+#[test]
+fn beta_acceptance_is_persistent_and_corruption_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("data/tui-beta");
+    assert!(!beta_accepted(&path));
+    save_beta_acceptance(&path).unwrap();
+    assert!(beta_accepted(&path));
+    std::fs::write(&path, "accepted-v1 garbage").unwrap();
+    assert!(!beta_accepted(&path));
+    save_beta_acceptance(&path).unwrap();
+    assert!(beta_accepted(&path));
+    assert!(save_beta_acceptance(&dir.path().join("data")).is_err());
+}

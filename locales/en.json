@@ -124,5 +124,14 @@
   "track_first": " Track a command with the CLI, then refresh with r.",
   "tracked_only": " Only tracked inputs are compared. Differences may be unrelated.",
   "truncated": "{path} [truncated]",
-  "unavailable": "unavailable"
+  "unavailable": "unavailable",
+  "beta_title": "TUI beta",
+  "beta_notice": "The WhyChanged TUI is currently in beta. It may contain bugs, incomplete translations, or unexpected behavior.",
+  "beta_report": "Report issues:",
+  "beta_continue": "Continue",
+  "beta_exit": "Exit",
+  "beta_keys": "Use arrow keys or Tab to choose; Enter confirms, Esc exits.",
+  "beta_save_error": "Could not save beta acceptance; you will be asked again next time.",
+  "beta_resize": "Resize the terminal to at least 60 columns and 14 rows, or press Esc to exit.",
+  "beta_badge": "BETA"
 }

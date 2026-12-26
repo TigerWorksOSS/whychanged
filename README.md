@@ -299,6 +299,11 @@ This checks syntax and project settings without running or recording it.
 
 ## Browse history in the terminal
 
+On first launch, `whychanged tui` asks you to confirm that you understand the
+TUI is in beta. Use the arrow keys or Tab and Enter to choose Continue or Exit;
+Escape exits. Acceptance is stored locally in the WhyChanged data directory as
+`tui-beta`. If it cannot be saved, the confirmation appears again next time.
+
 Run `whychanged tui` in an interactive terminal. The browser opens the most
 recently active project. It reads up to 10,000 recent run summaries per project
 and loads snapshots on demand. It works without the fingerprint key and does
