@@ -236,18 +236,27 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     let exit_code = exit_code.unwrap_or(1);
 
     if let Some((mut storage, project, command_key, cwd_key, state)) = context.take() {
-        match storage.save_execution(
-            &project,
-            NewExecution {
-                command_key: &command_key,
-                command_label: &command_label,
-                cwd_key: &cwd_key,
-                state: &state,
-                duration_ms,
-                exit_code: Some(exit_code),
-                started_at,
-            },
-        ) {
+        let execution = NewExecution {
+            command_key: &command_key,
+            command_label: &command_label,
+            cwd_key: &cwd_key,
+            state: &state,
+            duration_ms,
+            exit_code: Some(exit_code),
+            started_at,
+        };
+        #[cfg(all(debug_assertions, feature = "test-key-store"))]
+        let save_result = if std::env::var_os("WHICHANGED_TEST_SAVE_FAILURE").is_some() {
+            Err(crate::WhyChangedError::Message(
+                "injected test save failure".into(),
+            ))
+        } else {
+            storage.save_execution(&project, execution)
+        };
+        #[cfg(not(all(debug_assertions, feature = "test-key-store")))]
+        let save_result = storage.save_execution(&project, execution);
+
+        match save_result {
             Ok(id) if exit_code != 0 => {
                 if let Ok(data_dir) = storage.data_dir().canonicalize() {
                     let _ = crate::recording_status::record_success(&data_dir);
