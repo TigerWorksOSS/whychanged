@@ -340,11 +340,25 @@ fn exit_label(code: Option<i32>) -> String {
 
 fn path_tail(path: &str, width: usize) -> String {
     let safe = sanitize_text(path);
-    let n = safe.chars().count();
-    if n <= width {
+    let span = Span::raw(safe.as_str());
+    let mut columns = span.width();
+    if columns <= width {
         return safe;
     }
-    format!("…{}", safe.chars().skip(n - width + 1).collect::<String>())
+    let ellipsis = "…";
+    let Some(budget) = width.checked_sub(Span::raw(ellipsis).width()) else {
+        return String::new();
+    };
+    // Drop whole graphemes so combining marks stay attached to their base.
+    let mut start = 0;
+    for glyph in span.styled_graphemes(Style::default()) {
+        if columns <= budget {
+            break;
+        }
+        columns = columns.saturating_sub(Span::raw(glyph.symbol).width());
+        start += glyph.symbol.len();
+    }
+    format!("{ellipsis}{}", &safe[start..])
 }
 
 fn pair(lines: &mut Vec<Line<'static>>, ink: Ink, w: usize, left: String, right: String) {

@@ -165,3 +165,49 @@ fn refresh_restores_ids_across_insertions_and_clears_missing_pins() {
     other.restore_context(&old);
     assert!(other.pinned.is_none() && other.query.is_empty() && !other.failures);
 }
+
+#[test]
+fn broken_newest_project_keeps_healthy_history_accessible() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("whychanged.sqlite3")).unwrap();
+    db.pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    db.execute_batch(
+        "CREATE TABLE projects(project_id TEXT, root_path TEXT);
+        CREATE TABLE executions(id INTEGER, project_id TEXT, command_label TEXT,
+            started_at INTEGER, duration_ms INTEGER, exit_code INTEGER);
+        INSERT INTO projects VALUES ('a','/older'),('b','/newest');
+        INSERT INTO executions VALUES (1,'a','cargo',1,20,0),(2,'b','private-canary',2,-1,1);",
+    )
+    .unwrap();
+    drop(db);
+    let mut app = App::default();
+    app.reload_from(Storage::browse(dir.path()));
+    let screen = render(&mut app, 100, 20);
+    assert!(screen.contains("Cannot read local history"));
+    assert!(!screen.contains("private-canary"));
+    app.key(Char('p'));
+    let picker = render(&mut app, 100, 20);
+    assert!(picker.contains("/newest") && picker.contains("/older"));
+    app.key(Down);
+    app.key(Enter);
+    assert_eq!(app.current().unwrap().command, "cargo");
+    assert!(app.message.is_empty());
+}
+
+#[test]
+fn narrow_picker_preserves_distinct_wide_path_endings() {
+    let mut app = App::default();
+    for suffix in ["甲", "乙"] {
+        app.projects.push((
+            suffix.into(),
+            format!("/開発環境/共有作業場所/利用者/試験用/案件{suffix}"),
+        ));
+    }
+    app.key(Char('p'));
+    for width in [36, 40, 44] {
+        let screen = render(&mut app, width, 14);
+        assert!(screen.contains('甲') && screen.contains('乙'), "{screen}");
+        assert_eq!(screen.matches('…').count(), 2);
+    }
+}

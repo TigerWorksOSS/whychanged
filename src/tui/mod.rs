@@ -149,12 +149,22 @@ fn safe_error(error: &WhyChangedError) -> &str {
 
 impl App {
     fn reload(&mut self) {
+        self.reload_from(platform::data_dir().and_then(|dir| Storage::browse(&dir)));
+    }
+
+    fn reload_from(&mut self, db: Result<Option<Storage>>) {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
         let mut fresh = Self {
             theme: self.theme,
             ..Self::default()
         };
-        if let Err(e) = fresh.load(id) {
+        if let Err(e) = db.and_then(|db| fresh.load(db, id)) {
+            // Keep a usable previous view on refresh. On first open, the
+            // project list can still be used even if one history is corrupt.
+            if self.db.is_none() && fresh.db.is_some() {
+                fresh.page = Page::Projects;
+                *self = fresh;
+            }
             self.message = safe_error(&e).to_owned();
             return;
         }
@@ -195,8 +205,8 @@ impl App {
         }
     }
 
-    fn load(&mut self, id: Option<String>) -> Result<()> {
-        let Some(db) = Storage::browse(&platform::data_dir()?)? else {
+    fn load(&mut self, db: Option<Storage>, id: Option<String>) -> Result<()> {
+        let Some(db) = db else {
             return Ok(());
         };
         self.projects = db.history_projects()?;
