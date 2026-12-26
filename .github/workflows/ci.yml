@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libimage-exiftool-perl
-          python3 scripts/check_privacy.py
+          python3 scripts/check_privacy.py --redact-paths
           python3 tests/test_privacy.py
 
       - name: Scan for secrets

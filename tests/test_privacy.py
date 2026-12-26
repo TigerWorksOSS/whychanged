@@ -2,6 +2,7 @@
 """Regression tests for the repository privacy check."""
 
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +17,24 @@ class PrivacyTests(unittest.TestCase):
         self.assertTrue(has_private_home_path(b"/var/" + b"folders/aa/synthetic-identifier/T"))
         self.assertFalse(has_private_home_path(b"/home/demo/project"))
         self.assertFalse(has_private_home_path(b"C:\\" + b"Users\\runneradmin\\work", allow_runner=True))
+
+    def test_ci_output_omits_filenames_and_file_contents(self):
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            name = "fixture-sensitive-filename.txt"
+            (Path(directory) / name).write_bytes(b"/Users/" + b"fixture-account/project")
+            subprocess.run(["git", "add", name], cwd=directory, check=True)
+            checker = Path(__file__).resolve().parents[1] / "scripts" / "check_privacy.py"
+            result = subprocess.run(
+                [sys.executable, str(checker), "--redact-paths"],
+                cwd=directory,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("found 1 issue", result.stdout)
+            self.assertNotIn(name, result.stdout + result.stderr)
+            self.assertNotIn("fixture-account", result.stdout + result.stderr)
 
     def test_svg_brand_title_is_allowed_but_embedded_metadata_is_flagged(self):
         with tempfile.TemporaryDirectory() as directory:

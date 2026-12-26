@@ -83,6 +83,14 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unexpected release artifact set", result.stderr)
 
+    def test_rejects_extra_artifacts_without_printing_their_names(self) -> None:
+        name = "fixture-sensitive-filename.txt"
+        (self.directory / name).touch()
+        result = self.run_verifier()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unexpected file count=1", result.stderr)
+        self.assertNotIn(name, result.stderr)
+
     def test_rejects_wrapped_unix_archive_even_with_matching_checksum(self) -> None:
         name = ARCHIVES[0]
         write_tar(self.directory / name, wrap_in_directory=True)

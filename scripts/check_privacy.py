@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import subprocess
@@ -74,6 +75,9 @@ def metadata_findings(paths: list[Path]) -> list[str]:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--redact-paths", action="store_true")
+    args = parser.parse_args()
     try:
         root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
         paths = subprocess.check_output(["git", "-C", root, "ls-files", "-z"]).split(b"\0")
@@ -98,8 +102,11 @@ def main() -> int:
     except (OSError, ValueError, subprocess.CalledProcessError, ET.ParseError) as error:
         print(f"Privacy checks could not complete ({type(error).__name__}).")
         return 1
-    for finding in findings:
-        print(finding)
+    if findings and args.redact_paths:
+        print(f"Privacy checks found {len(findings)} issue(s). Run the checker locally for locations.")
+    else:
+        for finding in findings:
+            print(finding)
     if not findings:
         print(f"Privacy checks passed for {len(paths) - 1} tracked paths and {len(assets)} media assets.")
     return int(bool(findings))

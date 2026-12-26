@@ -76,7 +76,7 @@ def verify_archive(path: Path) -> None:
 
 def verify(directory: Path) -> None:
     if not directory.is_dir():
-        fail(f"artifact directory does not exist: {directory}")
+        fail("artifact directory does not exist")
 
     expected_files = {name for archive in ARCHIVES for name in (archive, f"{archive}.sha256")}
     actual_files = {entry.name for entry in directory.iterdir()}
@@ -84,7 +84,7 @@ def verify(directory: Path) -> None:
         fail(
             "unexpected release artifact set: "
             f"missing={sorted(expected_files - actual_files)}, "
-            f"extra={sorted(actual_files - expected_files)}"
+            f"unexpected file count={len(actual_files - expected_files)}"
         )
     if any(
         not (directory / name).is_file() or (directory / name).is_symlink()
@@ -109,7 +109,10 @@ def main() -> int:
     directory = Path(sys.argv[1]) if len(sys.argv) == 2 else Path("dist")
     try:
         verify(directory)
-    except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
+    except (OSError, UnicodeError, tarfile.TarError, zipfile.BadZipFile) as error:
+        print(f"release artifact verification could not complete ({type(error).__name__})", file=sys.stderr)
+        return 1
+    except ValueError as error:
         print(f"release artifact verification failed: {error}", file=sys.stderr)
         return 1
     print("Verified all five release archives and SHA-256 checksums.")
