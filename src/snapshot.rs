@@ -479,7 +479,12 @@ fn probe_runtime_with_mask(
     child_signal_mask: Option<ProbeChildSignalMask>,
 ) -> Option<(String, Runtime)> {
     let (path, index, directory) = resolve_executable(name, false)?;
-    let output = run_bounded_with_mask(&path, &["--version"], PROBE_TIMEOUT, child_signal_mask)?;
+    let version_args = if name == "go" {
+        &["version"][..]
+    } else {
+        &["--version"][..]
+    };
+    let output = run_bounded_with_mask(&path, version_args, PROBE_TIMEOUT, child_signal_mask)?;
     let path = std::path::absolute(path).ok()?;
     let version = String::from_utf8_lossy(&output)
         .lines()
