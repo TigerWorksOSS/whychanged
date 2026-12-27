@@ -2724,7 +2724,7 @@ fn help_and_version_are_available_without_project_initialization() {
 
 #[test]
 #[cfg(unix)]
-fn doctor_probes_ruby_dotnet_and_php_tools() {
+fn doctor_probes_go_and_existing_runtime_tools() {
     use std::os::unix::fs::PermissionsExt;
 
     let temp = tempfile::tempdir().unwrap();
@@ -2736,6 +2736,7 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
     assert!(invoke(&data, &root, &["init"]).status.success());
 
     let tools = [
+        ("go", "go version go1.24.2 linux/amd64"),
         ("ruby", "ruby 3.4.1"),
         ("bundle", "Bundler version 2.6.2"),
         ("dotnet", "9.0.101"),
@@ -2746,7 +2747,7 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
         let executable = bin.join(name);
         fs::write(
             &executable,
-            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --version ] || exit 1\nprintf '%s\\n' '{version}' 'ignored second line'\n"),
+            format!("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = {} ] || exit 1\nprintf '%s\\n' '{version}' 'ignored second line'\n", if name == "go" { "version" } else { "--version" }),
         )
         .unwrap();
         fs::set_permissions(executable, fs::Permissions::from_mode(0o700)).unwrap();
@@ -2768,7 +2769,7 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
     };
 
     assert!(runtimes("").is_empty());
-    let configured = runtimes("ruby,bundle,dotnet,php,composer");
+    let configured = runtimes("go,ruby,bundle,dotnet,php,composer");
     assert_eq!(configured.len(), tools.len());
     for (name, version) in tools {
         assert_eq!(configured[name]["version"], version);
@@ -2778,7 +2779,7 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
         );
     }
 
-    for marker in ["Gemfile", "global.json", "composer.json"] {
+    for marker in ["go.mod", "Gemfile", "global.json", "composer.json"] {
         fs::write(root.join(marker), "").unwrap();
     }
     assert_eq!(runtimes(""), configured);
@@ -2786,8 +2787,8 @@ fn doctor_probes_ruby_dotnet_and_php_tools() {
     fs::remove_file(bin.join("bundle")).unwrap();
     fs::write(bin.join("composer"), "#!/bin/sh\nexit 1\n").unwrap();
     let available = runtimes("");
-    assert_eq!(available.len(), 3);
-    for name in ["ruby", "dotnet", "php"] {
+    assert_eq!(available.len(), 4);
+    for name in ["go", "ruby", "dotnet", "php"] {
         assert_eq!(available[name], configured[name]);
     }
 }
