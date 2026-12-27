@@ -53,9 +53,17 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
     $installerArguments = @($arguments) + @('/l*v', $logPath)
-    foreach ($argument in $installerArguments) {
-        [void]$processInfo.ArgumentList.Add($argument)
+    # msiexec parses property assignments itself: quote the value, not the
+    # entire PROPERTY=value token, when the installation directory has spaces.
+    $escapedArguments = foreach ($argument in $installerArguments) {
+        if ($argument.Contains('"')) { throw 'MSI test arguments must not contain embedded quotes.' }
+        if ($argument -match '^([A-Z][A-Z0-9_]*)=(.*)$') {
+            $propertyName = $Matches[1]
+            $propertyValue = $Matches[2]
+            if ($propertyValue -match '\s') { $propertyName + '="' + $propertyValue + '"' } else { $argument }
+        } elseif ($argument -match '\s') { '"' + $argument + '"' } else { $argument }
     }
+    $processInfo.Arguments = $escapedArguments -join ' '
     $installerProcess = [System.Diagnostics.Process]::Start($processInfo)
     try {
         if (-not $installerProcess.WaitForExit(180000)) {
@@ -65,7 +73,7 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
                 Get-Content -LiteralPath $logPath | Select-String -Pattern $actionPattern -AllMatches | ForEach-Object {
                     $_.Matches | ForEach-Object { Write-Output $_.Value }
                 } | Select-Object -Last 30 | Write-Host
-            }
+            } else { Write-Host 'Windows Installer did not create its log.' }
             throw "Windows Installer timed out during $logName; inspect its MSI log."
         }
         $exitCode = $installerProcess.ExitCode
