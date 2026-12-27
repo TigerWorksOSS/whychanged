@@ -182,6 +182,7 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertEqual(source_pin["tag"], "v6.0.2")
         self.assertEqual(source_pin["license"], "Microsoft Reciprocal License (MS-RL)")
         self.assertEqual(source_pin["buildSdk"], "9.0.317")
+        self.assertEqual(source_pin["sourceLinkVersion"], "10.0.111")
         self.assertEqual(source_pin["runtimeSdk"], "6.0.428")
         self.assertIn(
             "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
@@ -192,6 +193,8 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("installer/wix-source.json", setup_script)
         self.assertIn("$pin.commit", setup_script)
         self.assertIn("global.json.pp", setup_script)
+        self.assertIn("Directory.Packages.props.pp", setup_script)
+        self.assertIn("$pin.sourceLinkVersion", setup_script)
         self.assertIn("$pin.buildSdk", setup_script)
         self.assertNotIn("DOTNET_MSBUILD_SDK_RESOLVER", setup_script)
         self.assertIn("devbuild.cmd", setup_script)

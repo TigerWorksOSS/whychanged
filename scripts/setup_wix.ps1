@@ -66,6 +66,31 @@ if ($pinnedTemplateText -eq $templateText) {
     [System.Text.UTF8Encoding]::new($false)
 )
 
+# The pinned WiX source uses SourceLink 8.0.0, which restores a vulnerable
+# Microsoft.Build.Tasks.Git 8.0.0 dependency. Use the fixed SourceLink release
+# whose net472 task assets are compatible with the runner's Visual Studio MSBuild.
+$packageVersionsTemplate = Join-Path $source 'src/internal/SetBuildNumber/Directory.Packages.props.pp'
+if (-not (Test-Path -LiteralPath $packageVersionsTemplate -PathType Leaf)) {
+    throw 'The pinned WiX source tree is missing its package versions template.'
+}
+$packageVersionsText = [System.IO.File]::ReadAllText($packageVersionsTemplate)
+$sourceLinkPattern = '(<PackageVersion Include="Microsoft\.SourceLink\.GitHub" Version=")[^"]+(" />)'
+$sourceLinkReplacement = '$1' + $pin.sourceLinkVersion + '$2'
+$pinnedPackageVersionsText = [regex]::Replace(
+    $packageVersionsText,
+    $sourceLinkPattern,
+    $sourceLinkReplacement,
+    1
+)
+if ($pinnedPackageVersionsText -eq $packageVersionsText) {
+    throw 'Could not pin the SourceLink package version in the WiX source template.'
+}
+[System.IO.File]::WriteAllText(
+    $packageVersionsTemplate,
+    $pinnedPackageVersionsText,
+    [System.Text.UTF8Encoding]::new($false)
+)
+
 $buildCommand = Join-Path $source 'devbuild.cmd'
 if (-not (Test-Path -LiteralPath $buildCommand -PathType Leaf)) {
     throw 'The pinned WiX source tree is missing its build entry point.'
