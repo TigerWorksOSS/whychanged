@@ -181,13 +181,13 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertEqual(source_pin["version"], "6.0.2")
         self.assertEqual(source_pin["tag"], "v6.0.2")
         self.assertEqual(source_pin["license"], "Microsoft Reciprocal License (MS-RL)")
-        self.assertEqual(source_pin["buildSdk"], "9.0.203")
+        self.assertEqual(source_pin["buildSdk"], "9.0.317")
         self.assertEqual(source_pin["runtimeSdk"], "6.0.428")
         self.assertIn(
             "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
             toolchain_job,
         )
-        self.assertIn("dotnet-version: |\n            6.0.428\n            9.0.203", toolchain_job)
+        self.assertIn("dotnet-version: |\n            6.0.428\n            9.0.317", toolchain_job)
         self.assertRegex(source_pin["commit"], r"^[0-9a-f]{40}$")
         self.assertIn("installer/wix-source.json", setup_script)
         self.assertIn("$pin.commit", setup_script)

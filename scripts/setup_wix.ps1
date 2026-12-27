@@ -44,7 +44,8 @@ if (-not (Test-Path -LiteralPath (Join-Path $sdkDirectory 'dotnet.dll') -PathTyp
 
 # WiX's source template omits an SDK version, so MSBuild otherwise selects the
 # runner's newest installed SDK. Pin the generated global.json to the SDK
-# installed above; SDK 9.0.203 is compatible with the runner's MSBuild 17.14.
+# installed above; SDK 9.0.317 includes the Source Link security fix and works
+# with the runner's MSBuild 17.14.
 $globalJsonTemplate = Join-Path $source 'src/internal/SetBuildNumber/global.json.pp'
 if (-not (Test-Path -LiteralPath $globalJsonTemplate -PathType Leaf)) {
     throw 'The pinned WiX source tree is missing its global.json template.'
