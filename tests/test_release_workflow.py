@@ -210,6 +210,16 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("dotnet_architecture: arm64", msi_job)
         self.assertIn("scripts/build_msi.ps1", msi_job)
 
+    def test_msi_package_uses_wix_6_feature_and_install_location_syntax(self) -> None:
+        package = (ROOT / "installer" / "Package.wxs").read_text(encoding="utf-8")
+
+        self.assertIn('AllowAbsent="no" ConfigurableDirectory="APPLICATIONFOLDER"', package)
+        self.assertNotIn(' Absent="', package)
+        self.assertIn(
+            '<SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />',
+            package,
+        )
+
     def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
         result, output = self.run_verify_step("raise SystemExit(1)\n")
         self.assertNotEqual(result.returncode, 0)

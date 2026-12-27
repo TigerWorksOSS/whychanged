@@ -53,7 +53,7 @@
     <Property Id="ARPURLINFOABOUT" Value="https://whychanged.vercel.app" />
     <Property Id="ARPHELPLINK" Value="https://github.com/TigerWorksOSS/whychanged/issues" />
     <Property Id="ARPURLUPDATEINFO" Value="https://github.com/TigerWorksOSS/whychanged/releases/latest" />
-    <Property Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
     <Property Id="ARPPRODUCTICON" Value="WhyChangedIcon" />
 
     <Icon Id="WhyChangedIcon" SourceFile="$(var.IconPath)" />
@@ -104,7 +104,7 @@
           Value="[APPLICATIONFOLDER]" />
     </Component>
 
-    <Feature Id="MainFeature" Title="WhyChanged" Description="Install the WhyChanged command-line application." Level="1" Absent="disallow" ConfigurableDirectory="APPLICATIONFOLDER">
+    <Feature Id="MainFeature" Title="WhyChanged" Description="Install the WhyChanged command-line application." Level="1" AllowAbsent="no" ConfigurableDirectory="APPLICATIONFOLDER">
       <ComponentRef Id="ApplicationFiles" />
       <ComponentRef Id="InstallerMetadata" />
     </Feature>
