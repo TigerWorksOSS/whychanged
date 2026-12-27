@@ -188,7 +188,7 @@ function Assert-One-Product([string]$expectedVersion) {
 
 function Assert-Version([string]$executable, [string]$expectedVersion) {
     $output = Invoke-App $executable @('--version')
-    Assert-Condition ($output -match [regex]::Escape($expectedVersion)) "The installed executable reports the wrong version: $($output.Trim()); expected $expectedVersion."
+    Assert-Condition ($output.Trim() -ceq "whychanged $expectedVersion") "The installed executable reports the wrong version: $($output.Trim()); expected $expectedVersion."
 }
 
 try {
@@ -241,6 +241,16 @@ try {
     Assert-Version (Join-Path $freshCustomDirectory 'whychanged.exe') $CurrentVersion
     Assert-One-Product $CurrentVersion | Out-Null
     Assert-PathEntryCount $freshCustomDirectory 1
+    # Resolve the CLI as a fresh process would, using the registered machine PATH.
+    $originalPath = $env:Path
+    try {
+        $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+        $discovered = Get-Command -Name 'whychanged.exe' -CommandType Application
+        Assert-Condition ($discovered.Path -ieq (Join-Path $freshCustomDirectory 'whychanged.exe')) 'PATH did not resolve the installed WhyChanged executable.'
+        Assert-Version 'whychanged.exe' $CurrentVersion
+    } finally {
+        $env:Path = $originalPath
+    }
     Invoke-Msi @('/x', (Assert-One-Product $CurrentVersion).PSChildName, '/qn', '/norestart') 'fresh-custom-uninstall.log' | Out-Null
     Assert-PathEntryCount $freshCustomDirectory 0
 
@@ -335,9 +345,11 @@ try {
     $afterMajorUpgradeFingerprint = Get-DataFingerprint
 
     # A separately built MSI with the same version and a new ProductCode must replace the current product.
+    $previousProductCode = $currentProduct.PSChildName
     Invoke-Msi @('/i', $sameVersionMsiPath, '/qn', '/norestart') 'same-version-upgrade.log' | Out-Null
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
     $currentProduct = Assert-One-Product $CurrentVersion
+    Assert-Condition ($currentProduct.PSChildName -ne $previousProductCode) 'The same-version upgrade did not replace the previous ProductCode.'
     Assert-PathEntryCount $customDirectory 1
     Assert-Condition ((Normalize-PathEntry (Get-ItemProperty -LiteralPath $metadataKey).InstallLocation) -eq (Normalize-PathEntry $customDirectory)) 'The same-version upgrade changed the custom installation directory.'
     Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'The same-version upgrade changed user data.'
@@ -364,7 +376,7 @@ try {
 
     # Reinstallation and repair use Windows Installer maintenance and must not add PATH entries or touch data.
     $reinstallProductCode = $currentProduct.PSChildName
-    Invoke-Msi @('/i', $sameVersionMsiPath, '/qn', '/norestart') 'reinstall.log' | Out-Null
+    Invoke-Msi @('/i', $sameVersionMsiPath, '/qn', '/norestart', 'REINSTALL=ALL', 'REINSTALLMODE=omus') 'reinstall.log' | Out-Null
     $currentProduct = Assert-One-Product $CurrentVersion
     Assert-Condition ($currentProduct.PSChildName -eq $reinstallProductCode) 'Maintenance reinstallation changed the ProductCode.'
     Assert-PathEntryCount $customDirectory 1
@@ -376,7 +388,9 @@ try {
 
     # Silent uninstall removes only MSI-owned application files and its exact PATH segment.
     Invoke-Msi @('/x', $currentProduct.PSChildName, '/qn', '/norestart') 'final-uninstall.log' | Out-Null
-    Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $customDirectory 'whychanged.exe'))) 'Uninstall left the installer-managed executable behind.'
+    foreach ($installedFile in @('whychanged.exe', 'whychanged.install.json', 'LICENSE', 'README.md')) {
+        Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $customDirectory $installedFile))) "Uninstall left the installer-managed $installedFile behind."
+    }
     Assert-Condition ((Get-InstalledProducts).Count -eq 0) 'Uninstall left an Installed Apps entry behind.'
     Assert-PathEntryCount $customDirectory 0
     Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'Uninstall changed user data.'
