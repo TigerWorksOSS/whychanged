@@ -14,7 +14,7 @@ pub fn data_dir() -> Result<PathBuf> {
 fn data_dir_from_values(
     whichanged_data_dir: Option<PathBuf>,
     _xdg_data_home: Option<PathBuf>,
-    home: Option<PathBuf>,
+    _home: Option<PathBuf>,
     _appdata: Option<PathBuf>,
 ) -> Result<PathBuf> {
     if let Some(path) = whichanged_data_dir.filter(|path| !path.as_os_str().is_empty()) {
@@ -23,7 +23,7 @@ fn data_dir_from_values(
 
     #[cfg(target_os = "macos")]
     {
-        let home = home.ok_or_else(|| {
+        let home = _home.ok_or_else(|| {
             WhyChangedError::Message("HOME is not set; cannot locate WhyChanged storage".into())
         })?;
         return Ok(home
@@ -42,7 +42,7 @@ fn data_dir_from_values(
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        return xdg_data_dir(_xdg_data_home, home);
+        return xdg_data_dir(_xdg_data_home, _home);
     }
 
     #[allow(unreachable_code)]
