@@ -1305,7 +1305,7 @@ fn git_state_with_config_and_mask(
         let mut untracked_paths = BTreeSet::new();
         if working_tree.lines().any(|line| line.starts_with("? ")) {
             // Keep tracked paths available if enumerating untracked files exceeds a probe limit.
-            if let Some(output) = run_git_bounded(
+            if let Some(output) = run_git_bounded_with_mask(
                 git,
                 &[
                     "-c",
@@ -1320,6 +1320,7 @@ fn git_state_with_config_and_mask(
                     "-z",
                 ],
                 PROBE_TIMEOUT,
+                child_signal_mask,
             ) {
                 untracked_paths.extend(
                     output
@@ -1743,6 +1744,75 @@ mod tests {
         assert!(
             output.is_none(),
             "probe did not handle its unblocked SIGINT"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untracked_file_probe_restores_the_original_signal_mask_before_exec() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        fs::create_dir(&root).unwrap();
+        let real_git = find_executable("git").unwrap();
+        assert!(
+            Command::new(&real_git)
+                .current_dir(&root)
+                .args(["init", "-q", "--template="])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(root.join("untracked.txt"), "fixture\n").unwrap();
+
+        let wrapper = dir.path().join("git-wrapper");
+        let quoted_git = format!("'{}'", real_git.to_string_lossy().replace('\'', "'\\''"));
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nfor arg do\n  if [ \"$arg\" = ls-files ]; then\n    trap 'exit 23' INT\n    kill -INT $$\n  fi\ndone\nexec {quoted_git} \"$@\"\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let mut original_mask: libc::sigset_t = unsafe { std::mem::zeroed() };
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut original_mask)
+            },
+            0
+        );
+        let mut blocked_mask = original_mask;
+        unsafe {
+            libc::sigaddset(&mut blocked_mask, libc::SIGINT);
+        }
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &blocked_mask, std::ptr::null_mut())
+            },
+            0
+        );
+
+        let snapshot = git_state_with_config_and_mask(
+            &root,
+            &[14; 32],
+            &wrapper,
+            b"",
+            Some(ProbeChildSignalMask(original_mask)),
+        );
+        assert_eq!(
+            unsafe {
+                libc::pthread_sigmask(libc::SIG_SETMASK, &original_mask, std::ptr::null_mut())
+            },
+            0
+        );
+
+        assert_eq!(
+            snapshot.unwrap().working_tree_content_complete,
+            Some(false),
+            "ls-files did not receive the caller's unblocked SIGINT mask"
         );
     }
 
