@@ -80,6 +80,7 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
     } finally {
         $installerProcess.Dispose()
     }
+    Write-Host "Windows Installer $logName exit code: $exitCode"
     if ($expectSuccess -and $exitCode -notin @(0, 3010)) {
         throw "Windows Installer failed during $logName (exit code $exitCode)."
     }
@@ -187,7 +188,7 @@ function Assert-One-Product([string]$expectedVersion) {
 
 function Assert-Version([string]$executable, [string]$expectedVersion) {
     $output = Invoke-App $executable @('--version')
-    Assert-Condition ($output -match [regex]::Escape($expectedVersion)) 'The installed executable reports the wrong version.'
+    Assert-Condition ($output -match [regex]::Escape($expectedVersion)) "The installed executable reports the wrong version: $($output.Trim()); expected $expectedVersion."
 }
 
 try {
