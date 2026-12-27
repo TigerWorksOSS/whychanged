@@ -199,6 +199,17 @@ try {
     $payloadFiles = @(Get-ChildItem -LiteralPath $adminImage -File -Recurse -Force)
     $payloadExecutables = @($payloadFiles | Where-Object { $_.Name -eq 'whychanged.exe' })
     Assert-Condition ($payloadExecutables.Count -eq 1) 'The MSI administrative image did not contain one WhyChanged executable.'
+    Assert-Version $payloadExecutables[0].FullName $CurrentVersion
+    foreach ($fixture in @(
+        @{ Name = 'same-version'; Msi = $sameVersionMsiPath; Version = $CurrentVersion },
+        @{ Name = 'previous'; Msi = $previousMsiPath; Version = $PreviousVersion }
+    )) {
+        $fixtureImage = Join-Path $testRoot ("admin-image-" + $fixture.Name)
+        Invoke-Msi @('/a', $fixture.Msi, '/qn', '/norestart', "TARGETDIR=$fixtureImage") ("admin-image-" + $fixture.Name + '.log') | Out-Null
+        $fixtureExecutables = @(Get-ChildItem -LiteralPath $fixtureImage -File -Recurse | Where-Object { $_.Name -eq 'whychanged.exe' })
+        Assert-Condition ($fixtureExecutables.Count -eq 1) 'The fixture MSI administrative image did not contain one WhyChanged executable.'
+        Assert-Version $fixtureExecutables[0].FullName $fixture.Version
+    }
     $privacyVerifier = Join-Path $PSScriptRoot '..\..\scripts\verify_msi_payload.py'
     $payloadPaths = @($payloadFiles | ForEach-Object { $_.FullName })
     & python3 $privacyVerifier @payloadPaths
