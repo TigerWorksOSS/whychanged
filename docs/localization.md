@@ -7,7 +7,7 @@ approved export.
 
 ## Contribute translations
 
-Community contributors submit translations in Crowdin. Keep placeholders such
+Community contributors submit translations in [Crowdin](https://crowdin.com/project/whychanged). Keep placeholders such
 as `{path}`, `{count}`, and `{command}` verbatim. You can reorder them for your
 language. Keep keyboard shortcuts, command examples, IDs, and technical names.
 

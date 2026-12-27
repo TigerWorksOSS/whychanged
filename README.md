@@ -349,11 +349,11 @@ Run `whychanged-doctor` from the same interactive shell to check hook
 registration. The standalone `whychanged doctor` cannot inspect its parent
 shell.
 
-On `main`, put one executable basename per line in
+Put one executable basename per line in
 `.whychanged/commands` to replace the default allowlist. Blank lines and
 lines beginning with `#` are ignored. An empty file disables automatic
 eligibility, and removing the file restores the defaults. Review the list
-with `whychanged status`. To diagnose a skipped command on `main`, pipe a
+with `whychanged status`. To diagnose a skipped command, pipe a
 sanitized example to `whychanged shell check` (add `--fish` for Fish).
 This checks syntax and project settings without running or recording it.
 
@@ -366,7 +366,9 @@ Escape exits. Acceptance is stored locally in the WhyChanged data directory as
 
 Run `whychanged tui` in an interactive terminal. The browser opens the most
 recently active project. It reads up to 10,000 recent run summaries per project
-and loads snapshots on demand. It works without the fingerprint key and does
+and loads snapshots on demand. If history is empty, run
+`whychanged run -- cargo test` in an initialized Rust project in another
+terminal, then press `r` to refresh. It works without the fingerprint key and does
 not initialize or migrate history, run commands, probe runtimes or check for
 updates. SQLite may create its usual `-shm` and `-wal` sidecars when opening a
 WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
@@ -408,17 +410,17 @@ Run `whychanged --help` or add `--help` to a subcommand for its options.
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
-| `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees (on `main`). |
-| `whychanged tui` | Browse recorded projects and snapshots interactively (on `main`). |
+| `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees. |
+| `whychanged tui` | Browse recorded projects and snapshots interactively (beta). |
 | `whychanged timeline` | List recent runs across the current project. |
-| `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot (on `main`). |
-| `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run (on `main`). |
+| `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot. |
+| `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run. |
 | `whychanged doctor` | Check local storage, project setup, and relevant runtimes. |
 | `whychanged enable` / `whychanged disable` | Set per-project automatic tracking. |
 | `whychanged shell init <zsh-or-fish>` | Print interactive shell setup code. |
 
 `diff` defaults to the latest earlier success for the same command and
-working directory in the current project. On `main`, to choose another retained
+working directory in the current project. To choose another retained
 success, take its ID from `timeline` and pass it to `diff --baseline`.
 A missing baseline is reported without an error exit.
 
@@ -444,7 +446,7 @@ are available alongside this summary.
 To reproduce a failure caused by a file outside the project, run
 `sh tests/no-recorded-changes.sh "$PWD/target/debug/whychanged"` after building.
 The fixture requires Python 3.
-On `main`, `timeline` also supports filters such as
+`timeline` also supports filters such as
 `--command cargo --result failure --changed` and inclusive UTC date bounds
 with `--since` and `--until`. It defaults to 20 entries and caps the limit
 at 100. Filtered JSON contains `filters` and `items`. Unfiltered JSON is
