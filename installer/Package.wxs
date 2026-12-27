@@ -11,6 +11,8 @@
       InstallerVersion="500"
       Language="1033">
 
+    <MediaTemplate EmbedCab="yes" />
+
     <MajorUpgrade
         AllowSameVersionUpgrades="yes"
         MigrateFeatures="yes"

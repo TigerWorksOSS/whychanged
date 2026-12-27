@@ -38,6 +38,17 @@ $releaseUrl = Get-MsiProperty 'ARPURLUPDATEINFO'
 $template = $database.SummaryInformation(0).Property(7)
 $packageCode = $database.SummaryInformation(0).Property(9)
 
+$mediaView = $database.OpenView('SELECT `Cabinet` FROM `Media`')
+$mediaView.Execute()
+$mediaCount = 0
+while ($null -ne ($mediaRecord = $mediaView.Fetch())) {
+    $mediaCount++
+    if (-not $mediaRecord.StringData(1).StartsWith('#')) {
+        throw 'MSI payload cabinet is not embedded in the package.'
+    }
+}
+if ($mediaCount -eq 0) { throw 'MSI package has no embedded payload cabinet.' }
+
 if ($productName -ne 'WhyChanged' -or $productVersion -ne $Version -or $manufacturer -ne 'TigerWorksOSS') {
     throw 'MSI product name, version, or publisher metadata is incorrect.'
 }
