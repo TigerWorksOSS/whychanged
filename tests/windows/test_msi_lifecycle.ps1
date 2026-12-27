@@ -48,8 +48,21 @@ function Assert-Condition([bool]$condition, [string]$message) {
 
 function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess = $true) {
     $logPath = Join-Path $testRoot $logName
-    & msiexec.exe @arguments "/l*v" $logPath
-    $exitCode = $LASTEXITCODE
+    $processInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $processInfo.FileName = Join-Path $env:SystemRoot 'System32\msiexec.exe'
+    $processInfo.UseShellExecute = $false
+    $processInfo.CreateNoWindow = $true
+    $installerArguments = @($arguments) + @('/l*v', $logPath)
+    foreach ($argument in $installerArguments) {
+        [void]$processInfo.ArgumentList.Add($argument)
+    }
+    $installerProcess = [System.Diagnostics.Process]::Start($processInfo)
+    try {
+        $installerProcess.WaitForExit()
+        $exitCode = $installerProcess.ExitCode
+    } finally {
+        $installerProcess.Dispose()
+    }
     if ($expectSuccess -and $exitCode -notin @(0, 3010)) {
         throw "Windows Installer failed during $logName (exit code $exitCode)."
     }
