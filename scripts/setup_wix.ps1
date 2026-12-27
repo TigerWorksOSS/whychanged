@@ -33,6 +33,23 @@ if ($LASTEXITCODE -ne 0 -or $revision -ne $pin.commit) {
     throw "WiX source checkout does not match pinned commit $($pin.commit)."
 }
 
+$dotnet = (Get-Command dotnet -ErrorAction Stop).Source
+$dotnetRoot = Split-Path -Parent $dotnet
+$sdkDirectory = Join-Path $dotnetRoot "sdk/$($pin.buildSdk)"
+$sdkResolverDirectory = Join-Path $sdkDirectory 'Sdks'
+if (-not (Test-Path -LiteralPath (Join-Path $sdkDirectory 'dotnet.dll') -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $sdkResolverDirectory -PathType Container)) {
+    throw "Pinned .NET SDK $($pin.buildSdk) is missing from the active dotnet installation."
+}
+
+# WiX 6's generated global.json intentionally has no SDK version, which makes
+# VS 2022's MSBuild resolver choose the runner's newest SDK (currently v11) even
+# though that SDK requires a newer MSBuild. Pin the SDK resolver to the version
+# installed above and supported by this Windows 2022 build host.
+$env:DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR = $dotnetRoot
+$env:DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR = $sdkResolverDirectory
+$env:DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER = $pin.buildSdk
+
 $buildCommand = Join-Path $source 'devbuild.cmd'
 if (-not (Test-Path -LiteralPath $buildCommand -PathType Leaf)) {
     throw 'The pinned WiX source tree is missing its build entry point.'
@@ -70,7 +87,7 @@ Copy-Item -LiteralPath $uiExtension -Destination $toolchainDirectory -Force
 
 $wixDll = Join-Path $toolchainDirectory 'wix.dll'
 $uiExtension = Join-Path $toolchainDirectory 'WixToolset.UI.wixext.dll'
-$versionOutput = & dotnet $wixDll --version
+$versionOutput = & $dotnet $wixDll --version
 if ($LASTEXITCODE -ne 0 -or ($versionOutput | Out-String) -notmatch [regex]::Escape($pin.version)) {
     throw 'The source-built WiX CLI did not report the pinned version.'
 }

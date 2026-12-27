@@ -4,5 +4,7 @@
   "commit": "b3f340393117094a75ea8ced77f2357e4aa095e7",
   "repository": "wixtoolset/wix",
   "license": "Microsoft Reciprocal License (MS-RL)",
-  "buildMode": "source"
+  "buildMode": "source",
+  "buildSdk": "9.0.321",
+  "runtimeSdk": "6.0.428"
 }
