@@ -74,16 +74,15 @@ if (-not (Test-Path -LiteralPath $packageVersionsTemplate -PathType Leaf)) {
     throw 'The pinned WiX source tree is missing its package versions template.'
 }
 $packageVersionsText = [System.IO.File]::ReadAllText($packageVersionsTemplate)
-$sourceLinkPattern = '(<PackageVersion Include="Microsoft\.SourceLink\.GitHub" Version=")[^"]+(" />)'
-$sourceLinkReplacement = '$1' + $pin.sourceLinkVersion + '$2'
-$pinnedPackageVersionsText = [regex]::Replace(
-    $packageVersionsText,
-    $sourceLinkPattern,
-    $sourceLinkReplacement,
-    1
-)
-if ($pinnedPackageVersionsText -eq $packageVersionsText) {
+$sourceLinkSourceLine = '<PackageVersion Include="Microsoft.SourceLink.GitHub" Version="8.0.0" />'
+$sourceLinkPinnedLine = '<PackageVersion Include="Microsoft.SourceLink.GitHub" Version="' + $pin.sourceLinkVersion + '" />'
+if (-not $packageVersionsText.Contains($sourceLinkSourceLine)) {
     throw 'Could not pin the SourceLink package version in the WiX source template.'
+}
+$pinnedPackageVersionsText = $packageVersionsText.Replace($sourceLinkSourceLine, $sourceLinkPinnedLine)
+if (-not $pinnedPackageVersionsText.Contains($sourceLinkPinnedLine) -or
+    $pinnedPackageVersionsText.Contains($sourceLinkSourceLine)) {
+    throw 'The WiX source template did not retain the expected SourceLink package version.'
 }
 [System.IO.File]::WriteAllText(
     $packageVersionsTemplate,
