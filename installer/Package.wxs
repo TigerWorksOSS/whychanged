@@ -18,10 +18,9 @@
         DowngradeErrorMessage="A newer version of WhyChanged is already installed. Remove it before installing an older version." />
 
     <?if $(var.InjectUpgradeFailure) = true ?>
-      <Error Id="5001" Message="Controlled lifecycle test failure after removing the previous product." />
-      <CustomAction Id="FailUpgradeForLifecycleTest" Error="5001" />
+      <CustomAction Id="FailUpgradeForLifecycleTest" Error="Controlled lifecycle test failure after removing the previous product." />
       <InstallExecuteSequence>
-        <Custom Action="FailUpgradeForLifecycleTest" After="RemoveExistingProducts">WIX_UPGRADE_DETECTED</Custom>
+        <Custom Action="FailUpgradeForLifecycleTest" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
       </InstallExecuteSequence>
     <?endif?>
 

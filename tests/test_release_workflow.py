@@ -219,6 +219,14 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
             '<SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />',
             package,
         )
+        self.assertIn(
+            '<CustomAction Id="FailUpgradeForLifecycleTest" Error="Controlled lifecycle test failure after removing the previous product." />',
+            package,
+        )
+        self.assertIn(
+            '<Custom Action="FailUpgradeForLifecycleTest" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />',
+            package,
+        )
 
     def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
         result, output = self.run_verify_step("raise SystemExit(1)\n")
