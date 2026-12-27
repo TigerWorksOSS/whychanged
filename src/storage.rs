@@ -202,6 +202,7 @@ pub struct Storage {
     conn: Connection,
     data_dir: PathBuf,
     key: Option<key_store::Key>,
+    orphans_swept: bool,
 }
 
 /// Small list rows keep snapshot payloads and private keys out of the UI cache.
@@ -244,6 +245,7 @@ impl Storage {
             conn,
             data_dir: dir.to_owned(),
             key: None,
+            orphans_swept: false,
         }))
     }
 
@@ -320,6 +322,7 @@ impl Storage {
             conn,
             data_dir: data_dir.to_path_buf(),
             key,
+            orphans_swept: false,
         })
     }
 
@@ -455,8 +458,9 @@ impl Storage {
             )?;
             tx.last_insert_rowid()
         };
-        prune(&tx, &project.id)?;
+        prune(&tx, &project.id, !self.orphans_swept)?;
         tx.commit()?;
+        self.orphans_swept = true;
         Ok(execution_id)
     }
 
@@ -771,23 +775,43 @@ fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn prune(tx: &rusqlite::Transaction<'_>, project_id: &str) -> Result<()> {
+fn prune(tx: &rusqlite::Transaction<'_>, project_id: &str, sweep_orphans: bool) -> Result<()> {
     let limits = RetentionLimits::configured();
-    prune_with_limits(
+    prune_with_limits_and_sweep(
         tx,
         project_id,
         limits.max_executions,
         limits.cutoff(now_epoch_seconds()),
         limits.max_total_executions,
+        sweep_orphans,
     )
 }
 
+#[cfg(test)]
 fn prune_with_limits(
     tx: &rusqlite::Transaction<'_>,
     project_id: &str,
     max_executions: i64,
     cutoff: i64,
     max_total_executions: i64,
+) -> Result<()> {
+    prune_with_limits_and_sweep(
+        tx,
+        project_id,
+        max_executions,
+        cutoff,
+        max_total_executions,
+        true,
+    )
+}
+
+fn prune_with_limits_and_sweep(
+    tx: &rusqlite::Transaction<'_>,
+    project_id: &str,
+    max_executions: i64,
+    cutoff: i64,
+    max_total_executions: i64,
+    sweep_orphans: bool,
 ) -> Result<()> {
     let age = tx.execute(
         "DELETE FROM executions WHERE started_at<?1",
@@ -803,7 +827,8 @@ fn prune_with_limits(
          (SELECT id FROM executions ORDER BY id DESC LIMIT ?1)",
         params![max_total_executions],
     )?;
-    if age + project_limit + total_limit > 0 {
+    let removed = age + project_limit + total_limit;
+    if sweep_orphans || removed > 0 {
         tx.execute(
             "DELETE FROM snapshots WHERE NOT EXISTS \
              (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
@@ -814,6 +839,8 @@ fn prune_with_limits(
              (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id)",
             [],
         )?;
+    }
+    if removed > 0 {
         tx.execute(
             "INSERT OR REPLACE INTO retention_cleanup (id, completed_at, age, project_limit, total_limit)
              VALUES (1, ?1, ?2, ?3, ?4)",
@@ -1505,6 +1532,50 @@ mod tests {
             )
             .unwrap();
         assert_eq!(duplicate_id, first_id);
+        let snapshot_count: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snapshot_count, 1);
+    }
+
+    #[test]
+    fn first_save_sweeps_preexisting_orphan_project_and_snapshot() {
+        let (_dir, mut storage, project, state) = duration_fixture();
+        let now = now_epoch_seconds();
+        storage
+            .conn
+            .execute(
+                "INSERT INTO projects(project_id, root_path, created_at) VALUES ('orphan-project', '/orphan', ?1)",
+                params![now],
+            )
+            .unwrap();
+        storage
+            .conn
+            .execute(
+                "INSERT INTO snapshots(project_id, content_fingerprint, payload, captured_at) VALUES ('orphan-project', 'orphan-fp', '{}', ?1)",
+                params![now],
+            )
+            .unwrap();
+
+        storage
+            .save_execution(
+                &project,
+                NewExecution {
+                    command_key: "cmd",
+                    command_label: "cargo",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now,
+                },
+            )
+            .unwrap();
+
+        let projects = storage.history_projects().unwrap();
+        assert_eq!(projects.len(), 1);
+        assert_eq!(projects[0].0, project.id);
         let snapshot_count: i64 = storage
             .conn
             .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))
