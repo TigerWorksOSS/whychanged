@@ -37,7 +37,23 @@ def github(endpoint, *args):
 
 def branch_prs(state):
     owner = os.environ["GITHUB_REPOSITORY"].split("/", 1)[0]
-    return github("pulls", "--method", "GET", "-f", f"state={state}", "-f", f"head={owner}:{BRANCH}")
+    pages = github("pulls", "--paginate", "--slurp", "--method", "GET",
+                   "-f", f"state={state}", "-f", f"head={owner}:{BRANCH}")
+    return [pr for page in pages for pr in page]
+
+
+def app_login():
+    return f"{os.environ['CROWDIN_APP_SLUG']}[bot]"
+
+
+def matches_snapshot(pr, head):
+    repo = pr["head"]["repo"] or {}
+    return (
+        pr["user"]["login"] == app_login()
+        and pr["base"]["ref"] == "main"
+        and repo.get("full_name", "").lower() == os.environ["GITHUB_REPOSITORY"].lower()
+        and pr["head"]["sha"] == head
+    )
 
 
 def open_pr(expected_head):
@@ -47,19 +63,35 @@ def open_pr(expected_head):
     if len(pulls) != 1:
         raise ValueError("Multiple open PRs use the translation branch")
     pr = pulls[0]
-    bot_login = f"{os.environ['CROWDIN_APP_SLUG']}[bot]"
-    if (
-        pr["user"]["login"] != bot_login
-        or pr["base"]["ref"] != "main"
-        or pr["head"]["repo"]["full_name"].lower() != os.environ["GITHUB_REPOSITORY"].lower()
-        or pr["head"]["sha"] != expected_head
-    ):
+    if not matches_snapshot(pr, expected_head):
         raise ValueError("The open PR no longer matches the Crowdin branch and App")
     return pr["number"]
 
 
+def closed_pr(head):
+    return max(
+        (pr for pr in branch_prs("closed") if matches_snapshot(pr, head)),
+        key=lambda pr: pr["closed_at"], default=None,
+    )
+
+
+def closed_by_app(number):
+    pages = github(f"issues/{number}/events", "--paginate", "--slurp")
+    last_close = next(
+        (event for page in reversed(pages) for event in reversed(page) if event["event"] == "closed"),
+        None,
+    )
+    return last_close and (last_close["actor"] or {}).get("login") == app_login()
+
+
+def is_ancestor(commit, tip):
+    return subprocess.run(
+        ["git", "merge-base", "--is-ancestor", commit, tip], check=False
+    ).returncode == 0
+
+
 def automation_parent(head, base):
-    if subprocess.run(["git", "merge-base", "--is-ancestor", head, base], check=False).returncode == 0:
+    if is_ancestor(head, base):
         return None
     parents = git("show", "-s", "--format=%P", head).split()
     identity = git("show", "-s", "--format=%an <%ae>%n%s%n%(trailers:key=Signed-off-by,valueonly)", head)
@@ -69,7 +101,7 @@ def automation_parent(head, base):
     changed = git("diff", "--name-only", "-z", parent, head).split("\0")
     if (
         not all(CATALOG.fullmatch(path) for path in changed if path)
-        or subprocess.run(["git", "merge-base", "--is-ancestor", parent, base], check=False).returncode != 0
+        or not is_ancestor(parent, base)
     ):
         raise ValueError("The translation branch cannot be safely refreshed")
     return parent
@@ -114,7 +146,13 @@ def main():
     existing = open_pr(previous)
     export = catalogs()
     baseline = catalogs(base)
-    if approved(export) == approved(baseline):
+    has_changes = approved(export) != approved(baseline)
+    parent = None
+    if previous and (existing or has_changes):
+        git("fetch", "--no-tags", "origin", previous)
+        parent = automation_parent(previous, base)
+
+    if not has_changes:
         if existing:
             # Keep the ref intact. A concurrent maintainer edit must never be deleted.
             require_refs(base, previous)
@@ -124,16 +162,26 @@ def main():
 
     reuse_snapshot = False
     if previous:
-        git("fetch", "--no-tags", "origin", previous)
-        parent = automation_parent(previous, base)
-        if existing and parent:
+        closed = None if existing else closed_pr(previous)
+        if parent:
+            # A squash merge incorporates the snapshot under a different commit ID.
+            merge = closed["merge_commit_sha"] if closed and closed["merged_at"] else None
+            if merge and is_ancestor(merge, base):
+                parent = merge
             preserve_main_edits(catalogs(parent), baseline, export)
         if approved(export) == approved(catalogs(previous)):
             if existing:
                 print("The open translation PR already has this approved export.")
                 return
-            if any(pr["head"]["sha"] == previous for pr in branch_prs("closed")):
-                print("A closed translation PR already had this approved export.")
+            if closed:
+                number = closed["number"]
+                if not closed["merged_at"] and closed_by_app(number):
+                    require_refs(base, previous)
+                    if not open_pr(previous):
+                        github(f"pulls/{number}", "--method", "PATCH", "-f", "state=open")
+                        print(f"Reopened translation PR #{number} after its approved export returned.")
+                else:
+                    print("A closed translation PR already had this approved export.")
                 return
             reuse_snapshot = parent is not None
     if not reuse_snapshot:

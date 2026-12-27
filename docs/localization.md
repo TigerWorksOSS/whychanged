@@ -63,7 +63,9 @@ The workflow opens or updates one signed-off PR from `crowdin/tui-translations`
 and skips unchanged catalogs. Review the PR before merging. Make manual
 repository changes on a separate branch. The workflow stops if it encounters
 maintainer commits on the synchronization branch or an export that conflicts with
-changes to reviewed catalogs on `main` since the open PR was generated.
+changes to reviewed catalogs on `main` since the pending snapshot was generated.
+If approvals are withdrawn and the pending changes disappear, the workflow closes
+its PR. It reopens that PR if the same approved export returns.
 
 When removing an English key or changing its placeholders, update or remove
 affected approved catalog entries in the same change. The next Crowdin sync

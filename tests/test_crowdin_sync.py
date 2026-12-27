@@ -49,11 +49,15 @@ db = Path(os.environ["FIXTURE_PULLS"])
 pulls = json.loads(db.read_text())
 endpoint = sys.argv[2]
 args = dict(value.split("=", 1) for flag, value in zip(sys.argv, sys.argv[1:]) if flag == "-f")
-method = sys.argv[sys.argv.index("--method") + 1]
+method = sys.argv[sys.argv.index("--method") + 1] if "--method" in sys.argv else "GET"
 repo = os.environ["GITHUB_REPOSITORY"]
 branch = "crowdin/tui-translations"
-assert endpoint == f"repos/{repo}/pulls" or endpoint.startswith(f"repos/{repo}/pulls/")
-if method == "GET":
+if endpoint.startswith(f"repos/{repo}/issues/"):
+    number = int(endpoint.split("/")[-2])
+    pr = next(pr for pr in pulls if pr["number"] == number)
+    result = pr.get("events", [])
+elif method == "GET":
+    assert endpoint == f"repos/{repo}/pulls"
     assert args["head"] == f"Fixture:{branch}"
     result = [pr for pr in pulls if pr["state"] == args["state"]]
     if args["state"] == "open":
@@ -71,16 +75,22 @@ elif method == "POST":
         "user": {"login": "fixture-crowdin[bot]"},
         "head": {"sha": sha, "repo": {"full_name": repo}},
         "base": {"ref": "main"},
+        "merged_at": None,
         "html_url": "https://example.test/pull",
     }
     pulls.append(result)
     db.write_text(json.dumps(pulls))
 else:
-    assert method == "PATCH" and args["state"] == "closed"
+    assert method == "PATCH" and args["state"] in {"open", "closed"}
     result = next(pr for pr in pulls if str(pr["number"]) == endpoint.rsplit("/", 1)[1])
-    result["state"] = "closed"
+    result["state"] = args["state"]
+    if args["state"] == "closed":
+        result["closed_at"] = "2026-01-01T00:00:00Z"
+        result.setdefault("events", []).append(
+            {"event": "closed", "actor": {"login": "fixture-crowdin[bot]"}}
+        )
     db.write_text(json.dumps(pulls))
-print(json.dumps(result))
+print(json.dumps([result] if "--slurp" in sys.argv else result))
 """, encoding="utf-8")
         gh.chmod(0o755)
 
@@ -123,6 +133,9 @@ print(json.dumps(result))
         self.git("push", "origin", "main")
         pulls = json.loads(self.api.read_text())
         pulls[-1]["state"] = "closed"
+        pulls[-1]["closed_at"] = "2026-01-01T00:00:00Z"
+        pulls[-1]["merged_at"] = pulls[-1]["closed_at"]
+        pulls[-1]["merge_commit_sha"] = self.ref(MAIN)
         pulls[-1]["head"]["sha"] = sha
         self.api.write_text(json.dumps(pulls))
 
@@ -170,7 +183,7 @@ print(json.dumps(result))
         self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed", "open"])
         self.assertEqual(self.git("diff", "--name-only", MAIN, self.ref(BRANCH)), "locales/reviewed/de.json")
 
-    def test_revoked_pending_export_closes_pr(self):
+    def test_revoked_pending_export_closes_and_can_reopen_pr(self):
         self.catalog("ja", "こんにちは {name}")
         self.sync()
         head = self.ref(BRANCH)
@@ -178,6 +191,23 @@ print(json.dumps(result))
         self.sync()
         self.assertEqual(self.ref(BRANCH), head)
         self.assertEqual(json.loads(self.api.read_text())[0]["state"], "closed")
+        self.catalog("ja", "こんにちは {name}")
+        self.sync()
+        self.assertEqual(self.ref(BRANCH), head)
+        self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["open"])
+
+    def test_preserves_maintainer_pr_closure_on_repeated_export(self):
+        self.catalog("ja", "こんにちは {name}")
+        self.sync()
+        head = self.ref(BRANCH)
+        pulls = json.loads(self.api.read_text())
+        pulls[0].update(state="closed", closed_at="2026-01-01T00:00:00Z", events=[
+            {"event": "closed", "actor": {"login": "fixture-maintainer"}}
+        ])
+        self.api.write_text(json.dumps(pulls))
+        self.sync()
+        self.assertEqual(self.ref(BRANCH), head)
+        self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed"])
 
     def test_reuses_snapshot_after_pr_creation_failed(self):
         self.catalog("ja", "こんにちは {name}")
@@ -206,6 +236,9 @@ print(json.dumps(result))
         self.git("push", "origin", f"HEAD:{BRANCH}")
         maintainer = self.ref(BRANCH)
         self.git("reset", "--hard", self.ref(MAIN))
+        (self.reviewed / "th.json").unlink(missing_ok=True)
+        self.assertIn("work outside the Crowdin snapshot", self.sync(success=False))
+        self.assertEqual(json.loads(self.api.read_text())[0]["state"], "open")
         self.catalog("th", "สวัสดีอีกครั้ง {name}")
         self.assertIn("work outside the Crowdin snapshot", self.sync(success=False))
         self.assertEqual(self.ref(BRANCH), maintainer)
@@ -221,6 +254,10 @@ print(json.dumps(result))
         self.catalog("th", "New approved text {name}")
         self.assertIn("conflicts with changes to reviewed catalogs", self.sync(success=False))
         self.assertEqual(self.ref(BRANCH), head)
+        self.api.write_text("[]")
+        self.assertIn("conflicts with changes to reviewed catalogs", self.sync(success=False))
+        self.assertEqual(self.ref(BRANCH), head)
+        self.assertEqual(json.loads(self.api.read_text()), [])
 
     def test_stale_main_fails_before_publication(self):
         checked_out = self.ref(MAIN)
