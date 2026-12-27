@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -204,27 +204,21 @@ pub(crate) fn compare_with_text(
     add_if_changed(
         &mut changes,
         "platform",
-        &label("change_operating_system", "operating system"),
-        Some(before.os.clone()),
-        Some(after.os.clone()),
+        || label("change_operating_system", "operating system"),
+        Some(before.os.as_str()),
+        Some(after.os.as_str()),
     );
     add_if_changed(
         &mut changes,
         "platform",
-        &label("change_architecture", "architecture"),
-        Some(before.architecture.clone()),
-        Some(after.architecture.clone()),
+        || label("change_architecture", "architecture"),
+        Some(before.architecture.as_str()),
+        Some(after.architecture.as_str()),
     );
-    let runtime_keys: BTreeSet<_> = before
-        .runtimes
-        .keys()
-        .chain(after.runtimes.keys())
-        .collect();
-    for key in runtime_keys {
-        let (old, new) = (before.runtimes.get(key), after.runtimes.get(key));
+    merge_btree_maps(&before.runtimes, &after.runtimes, |key, old, new| {
         let location_changed = matches!((old, new), (Some(old), Some(new)) if executable_changed(old, before, new, after));
-        let before_version = old.map(|runtime| runtime.version.clone());
-        let after_version = new.map(|runtime| runtime.version.clone());
+        let before_version = old.map(|runtime| runtime.version.as_str());
+        let after_version = new.map(|runtime| runtime.version.as_str());
         if location_changed || before_version != after_version {
             changes.push(Change {
                 category: "runtime".into(),
@@ -237,15 +231,15 @@ pub(crate) fn compare_with_text(
                 } else {
                     key.clone()
                 },
-                before: before_version,
-                after: after_version,
+                before: before_version.map(str::to_owned),
+                after: after_version.map(str::to_owned),
                 details: Some(ChangeDetails::RuntimeResolution {
                     before: old.map(Executable::from),
                     after: new.map(Executable::from),
                 }),
             });
         }
-    }
+    });
     compare_map(
         "dependency/configuration",
         &before.files,
@@ -277,16 +271,16 @@ pub(crate) fn compare_with_text(
         add_if_changed(
             &mut changes,
             "git",
-            &label("change_commit", "commit"),
-            old.commit.clone(),
-            new.commit.clone(),
+            || label("change_commit", "commit"),
+            old.commit.as_deref(),
+            new.commit.as_deref(),
         );
         add_if_changed(
             &mut changes,
             "git",
-            &label("change_branch", "branch"),
-            old.branch.clone(),
-            new.branch.clone(),
+            || label("change_branch", "branch"),
+            old.branch.as_deref(),
+            new.branch.as_deref(),
         );
         // Legacy fingerprints contain only porcelain status, and incomplete
         // probes can produce different fallback inputs. Compare available
@@ -376,10 +370,53 @@ pub fn git_content_coverage_incomplete(before: &SnapshotState, after: &SnapshotS
     })
 }
 
+fn merge_btree_maps<K, V>(
+    before: &BTreeMap<K, V>,
+    after: &BTreeMap<K, V>,
+    mut visit: impl FnMut(&K, Option<&V>, Option<&V>),
+) where
+    K: Ord,
+{
+    let mut left = before.iter().peekable();
+    let mut right = after.iter().peekable();
+    loop {
+        match (left.peek(), right.peek()) {
+            (Some(&(lk, _)), Some(&(rk, _))) => match lk.cmp(rk) {
+                Ordering::Less => {
+                    let (k, lv) = left.next().unwrap();
+                    visit(k, Some(lv), None);
+                }
+                Ordering::Greater => {
+                    let (k, rv) = right.next().unwrap();
+                    visit(k, None, Some(rv));
+                }
+                Ordering::Equal => {
+                    let (k, lv) = left.next().unwrap();
+                    let (_, rv) = right.next().unwrap();
+                    visit(k, Some(lv), Some(rv));
+                }
+            },
+            (Some(_), None) => {
+                for (k, lv) in left {
+                    visit(k, Some(lv), None);
+                }
+                break;
+            }
+            (None, Some(_)) => {
+                for (k, rv) in right {
+                    visit(k, None, Some(rv));
+                }
+                break;
+            }
+            (None, None) => break,
+        }
+    }
+}
+
 fn compare_map<T, F>(
     category: &str,
-    before: &std::collections::BTreeMap<String, T>,
-    after: &std::collections::BTreeMap<String, T>,
+    before: &BTreeMap<String, T>,
+    after: &BTreeMap<String, T>,
     changes: &mut Vec<Change>,
     label: impl Fn(&str, &str) -> String,
     mut changed_value: F,
@@ -387,54 +424,51 @@ fn compare_map<T, F>(
     T: PartialEq,
     F: FnMut(&T, &T) -> Option<String>,
 {
-    let keys: BTreeSet<_> = before.keys().chain(after.keys()).collect();
-    for key in keys {
-        match (before.get(key), after.get(key)) {
-            (None, Some(_)) => changes.push(Change {
-                category: category.into(),
-                item: key.clone(),
-                before: None,
-                after: Some(label("change_added", "added")),
-                details: None,
-            }),
-            (Some(_), None) => changes.push(Change {
-                category: category.into(),
-                item: key.clone(),
-                before: Some(label("change_present", "present")),
-                after: None,
-                details: None,
-            }),
-            (Some(old), Some(new)) => {
-                if old != new {
-                    if let Some(detail) = changed_value(old, new) {
-                        changes.push(Change {
-                            category: category.into(),
-                            item: key.clone(),
-                            before: Some(label("change_previous", "previous")),
-                            after: Some(detail),
-                            details: None,
-                        });
-                    }
+    merge_btree_maps(before, after, |key, old, new| match (old, new) {
+        (None, Some(_)) => changes.push(Change {
+            category: category.into(),
+            item: key.clone(),
+            before: None,
+            after: Some(label("change_added", "added")),
+            details: None,
+        }),
+        (Some(_), None) => changes.push(Change {
+            category: category.into(),
+            item: key.clone(),
+            before: Some(label("change_present", "present")),
+            after: None,
+            details: None,
+        }),
+        (Some(old), Some(new)) => {
+            if old != new {
+                if let Some(detail) = changed_value(old, new) {
+                    changes.push(Change {
+                        category: category.into(),
+                        item: key.clone(),
+                        before: Some(label("change_previous", "previous")),
+                        after: Some(detail),
+                        details: None,
+                    });
                 }
             }
-            (None, None) => unreachable!(),
         }
-    }
+        (None, None) => unreachable!(),
+    });
 }
 
 fn add_if_changed(
     changes: &mut Vec<Change>,
     category: &str,
-    item: &str,
-    before: Option<String>,
-    after: Option<String>,
+    item: impl FnOnce() -> String,
+    before: Option<&str>,
+    after: Option<&str>,
 ) {
     if before != after {
         changes.push(Change {
             category: category.into(),
-            item: item.into(),
-            before,
-            after,
+            item: item(),
+            before: before.map(str::to_owned),
+            after: after.map(str::to_owned),
             details: None,
         });
     }

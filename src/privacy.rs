@@ -8,14 +8,14 @@ pub fn fingerprint(key: &[u8; 32], input: &[u8]) -> String {
 }
 
 pub fn command_fingerprint(key: &[u8; 32], argv: &[std::ffi::OsString]) -> String {
-    let mut bytes = Vec::new();
+    let mut hasher = blake3::Hasher::new_keyed(key);
     for (index, part) in argv.iter().enumerate() {
         if index != 0 {
-            bytes.push(0);
+            hasher.update(&[0]);
         }
-        bytes.extend_from_slice(part.as_encoded_bytes());
+        hasher.update(part.as_encoded_bytes());
     }
-    fingerprint(key, &bytes)
+    hasher.finalize().to_hex().to_string()
 }
 
 pub fn cwd_fingerprint(key: &[u8; 32], relative_path: &Path) -> String {
@@ -116,8 +116,7 @@ fn tracked_env_name_with_case(name: &str, case_insensitive: bool) -> Option<&'st
 }
 
 pub fn is_sensitive_name(name: &str) -> bool {
-    let upper = name.to_ascii_uppercase();
-    [
+    const MARKERS: &[&str] = &[
         "SECRET",
         "TOKEN",
         "PASSWORD",
@@ -125,9 +124,18 @@ pub fn is_sensitive_name(name: &str) -> bool {
         "CREDENTIAL",
         "PRIVATE_KEY",
         "API_KEY",
-    ]
-    .iter()
-    .any(|marker| upper.contains(marker))
+    ];
+    if name.is_ascii() {
+        let bytes = name.as_bytes();
+        return MARKERS.iter().any(|marker| {
+            let marker = marker.as_bytes();
+            bytes
+                .windows(marker.len())
+                .any(|window| window.eq_ignore_ascii_case(marker))
+        });
+    }
+    let upper = name.to_uppercase();
+    MARKERS.iter().any(|marker| upper.contains(marker))
 }
 
 #[cfg(test)]
@@ -191,6 +199,7 @@ mod tests {
     fn sensitive_environment_names_are_excluded() {
         assert!(is_sensitive_name("DATABASE_PASSWORD"));
         assert!(is_sensitive_name("AWS_SECRET_ACCESS_KEY"));
+        assert!(is_sensitive_name("pa\u{017f}\u{017f}word"));
         assert!(!is_sensitive_name("LANG"));
     }
 

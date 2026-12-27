@@ -203,6 +203,9 @@ pub fn shorten(value: &str, max_chars: usize) -> String {
 pub fn sanitize_text(value: &str) -> String {
     use std::fmt::Write;
 
+    if value.bytes().all(|byte| (0x20..0x7f).contains(&byte)) {
+        return value.to_owned();
+    }
     let mut safe = String::with_capacity(value.len());
     for character in value.chars() {
         if character.is_control() {
