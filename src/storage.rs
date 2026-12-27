@@ -404,7 +404,7 @@ impl Storage {
             |row| row.get(0),
         )?;
         let execution_id = if let Some(pending_id) = shell_pending_id {
-            tx.execute(
+            let inserted = tx.execute(
                 "INSERT INTO executions(project_id, snapshot_id, command_key, command_label, cwd_key, \
                  started_at, duration_ms, exit_code, shell_pending_id) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
@@ -421,6 +421,18 @@ impl Storage {
                     pending_id
                 ],
             )?;
+            if inserted == 0 {
+                tx.execute(
+                    "DELETE FROM snapshots WHERE id=?1 AND NOT EXISTS \
+                     (SELECT 1 FROM executions WHERE executions.snapshot_id=?1)",
+                    [snapshot_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM projects WHERE project_id=?1 AND NOT EXISTS \
+                     (SELECT 1 FROM executions WHERE executions.project_id=?1)",
+                    [&project.id],
+                )?;
+            }
             tx.query_row(
                 "SELECT id FROM executions WHERE shell_pending_id=?1",
                 [pending_id],
@@ -1455,5 +1467,48 @@ mod tests {
         }
         let base = open_fixture(dir.path()).unwrap();
         assert_eq!(base.timeline(&project.id, 20).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn duplicate_shell_execution_does_not_leave_orphan_snapshot() {
+        let (_dir, mut storage, project, mut state) = duration_fixture();
+        let now = now_epoch_seconds();
+        let first_id = storage
+            .save_shell_execution(
+                &project,
+                NewExecution {
+                    command_key: "cmd",
+                    command_label: "cargo",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 1,
+                    exit_code: Some(0),
+                    started_at: now,
+                },
+                "pending-dup",
+            )
+            .unwrap();
+        state.files.insert("Cargo.toml".into(), "changed".into());
+        let duplicate_id = storage
+            .save_shell_execution(
+                &project,
+                NewExecution {
+                    command_key: "cmd",
+                    command_label: "cargo",
+                    cwd_key: "cwd",
+                    state: &state,
+                    duration_ms: 2,
+                    exit_code: Some(0),
+                    started_at: now + 1,
+                },
+                "pending-dup",
+            )
+            .unwrap();
+        assert_eq!(duplicate_id, first_id);
+        let snapshot_count: i64 = storage
+            .conn
+            .query_row("SELECT COUNT(*) FROM snapshots", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(snapshot_count, 1);
     }
 }

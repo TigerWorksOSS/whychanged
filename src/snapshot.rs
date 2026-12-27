@@ -387,8 +387,6 @@ fn file_fingerprints(
     };
     #[cfg(windows)]
     let mut directory_names = BTreeMap::new();
-    #[cfg(windows)]
-    let deadline = Instant::now() + PROBE_TIMEOUT;
 
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut fingerprint_one = |name: &str| -> Option<String> {
@@ -400,8 +398,13 @@ fn file_fingerprints(
         #[cfg(unix)]
         let file = open_relative_without_following_symlinks(&root_dir, Path::new(name)).ok()?;
         #[cfg(windows)]
-        let file = open_windows_project_file(root, Path::new(name), &mut directory_names, deadline)
-            .ok()?;
+        let file = open_windows_project_file(
+            root,
+            Path::new(name),
+            &mut directory_names,
+            Instant::now() + PROBE_TIMEOUT,
+        )
+        .ok()?;
         fingerprint_open_file(file, key, limit)
     };
 
