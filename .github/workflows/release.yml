@@ -363,7 +363,7 @@ jobs:
         shell: pwsh
         run: |
           $hash = (Get-FileHash -LiteralPath $env:CURRENT_MSI -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $env:CURRENT_MSI)" | Set-Content -LiteralPath "$env:CURRENT_MSI.sha256" -Encoding ascii
+          "$hash  $(Split-Path -Leaf $env:CURRENT_MSI)" | Set-Content -LiteralPath "$env:CURRENT_MSI.sha256" -Encoding ascii -NoNewline
 
       - name: Upload verified MSI and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
