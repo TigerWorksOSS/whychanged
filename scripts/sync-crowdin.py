@@ -163,11 +163,11 @@ def main():
     reuse_snapshot = False
     if previous:
         closed = None if existing else closed_pr(previous)
+        # Use the integration commit for both normal and squash merges.
+        merge = closed["merge_commit_sha"] if closed and closed["merged_at"] else None
+        if merge and is_ancestor(merge, base):
+            parent = merge
         if parent:
-            # A squash merge incorporates the snapshot under a different commit ID.
-            merge = closed["merge_commit_sha"] if closed and closed["merged_at"] else None
-            if merge and is_ancestor(merge, base):
-                parent = merge
             preserve_main_edits(catalogs(parent), baseline, export)
         if approved(export) == approved(catalogs(previous)):
             if existing:

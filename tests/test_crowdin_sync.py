@@ -123,13 +123,16 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
         self.git("reset", "--mixed", base)
         return result.stdout + result.stderr
 
-    def merge_translation_pr(self):
+    def merge_translation_pr(self, *, squash=True):
         sha = self.ref(BRANCH)
         self.git("fetch", "origin", sha)
         self.git("reset", "--hard", MAIN)
         self.git("clean", "-fd", "--", "locales/reviewed")
-        self.git("merge", "--squash", sha)
-        self.git("commit", "-m", "Maintainer squash merge")
+        if squash:
+            self.git("merge", "--squash", sha)
+            self.git("commit", "-m", "Maintainer squash merge")
+        else:
+            self.git("merge", "--no-ff", "-m", "Maintainer merge", sha)
         self.git("push", "origin", "main")
         pulls = json.loads(self.api.read_text())
         pulls[-1]["state"] = "closed"
@@ -182,6 +185,27 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
         self.sync()
         self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed", "open"])
         self.assertEqual(self.git("diff", "--name-only", MAIN, self.ref(BRANCH)), "locales/reviewed/de.json")
+
+    def test_preserves_catalog_edits_after_normal_merge(self):
+        self.catalog("ja", "Approved {name}")
+        self.sync()
+        head = self.ref(BRANCH)
+        self.merge_translation_pr(squash=False)
+        self.catalog("ja", "Maintainer edit {name}")
+        self.git("add", "locales/reviewed/ja.json")
+        self.git("commit", "-m", "Edit reviewed catalog after merge")
+        self.git("push", "origin", "main")
+        self.reviewed.joinpath("ja.json").write_text(
+            '{"example":"Approved {name}","other":"New approved key"}'
+        )
+        self.assertIn("conflicts with changes to reviewed catalogs", self.sync(success=False))
+        self.assertEqual(self.ref(BRANCH), head)
+        self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed"])
+        self.reviewed.joinpath("ja.json").write_text(
+            '{"example":"Maintainer edit {name}","other":"New approved key"}'
+        )
+        self.sync()
+        self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed", "open"])
 
     def test_revoked_pending_export_closes_and_can_reopen_pr(self):
         self.catalog("ja", "こんにちは {name}")
