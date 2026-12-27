@@ -110,8 +110,13 @@ function Get-DataFingerprint([switch]$ExcludeDatabase) {
     return [string]::Join("`n", $lines)
 }
 
-function Get-SuccessfulExecutionContents([string]$executable) {
-    $timeline = Invoke-App $executable @('timeline', '--json', '--result', 'success')
+function Get-SuccessfulExecutionContents([string]$executable, [string]$workingDirectory) {
+    Push-Location -LiteralPath $workingDirectory
+    try {
+        $timeline = Invoke-App $executable @('timeline', '--json', '--result', 'success')
+    } finally {
+        Pop-Location
+    }
     $timelineObject = $timeline | ConvertFrom-Json
     $records = @{}
     foreach ($item in @($timelineObject.items)) {
@@ -123,8 +128,8 @@ function Get-SuccessfulExecutionContents([string]$executable) {
     return $records
 }
 
-function Assert-SuccessfulExecutionsPreserved($expectedRecords, [string]$executable) {
-    $actualRecords = Get-SuccessfulExecutionContents $executable
+function Assert-SuccessfulExecutionsPreserved($expectedRecords, [string]$executable, [string]$workingDirectory) {
+    $actualRecords = Get-SuccessfulExecutionContents $executable $workingDirectory
     foreach ($executionId in $expectedRecords.Keys) {
         Assert-Condition ($actualRecords.ContainsKey($executionId)) 'An execution seeded before upgrade is missing afterward.'
         Assert-Condition ($actualRecords[$executionId] -ceq $expectedRecords[$executionId]) 'An execution or snapshot seeded before upgrade changed.'
@@ -227,7 +232,7 @@ try {
     $beforeUpgrade = Get-DataFingerprint
     Assert-Condition (-not [string]::IsNullOrWhiteSpace($beforeUpgrade)) 'The user-data preservation fixture is empty.'
     $beforeRunningUpgrade = Get-DataFingerprint -ExcludeDatabase
-    $seededExecutions = Get-SuccessfulExecutionContents (Join-Path $customDirectory 'whychanged.exe')
+    $seededExecutions = Get-SuccessfulExecutionContents (Join-Path $customDirectory 'whychanged.exe') $projectDirectory
     Assert-Condition ($seededExecutions.Count -gt 0) 'The tracking history fixture contains no successful execution.'
 
     # Fail immediately after removing the previous product inside the MSI transaction.
@@ -259,7 +264,7 @@ try {
     $runningWhyChanged.Dispose()
     Assert-Condition ((Get-DataFingerprint -ExcludeDatabase) -ceq $beforeRunningUpgrade) 'The running-process upgrade changed user preferences or project configuration.'
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
-    Assert-SuccessfulExecutionsPreserved $seededExecutions (Join-Path $customDirectory 'whychanged.exe')
+    Assert-SuccessfulExecutionsPreserved $seededExecutions (Join-Path $customDirectory 'whychanged.exe') $projectDirectory
     $currentProduct = Assert-One-Product $CurrentVersion
     Assert-PathEntryCount $customDirectory 1
     Assert-Condition ((Normalize-PathEntry (Get-ItemProperty -LiteralPath $metadataKey).InstallLocation) -eq (Normalize-PathEntry $customDirectory)) 'The upgrade changed the custom installation directory.'

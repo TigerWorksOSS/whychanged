@@ -160,6 +160,25 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertIn("privacy check failed", result.stderr)
         self.assertNotIn("fixture-account", result.stderr)
 
+    def test_extracted_msi_payload_checker_rejects_utf16_private_paths(self) -> None:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for prefix in (b"", b"x"):
+                with self.subTest(encoding=encoding, prefix=prefix):
+                    payload = self.directory / "whychanged.exe"
+                    private_path = (
+                        "fixture C:" + "\\" + "Users" + "\\" + "fixture-account" + "\\" + "AppData"
+                    )
+                    payload.write_bytes(prefix + private_path.encode(encoding))
+                    result = subprocess.run(
+                        [sys.executable, str(MSI_PAYLOAD_VERIFIER), str(payload)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("privacy check failed", result.stderr)
+                    self.assertNotIn("fixture-account", result.stderr)
+
     def test_extracted_msi_payload_checker_allows_runner_paths(self) -> None:
         payload = self.directory / "whychanged.exe"
         payload.write_bytes(b"fixture C:\\" + b"Users\\runneradmin\\source\\whychanged")
@@ -170,6 +189,23 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
             text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_extracted_msi_payload_checker_allows_utf16_runner_paths(self) -> None:
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for prefix in (b"", b"x"):
+                with self.subTest(encoding=encoding, prefix=prefix):
+                    payload = self.directory / "whychanged.exe"
+                    runner_path = (
+                        "fixture C:" + "\\" + "Users" + "\\" + "runneradmin" + "\\" + "source" + "\\" + "whychanged"
+                    )
+                    payload.write_bytes(prefix + runner_path.encode(encoding))
+                    result = subprocess.run(
+                        [sys.executable, str(MSI_PAYLOAD_VERIFIER), str(payload)],
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":
