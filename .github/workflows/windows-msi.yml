@@ -54,7 +54,8 @@ concurrency:
 jobs:
   wix-toolchain:
     name: Build pinned WiX source toolchain
-    runs-on: windows-2025
+    # WiX 7.0.1's upstream SDK tests discover the VS 2022 MSBuild installation.
+    runs-on: windows-2022
     timeout-minutes: 120
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: 1

@@ -166,7 +166,7 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         source_pin = json.loads((ROOT / "installer" / "wix-source.json").read_text(encoding="utf-8"))
 
         self.assertIn("needs: [validate-tag, build, wix-toolchain]", self.workflow)
-        self.assertIn("runs-on: windows-2025", toolchain_job)
+        self.assertIn("runs-on: windows-2022", toolchain_job)
         self.assertIn("scripts/setup_wix.ps1", toolchain_job)
         self.assertIn("source-built-wix-7.0.1", toolchain_job)
         self.assertEqual(source_pin["version"], "7.0.1")
