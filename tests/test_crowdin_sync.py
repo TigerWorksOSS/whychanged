@@ -123,7 +123,7 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
         self.git("reset", "--mixed", base)
         return result.stdout + result.stderr
 
-    def merge_translation_pr(self, *, squash=True):
+    def merge_translation_pr(self, *, squash=True, catalog_edit=None):
         sha = self.ref(BRANCH)
         self.git("fetch", "origin", sha)
         self.git("reset", "--hard", MAIN)
@@ -132,7 +132,11 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
             self.git("merge", "--squash", sha)
             self.git("commit", "-m", "Maintainer squash merge")
         else:
-            self.git("merge", "--no-ff", "-m", "Maintainer merge", sha)
+            self.git("merge", "--no-ff", "--no-commit", sha)
+            if catalog_edit:
+                self.catalog("ja", catalog_edit)
+                self.git("add", "locales/reviewed/ja.json")
+            self.git("commit", "-m", "Maintainer merge")
         self.git("push", "origin", "main")
         pulls = json.loads(self.api.read_text())
         pulls[-1]["state"] = "closed"
@@ -140,6 +144,7 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
         pulls[-1]["merged_at"] = pulls[-1]["closed_at"]
         pulls[-1]["merge_commit_sha"] = self.ref(MAIN)
         pulls[-1]["head"]["sha"] = sha
+        self.git("push", "origin", f"{sha}:refs/pull/{pulls[-1]['number']}/head")
         self.api.write_text(json.dumps(pulls))
 
     def test_empty_and_single_language(self):
@@ -206,6 +211,25 @@ print(json.dumps([result] if "--slurp" in sys.argv else result))
         )
         self.sync()
         self.assertEqual([p["state"] for p in json.loads(self.api.read_text())], ["closed", "open"])
+
+    def test_preserves_merge_time_catalog_edit_after_branch_deletion(self):
+        self.catalog("ja", "Approved {name}")
+        self.sync()
+        self.merge_translation_pr(squash=False, catalog_edit="Maintainer edit {name}")
+        self.git("push", "origin", "--delete", BRANCH)
+        self.catalog("ja", "New approved text {name}")
+        self.assertIn("conflicts with changes to reviewed catalogs", self.sync(success=False))
+        self.assertFalse(self.ref(BRANCH))
+
+    def test_preserves_catalog_edits_after_direct_integration(self):
+        self.catalog("ja", "Approved {name}")
+        self.sync()
+        head = self.ref(BRANCH)
+        self.merge_translation_pr(squash=False, catalog_edit="Maintainer edit {name}")
+        self.api.write_text("[]")
+        self.catalog("ja", "New approved text {name}")
+        self.assertIn("conflicts with changes to reviewed catalogs", self.sync(success=False))
+        self.assertEqual(self.ref(BRANCH), head)
 
     def test_revoked_pending_export_closes_and_can_reopen_pr(self):
         self.catalog("ja", "こんにちは {name}")

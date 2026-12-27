@@ -75,6 +75,15 @@ def closed_pr(head):
     )
 
 
+def last_merged_pr(base):
+    return next((
+        pr for pr in sorted(branch_prs("closed"), key=lambda pr: pr["merged_at"] or "", reverse=True)
+        if pr["merged_at"]
+        and matches_snapshot(pr, pr["head"]["sha"])
+        and is_ancestor(pr["merge_commit_sha"], base)
+    ), None)
+
+
 def closed_by_app(number):
     pages = github(f"issues/{number}/events", "--paginate", "--slurp")
     last_close = next(
@@ -163,12 +172,10 @@ def main():
     reuse_snapshot = False
     if previous:
         closed = None if existing else closed_pr(previous)
-        # Use the integration commit for both normal and squash merges.
+        # Compare with the submitted snapshot so merge-time edits are protected too.
         merge = closed["merge_commit_sha"] if closed and closed["merged_at"] else None
-        if merge and is_ancestor(merge, base):
-            parent = merge
-        if parent:
-            preserve_main_edits(catalogs(parent), baseline, export)
+        integrated = not parent or (merge and is_ancestor(merge, base))
+        preserve_main_edits(catalogs(previous if integrated else parent), baseline, export)
         if approved(export) == approved(catalogs(previous)):
             if existing:
                 print("The open translation PR already has this approved export.")
@@ -184,6 +191,14 @@ def main():
                     print("A closed translation PR already had this approved export.")
                 return
             reuse_snapshot = parent is not None
+    else:
+        merged = last_merged_pr(base)
+        if merged:
+            git("fetch", "--no-tags", "origin", f"refs/pull/{merged['number']}/head")
+            snapshot = git("rev-parse", "FETCH_HEAD")
+            if snapshot != merged["head"]["sha"]:
+                raise ValueError("The merged translation PR snapshot changed")
+            preserve_main_edits(catalogs(snapshot), baseline, export)
     if not reuse_snapshot:
         publish_snapshot(base, previous, baseline, export)
         previous = git("rev-parse", "HEAD")
