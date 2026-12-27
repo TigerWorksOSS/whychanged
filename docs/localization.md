@@ -55,10 +55,17 @@ Set these repository variables and secrets in GitHub Actions settings.
 
 Grant the GitHub App write access to repository contents and pull requests.
 Its installation token lets the translation PR trigger the same CI as other
-PRs. After the workflow is on `main`, run **Crowdin synchronization** manually
-and check the source upload and approved export. The workflow syncs daily and
-after English source changes. It validates the export and opens or updates a
-signed-off translation PR. Review the PR before merging.
+PRs. **Crowdin synchronization** runs hourly at minute 17 UTC, after English
+source changes, and on manual dispatch from `main`. Each run uses one export
+for all languages and validates it before publishing.
+
+The workflow opens or updates one signed-off PR from `crowdin/tui-translations`
+and skips unchanged catalogs. Review the PR before merging. Make manual
+repository changes on a separate branch. The workflow stops if it encounters
+maintainer commits on the synchronization branch or an export that conflicts with
+changes to reviewed catalogs on `main` since the pending snapshot was generated.
+If approvals are withdrawn and the pending changes disappear, the workflow closes
+its PR. It reopens that PR if the same approved export returns.
 
 When removing an English key or changing its placeholders, update or remove
 affected approved catalog entries in the same change. The next Crowdin sync

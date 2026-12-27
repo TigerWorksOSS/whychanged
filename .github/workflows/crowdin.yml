@@ -7,8 +7,9 @@ on:
       - 'locales/en.json'
       - 'crowdin.yml'
       - '.github/workflows/crowdin.yml'
+      - 'scripts/sync-crowdin.py'
   schedule:
-    - cron: '17 4 * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -38,7 +39,9 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ steps.app.outputs.token }}
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Start with a clean export directory
         run: rm -f locales/reviewed/*.json
@@ -59,40 +62,10 @@ jobs:
           CROWDIN_PROJECT_ID: ${{ vars.CROWDIN_PROJECT_ID }}
           CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
 
-      - name: Validate approved export
-        run: python3 scripts/check-locales.py
-
-      - name: Update translation pull request
+      - name: Validate export and synchronize translation PR
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          CROWDIN_APP_SLUG: ${{ steps.app.outputs.app-slug }}
         run: |
-          set -euo pipefail
-          branch=crowdin/tui-translations
-          git add -- locales/reviewed
-          if git diff --cached --quiet; then
-            existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
-            if [[ -n "$existing" ]]; then
-              gh pr close "$existing"
-            fi
-            exit 0
-          fi
-          ref="refs/heads/$branch"
-          previous=$(git ls-remote origin "$ref" | cut -f1)
-          previous_tree=""
-          if [[ -n "$previous" ]]; then
-            git fetch --no-tags --depth=1 origin "$previous"
-            previous_tree=$(git rev-parse "$previous^{tree}")
-          fi
-          proposed_tree=$(git write-tree)
-          if [[ "$proposed_tree" != "$previous_tree" ]]; then
-            git -c user.name='github-actions[bot]' \
-                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-                commit --signoff -m 'Update Crowdin-approved TUI translations'
-            git push --force-with-lease="$ref:$previous" origin "HEAD:$ref"
-          fi
-          existing=$(gh pr list --head "$branch" --base main --json number --jq '.[0].number // empty')
-          if [[ -z "$existing" ]]; then
-            gh pr create --head "$branch" --base main \
-              --title 'Update Crowdin-approved TUI translations' \
-              --body 'Automated export of approved translations from Crowdin. Missing messages use the canonical English catalog.'
-          fi
+          gh auth setup-git
+          python3 scripts/sync-crowdin.py
