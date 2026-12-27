@@ -1,0 +1,8 @@
+{
+  "version": "7.0.1",
+  "tag": "v7.0.1",
+  "commit": "642f1a0f7c857ffa4fc9fa3f9d1433aab895dd29",
+  "repository": "wixtoolset/wix",
+  "license": "Microsoft Reciprocal License (MS-RL)",
+  "buildMode": "source"
+}

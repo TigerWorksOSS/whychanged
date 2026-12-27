@@ -44,6 +44,17 @@ class ReleaseTagValidationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match Cargo.toml", result.stderr)
 
+    def test_msi_version_range_is_accepted_at_its_boundaries(self) -> None:
+        result = self.validate("v255.255.65535", "255.255.65535")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_versions_outside_the_msi_range_are_rejected(self) -> None:
+        for version in ("256.0.0", "0.256.0", "0.0.65536"):
+            with self.subTest(version=version):
+                result = self.validate(f"v{version}", version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot be represented as an MSI ProductVersion", result.stderr)
+
 
 class ReleaseWorkflowGateTests(unittest.TestCase):
     @classmethod
@@ -133,6 +144,41 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.workflow)
         self.assertNotIn("contents: write", build_job)
         self.assertIn("permissions:\n      contents: write", self.publish_job)
+
+    def test_release_publication_waits_for_both_msi_architectures_and_lifecycle_tests(self) -> None:
+        self.assertIn("needs: [build, msi, test, package]", self.workflow)
+        msi_job = self.workflow.split("  msi:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("architecture: x64", msi_job)
+        self.assertIn("architecture: arm64", msi_job)
+        self.assertIn("windows-11-arm", msi_job)
+        self.assertIn("tests/windows/test_msi_lifecycle.ps1", msi_job)
+        self.assertIn("scripts/verify_msi.ps1", msi_job)
+        self.assertIn("msi_marker_selects_the_matching_official_installer_download", msi_job)
+        self.assertIn("update_preferences_persist_without_project_or_network", msi_job)
+        self.assertIn("same-version-test", msi_job)
+        self.assertIn("SameVersionMsi", msi_job)
+        self.assertIn("actions/upload-artifact@", msi_job)
+
+    def test_msi_workflow_builds_the_pinned_wix_source_without_accepting_its_binary_eula(self) -> None:
+        msi_job = self.workflow.split("  msi:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        toolchain_job = self.workflow.split("  wix-toolchain:\n", 1)[1].split("\n  msi:\n", 1)[0]
+        setup_script = (ROOT / "scripts" / "setup_wix.ps1").read_text(encoding="utf-8")
+        source_pin = json.loads((ROOT / "installer" / "wix-source.json").read_text(encoding="utf-8"))
+
+        self.assertIn("needs: [validate-tag, build, wix-toolchain]", self.workflow)
+        self.assertIn("runs-on: windows-2025", toolchain_job)
+        self.assertIn("scripts/setup_wix.ps1", toolchain_job)
+        self.assertIn("source-built-wix-7.0.1", toolchain_job)
+        self.assertEqual(source_pin["version"], "7.0.1")
+        self.assertRegex(source_pin["commit"], r"^[0-9a-f]{40}$")
+        self.assertIn("installer/wix-source.json", setup_script)
+        self.assertIn("$pin.commit", setup_script)
+        self.assertIn("devbuild.cmd", setup_script)
+        self.assertIn("& $buildCommand release", setup_script)
+        self.assertNotIn("-acceptEula", setup_script)
+        self.assertNotIn("dotnet tool install", setup_script)
+        self.assertIn("source-built-wix-7.0.1", msi_job)
+        self.assertIn("scripts/build_msi.ps1", msi_job)
 
     def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
         result, output = self.run_verify_step("raise SystemExit(1)\n")

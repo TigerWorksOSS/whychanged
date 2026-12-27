@@ -7,7 +7,9 @@ import hashlib
 import re
 import sys
 import tarfile
+import tomllib
 import zipfile
+import json
 from pathlib import Path
 
 from check_privacy import has_private_home_path
@@ -20,7 +22,27 @@ ARCHIVES = (
     "whychanged-aarch64-unknown-linux-gnu.tar.gz",
     "whychanged-x86_64-pc-windows-msvc.zip",
 )
+ROOT = Path(__file__).resolve().parents[1]
+MSI_ARCHITECTURES = tuple(
+    record["artifactArch"]
+    for record in json.loads((ROOT / "installer/architectures.json").read_text(encoding="utf-8")).values()
+)
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64})  ([^\r\n]+)\r?\n?\Z")
+
+
+def release_version() -> str:
+    with (ROOT / "Cargo.toml").open("rb") as manifest_file:
+        manifest = tomllib.load(manifest_file)
+    return manifest["package"]["version"]
+
+
+def package_names() -> tuple[str, ...]:
+    version = release_version()
+    msi_packages = tuple(
+        f"whychanged-v{version}-windows-{architecture}.msi"
+        for architecture in MSI_ARCHITECTURES
+    )
+    return (*ARCHIVES, *msi_packages)
 
 
 def fail(message: str) -> None:
@@ -29,7 +51,7 @@ def fail(message: str) -> None:
 
 def verify_member_privacy(path: Path, data: bytes) -> None:
     if has_private_home_path(data, allow_runner=True):
-        fail(f"{path.name}: archive contains a private home path")
+        fail(f"{path.name}: package contains a private home path")
 
 
 def verify_archive(path: Path) -> None:
@@ -78,7 +100,8 @@ def verify(directory: Path) -> None:
     if not directory.is_dir():
         fail("artifact directory does not exist")
 
-    expected_files = {name for archive in ARCHIVES for name in (archive, f"{archive}.sha256")}
+    packages = package_names()
+    expected_files = {name for package in packages for name in (package, f"{package}.sha256")}
     actual_files = {entry.name for entry in directory.iterdir()}
     if actual_files != expected_files:
         fail(
@@ -92,17 +115,21 @@ def verify(directory: Path) -> None:
     ):
         fail("release artifacts and checksums must be regular files")
 
-    for archive_name in ARCHIVES:
-        archive_path = directory / archive_name
-        checksum_path = directory / f"{archive_name}.sha256"
+    for package_name in packages:
+        package_path = directory / package_name
+        checksum_path = directory / f"{package_name}.sha256"
         match = CHECKSUM_LINE.fullmatch(checksum_path.read_text(encoding="utf-8"))
-        if match is None or match.group(2) != archive_name:
+        if match is None or match.group(2) != package_name:
             fail(f"{checksum_path.name}: malformed checksum line or archive filename")
 
-        digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        package_data = package_path.read_bytes()
+        digest = hashlib.sha256(package_data).hexdigest()
         if match.group(1) != digest:
-            fail(f"{archive_name}: SHA-256 checksum mismatch")
-        verify_archive(archive_path)
+            fail(f"{package_name}: SHA-256 checksum mismatch")
+        if package_path.suffix.lower() == ".msi":
+            verify_member_privacy(package_path, package_data)
+        else:
+            verify_archive(package_path)
 
 
 def main() -> int:
@@ -115,7 +142,7 @@ def main() -> int:
     except ValueError as error:
         print(f"release artifact verification failed: {error}", file=sys.stderr)
         return 1
-    print("Verified all five release archives and SHA-256 checksums.")
+    print("Verified five platform archives, two Windows MSI packages, and their SHA-256 checksums.")
     return 0
 
 

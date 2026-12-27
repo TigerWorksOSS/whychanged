@@ -13,6 +13,7 @@ use crate::{Result, WhyChangedError, platform};
 
 const ENDPOINT: &str = "https://api.github.com/repos/TigerWorksOSS/whychanged/releases/latest";
 const RELEASES: &str = "https://github.com/TigerWorksOSS/whychanged/releases/tag";
+const RELEASE_DOWNLOADS: &str = "https://github.com/TigerWorksOSS/whychanged/releases/download";
 const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 86_400;
 const RETRY: u64 = 900;
@@ -20,6 +21,16 @@ const LEASE: u64 = 60;
 const LIMIT: u64 = 128 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const SETTINGS_LOCK_TIMEOUT: Duration = Duration::from_secs(4);
+
+#[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+const MSI_ARCHITECTURE: Option<&str> = Some("x86_64");
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+const MSI_ARCHITECTURE: Option<&str> = Some("aarch64");
+#[cfg(not(all(
+    target_os = "windows",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+)))]
+const MSI_ARCHITECTURE: Option<&str> = None;
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Action {
@@ -544,6 +555,9 @@ fn newer(tag: &str) -> bool {
 
 fn notification(tag: &str) -> String {
     let executable = std::env::current_exe().and_then(fs::canonicalize).ok();
+    if let Some(architecture) = executable.as_deref().and_then(msi_architecture) {
+        return msi_notification(tag, architecture);
+    }
     let cargo_home = std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| {
@@ -554,6 +568,26 @@ fn notification(tag: &str) -> String {
     format!(
         "WhyChanged update available: v{INSTALLED} → {tag}\nRelease: {RELEASES}/{tag}\nUpgrade: {guidance}"
     )
+}
+
+fn msi_notification(tag: &str, architecture: &str) -> String {
+    format!(
+        "WhyChanged update available: v{INSTALLED} → {tag}\nDownload and run the Windows installer: {RELEASE_DOWNLOADS}/{tag}/whychanged-{tag}-windows-{architecture}.msi"
+    )
+}
+
+#[derive(Deserialize)]
+struct InstallerMarker {
+    method: String,
+    architecture: String,
+}
+
+fn msi_architecture(executable: &Path) -> Option<&'static str> {
+    let architecture = MSI_ARCHITECTURE?;
+    let marker = executable.parent()?.join("whychanged.install.json");
+    let metadata: InstallerMarker =
+        serde_json::from_slice(&read_bounded(&marker, 256).ok()?).ok()?;
+    (metadata.method == "msi" && metadata.architecture == architecture).then_some(architecture)
 }
 
 fn upgrade_guidance(executable: Option<&Path>, cargo_home: Option<&Path>) -> &'static str {
@@ -841,6 +875,32 @@ mod tests {
         assert!(
             message.contains("https://github.com/TigerWorksOSS/whychanged/releases/tag/v10.2.0")
         );
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn msi_marker_selects_the_matching_official_installer_download() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("whychanged.exe");
+        fs::write(&executable, b"fixture").unwrap();
+        let marker = temp.path().join("whychanged.install.json");
+        fs::write(
+            &marker,
+            format!(
+                r#"{{"method":"msi","architecture":"{}"}}"#,
+                MSI_ARCHITECTURE.unwrap()
+            ),
+        )
+        .unwrap();
+
+        let architecture = msi_architecture(&executable).unwrap();
+        assert_eq!(architecture, MSI_ARCHITECTURE.unwrap());
+        let message = msi_notification("v10.2.0", architecture);
+        assert!(message.contains(&format!("v{INSTALLED} → v10.2.0")));
+        assert!(message.contains(&format!("whychanged-v10.2.0-windows-{architecture}.msi")));
+
+        fs::write(marker, r#"{"method":"portable","architecture":"x86_64"}"#).unwrap();
+        assert!(msi_architecture(&executable).is_none());
     }
 
     #[test]

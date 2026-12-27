@@ -1,0 +1,82 @@
+param(
+    [string]$SourcePath = (Join-Path $env:RUNNER_TEMP 'whychanged-wix-source')
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$pin = Get-Content (Join-Path $root 'installer/wix-source.json') -Raw | ConvertFrom-Json
+if (-not (Test-Path -LiteralPath (Join-Path $SourcePath '.git'))) {
+    if (Test-Path -LiteralPath $SourcePath) {
+        Remove-Item -LiteralPath $SourcePath -Recurse -Force
+    }
+    New-Item -ItemType Directory -Force -Path $SourcePath | Out-Null
+    & git init --quiet $SourcePath
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not initialize the pinned WiX source checkout.'
+    }
+    & git -C $SourcePath remote add origin "https://github.com/$($pin.repository).git"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not configure the pinned WiX source repository.'
+    }
+    & git -C $SourcePath fetch --depth 1 origin "+refs/tags/$($pin.tag):refs/tags/$($pin.tag)"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not fetch the pinned WiX source tag.'
+    }
+    & git -C $SourcePath checkout --quiet --detach $pin.commit
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Could not check out the pinned WiX source commit.'
+    }
+}
+$source = (Resolve-Path -LiteralPath $SourcePath).Path
+$revision = (& git -C $source rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $revision -ne $pin.commit) {
+    throw "WiX source checkout does not match pinned commit $($pin.commit)."
+}
+
+$buildCommand = Join-Path $source 'devbuild.cmd'
+if (-not (Test-Path -LiteralPath $buildCommand -PathType Leaf)) {
+    throw 'The pinned WiX source tree is missing its build entry point.'
+}
+
+Push-Location $source
+try {
+    & $buildCommand release
+    if ($LASTEXITCODE -ne 0) {
+        throw "The pinned WiX $($pin.version) source build failed."
+    }
+} finally {
+    Pop-Location
+}
+
+$publishDirectory = Join-Path $source 'build/wix/Release/publish/wix'
+$wixAssembly = Join-Path $publishDirectory 'wix.dll'
+$uiExtension = Join-Path $source 'build/UI.wixext/Release/netstandard2.0/WixToolset.UI.wixext.dll'
+if (-not (Test-Path -LiteralPath $wixAssembly -PathType Leaf) -or
+    -not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
+    throw 'The source build did not produce the WiX CLI and UI extension.'
+}
+
+$toolchainDirectory = Join-Path $env:RUNNER_TEMP 'whychanged-source-built-wix'
+if (Test-Path -LiteralPath $toolchainDirectory) {
+    Remove-Item -LiteralPath $toolchainDirectory -Recurse -Force
+}
+New-Item -ItemType Directory -Force -Path $toolchainDirectory | Out-Null
+Copy-Item -Path (Join-Path $publishDirectory '*') -Destination $toolchainDirectory -Recurse -Force
+Copy-Item -LiteralPath $uiExtension -Destination $toolchainDirectory -Force
+[System.IO.File]::WriteAllText(
+    (Join-Path $toolchainDirectory 'wix-source-revision.txt'),
+    "$($pin.version) $revision`n"
+)
+
+$wixDll = Join-Path $toolchainDirectory 'wix.dll'
+$uiExtension = Join-Path $toolchainDirectory 'WixToolset.UI.wixext.dll'
+$versionOutput = & dotnet $wixDll --version
+if ($LASTEXITCODE -ne 0 -or ($versionOutput | Out-String) -notmatch [regex]::Escape($pin.version)) {
+    throw 'The source-built WiX CLI did not report the pinned version.'
+}
+if (-not (Test-Path -LiteralPath $uiExtension -PathType Leaf)) {
+    throw 'The source-built WiX UI extension was not staged.'
+}
+
+Write-Output "Built WiX $($pin.version) from pinned source commit $revision under the source license."
+Write-Output "Staged CLI at $wixDll and UI extension at $uiExtension."

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import unittest
 import zipfile
 from pathlib import Path
@@ -22,6 +23,12 @@ ARCHIVES = (
     "whychanged-x86_64-unknown-linux-gnu.tar.gz",
     "whychanged-aarch64-unknown-linux-gnu.tar.gz",
     "whychanged-x86_64-pc-windows-msvc.zip",
+)
+with (ROOT / "Cargo.toml").open("rb") as manifest_file:
+    VERSION = tomllib.load(manifest_file)["package"]["version"]
+MSI_ARCHIVES = (
+    f"whychanged-v{VERSION}-windows-x86_64.msi",
+    f"whychanged-v{VERSION}-windows-aarch64.msi",
 )
 
 
@@ -60,6 +67,9 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
             write_checksum(self.directory, name)
         write_zip(self.directory / ARCHIVES[-1])
         write_checksum(self.directory, ARCHIVES[-1])
+        for name in MSI_ARCHIVES:
+            (self.directory / name).write_bytes(b"synthetic MSI fixture")
+            write_checksum(self.directory, name)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -77,7 +87,7 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rejects_an_incomplete_release_asset_set(self) -> None:
-        (self.directory / ARCHIVES[-1]).unlink()
+        (self.directory / MSI_ARCHIVES[-1]).unlink()
 
         result = self.run_verifier()
         self.assertNotEqual(result.returncode, 0)
@@ -108,11 +118,29 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("checksum mismatch", result.stderr)
 
+    def test_rejects_msi_modified_after_checksum_generation(self) -> None:
+        with (self.directory / MSI_ARCHIVES[0]).open("ab") as package:
+            package.write(b"tampered")
+        result = self.run_verifier()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("checksum mismatch", result.stderr)
+
     def test_rejects_private_paths_without_printing_them(self) -> None:
         name = ARCHIVES[-1]
         private_path = b"C:\\" + b"Users\\fixture-account\\Documents"
         write_zip(self.directory / name, private_path)
         write_checksum(self.directory, name)
+        result = self.run_verifier()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("private home path", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
+
+    def test_rejects_private_paths_inside_an_msi(self) -> None:
+        name = MSI_ARCHIVES[0]
+        private_path = b"C:\\" + b"Users\\fixture-account\\Documents"
+        (self.directory / name).write_bytes(b"synthetic MSI fixture " + private_path)
+        write_checksum(self.directory, name)
+
         result = self.run_verifier()
         self.assertEqual(result.returncode, 1)
         self.assertIn("private home path", result.stderr)

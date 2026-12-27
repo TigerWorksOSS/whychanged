@@ -156,9 +156,206 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  wix-toolchain:
+    name: Build pinned WiX source toolchain
+    needs: validate-tag
+    runs-on: windows-2025
+    timeout-minutes: 120
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+      DOTNET_NOLOGO: 1
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
+    permissions:
+      contents: read
+    steps:
+      - name: Check out tagged WhyChanged source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Build WiX from pinned source without the binary release EULA
+        shell: pwsh
+        run: ./scripts/setup_wix.ps1
+
+      - name: Upload source-built WiX toolchain for MSI jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: whychanged-source-built-wix-7.0.1
+          path: ${{ runner.temp }}/whychanged-source-built-wix
+          if-no-files-found: error
+          retention-days: 1
+
+  msi:
+    name: Build and test ${{ matrix.architecture }} MSI
+    needs: [validate-tag, build, wix-toolchain]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - architecture: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      RUSTFLAGS: -C debuginfo=0
+    steps:
+      - name: Check out tagged source and stable history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the locked Rust toolchain target
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install 1.85.0 --profile minimal --target $env:TARGET
+
+      - name: Test MSI update detection and disabled update checks
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo +1.85.0 test --locked --target $env:TARGET --lib msi_marker_selects_the_matching_official_installer_download
+          if ($LASTEXITCODE -ne 0) { throw 'The MSI update-download detection test failed.' }
+          cargo +1.85.0 test --locked --target $env:TARGET --test update update_preferences_persist_without_project_or_network
+          if ($LASTEXITCODE -ne 0) { throw 'The disabled update check test failed.' }
+
+      - name: Download source-built WiX Toolset
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: whychanged-source-built-wix-7.0.1
+          path: ${{ runner.temp }}/whychanged-source-built-wix
+
+      - name: Set the source-built WiX CLI and UI extension paths
+        shell: pwsh
+        run: |
+          $toolchain = Join-Path $env:RUNNER_TEMP 'whychanged-source-built-wix'
+          "WHICHANGED_WIX_DLL=$(Join-Path $toolchain 'wix.dll')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "WHICHANGED_WIX_UI_EXTENSION=$(Join-Path $toolchain 'WixToolset.UI.wixext.dll')" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Download the already-built x64 Windows binary
+        if: matrix.architecture == 'x64'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: whychanged-x86_64-pc-windows-msvc
+          path: ${{ runner.temp }}/windows-x64-release
+
+      - name: Stage the x64 Windows binary
+        if: matrix.architecture == 'x64'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'windows-x64-release/whychanged-x86_64-pc-windows-msvc.zip'
+          $stage = Join-Path $env:RUNNER_TEMP 'windows-x64-binary'
+          Expand-Archive -LiteralPath $archive -DestinationPath $stage
+          $binary = Join-Path $stage 'whychanged.exe'
+          if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'The x64 release archive did not contain whychanged.exe.' }
+          "CURRENT_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the Windows ARM64 binary
+        if: matrix.architecture == 'arm64'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo +1.85.0 build --locked --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'The Windows ARM64 release binary did not build.' }
+          $binary = Join-Path $env:RUNNER_TEMP 'whychanged-current.exe'
+          Copy-Item "target/$env:TARGET/release/whychanged.exe" $binary
+          "CURRENT_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Read the authoritative package version
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Cargo.toml -Raw
+          $match = [regex]::Match($manifest, '(?m)^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$')
+          if (-not $match.Success) { throw 'Cargo.toml does not have a stable three-part version.' }
+          "CURRENT_VERSION=$($match.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build the controlled previous stable binary
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $oldRoot = Join-Path $env:RUNNER_TEMP 'whychanged-v0.1.1'
+          git worktree add --detach $oldRoot v0.1.1
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the controlled previous stable version.' }
+          $oldTargetDir = Join-Path $env:RUNNER_TEMP 'whychanged-old-target'
+          $env:CARGO_TARGET_DIR = $oldTargetDir
+          cargo +1.85.0 build --locked --release --manifest-path (Join-Path $oldRoot 'Cargo.toml') --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'The controlled previous Windows binary did not build.' }
+          $oldBinary = Join-Path $env:RUNNER_TEMP 'whychanged-previous.exe'
+          Copy-Item (Join-Path $oldTargetDir "$($env:TARGET)/release/whychanged.exe") $oldBinary
+          "PREVIOUS_BINARY=$oldBinary" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Build current and previous MSI packages
+        shell: pwsh
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = Join-Path $env:RUNNER_TEMP 'msi'
+          $releaseOutput = Join-Path $output 'release'
+          $testOutput = Join-Path $output 'test-fixtures'
+          New-Item -ItemType Directory -Force -Path $releaseOutput, $testOutput | Out-Null
+          $currentMsi = Join-Path $releaseOutput "whychanged-v$env:CURRENT_VERSION-windows-$env:ARCHITECTURE.msi"
+          ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $currentMsi
+          $sameVersionMsi = Join-Path $testOutput "whychanged-v$env:CURRENT_VERSION-same-version-test-windows-$env:ARCHITECTURE.msi"
+          ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $sameVersionMsi -Version $env:CURRENT_VERSION
+          $previousMsi = Join-Path $testOutput "whychanged-v0.1.1-windows-$env:ARCHITECTURE.msi"
+          ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:PREVIOUS_BINARY -OutputPath $previousMsi -Version '0.1.1'
+          $failedMsi = Join-Path $testOutput "whychanged-v0.1.2-failed-upgrade-test-windows-$env:ARCHITECTURE.msi"
+          ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:PREVIOUS_BINARY -OutputPath $failedMsi -Version '0.1.2' -InjectUpgradeFailure
+          "CURRENT_MSI=$currentMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "SAME_VERSION_MSI=$sameVersionMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "PREVIOUS_MSI=$previousMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "FAILED_UPGRADE_MSI=$failedMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Validate installer metadata and architecture
+        shell: pwsh
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: |
+          ./scripts/verify_msi.ps1 -MsiPath $env:CURRENT_MSI -Version $env:CURRENT_VERSION -Architecture $env:ARCHITECTURE
+          ./scripts/verify_msi.ps1 -MsiPath $env:SAME_VERSION_MSI -Version $env:CURRENT_VERSION -Architecture $env:ARCHITECTURE
+          ./scripts/verify_msi.ps1 -MsiPath $env:PREVIOUS_MSI -Version '0.1.1' -Architecture $env:ARCHITECTURE
+          ./scripts/verify_msi.ps1 -MsiPath $env:FAILED_UPGRADE_MSI -Version '0.1.2' -Architecture $env:ARCHITECTURE
+
+      - name: Test MSI installation, upgrade, downgrade, repair, and uninstall
+        shell: pwsh
+        env:
+          ARCHITECTURE: ${{ matrix.architecture }}
+        run: ./tests/windows/test_msi_lifecycle.ps1 -Architecture $env:ARCHITECTURE -CurrentMsi $env:CURRENT_MSI -PreviousMsi $env:PREVIOUS_MSI -FailedUpgradeMsi $env:FAILED_UPGRADE_MSI -SameVersionMsi $env:SAME_VERSION_MSI -CurrentVersion $env:CURRENT_VERSION -PreviousVersion '0.1.1'
+
+      - name: Generate MSI SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -LiteralPath $env:CURRENT_MSI -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $env:CURRENT_MSI)" | Set-Content -LiteralPath "$env:CURRENT_MSI.sha256" -Encoding ascii
+
+      - name: Upload verified MSI and checksum
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: whychanged-windows-${{ matrix.architecture }}-msi
+          path: |
+            ${{ runner.temp }}/msi/release/whychanged-v*.msi
+            ${{ runner.temp }}/msi/release/whychanged-v*.msi.sha256
+          if-no-files-found: error
+          retention-days: 1
+
   publish:
     name: Publish GitHub release
-    needs: [build, test, package]
+    needs: [build, msi, test, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
