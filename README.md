@@ -22,9 +22,66 @@ environment.
 
 ## Installation
 
-### Windows x64 with Scoop
+### Windows MSI (recommended)
 
-In PowerShell with Scoop and Git installed:
+Download the MSI for your processor from the
+[latest WhyChanged release](https://github.com/TigerWorksOSS/whychanged/releases/latest):
+
+- `whychanged-vVERSION-windows-x86_64.msi` for Windows x64.
+- `whychanged-vVERSION-windows-aarch64.msi` for Windows ARM64.
+
+Run the MSI and follow the Windows Installer wizard. The default location is
+`C:\Program Files\WhyChanged\`. The installer adds WhyChanged to the system
+`PATH` by default; use **Custom Setup** to turn that feature off. Open a new
+terminal after installation and check it with:
+
+```powershell
+whychanged --version
+```
+
+To upgrade, download and run the newer MSI for the same architecture. Windows
+Installer replaces the previous version and carries over the install folder and
+PATH feature choice. To uninstall interactively, use **Settings → Apps →
+Installed apps → WhyChanged**.
+
+For silent installation or uninstallation, open PowerShell as an administrator.
+Replace `VERSION` and `ARCH` with the release version and matching package
+architecture (`x86_64` or `aarch64`):
+
+```powershell
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart
+```
+
+```powershell
+$productCode = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+  Where-Object DisplayName -eq 'WhyChanged').PSChildName
+msiexec.exe /x $productCode /qn /norestart
+```
+
+The silent install command can select a custom folder and omit PATH integration:
+
+```powershell
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart `
+  APPLICATIONFOLDER='D:\Tools\WhyChanged' ADDLOCAL=MainFeature
+```
+
+The installer stores the executable under Program Files and leaves all user
+configuration, update preferences, SQLite history, snapshots, and shell-related
+project files in the existing per-user data locations. Uninstall removes the
+installer-managed files and its exact PATH entry while preserving user data.
+The MSI does not configure shell tracking or launch WhyChanged after setup.
+
+Initial MSI packages are unsigned. Windows SmartScreen may show a publisher
+warning; confirm the package came from the official WhyChanged GitHub release
+and check its published SHA-256 file. Report installation problems at
+[GitHub Issues](https://github.com/TigerWorksOSS/whychanged/issues).
+See the [Windows MSI installation guide](docs/windows-installation.md) for
+architecture migration, version mapping, data preservation, and release checks.
+
+### Windows portable ZIP
+
+Windows users can also install or update the portable x64 ZIP manually. Scoop
+remains available for existing users:
 
 ```powershell
 scoop bucket add tigerworksoss https://github.com/TigerWorksOSS/scoop-bucket
@@ -32,14 +89,14 @@ scoop install tigerworksoss/whychanged
 whychanged --version
 ```
 
-To upgrade:
+To upgrade an existing Scoop installation:
 
 ```powershell
 scoop update
 scoop update whychanged
 ```
 
-To uninstall:
+To uninstall an existing Scoop installation:
 
 ```powershell
 scoop uninstall whychanged
@@ -59,8 +116,9 @@ whychanged --version
 The tap installs a prebuilt binary for Apple Silicon or Intel macOS, or ARM64 or
 x86-64 Linux with glibc 2.39 or newer. For manual installation, download the
 matching archive and its SHA-256 file, extract the executable, and place it on
-your `PATH`. Windows x86-64 has a ZIP archive. Windows batch-file argument
-handling remains outside the verified usage described here.
+your `PATH`. Windows x86-64 retains a ZIP archive alongside the recommended
+MSI. Windows batch-file argument handling remains outside the verified usage
+described here.
 See the [latest release](https://github.com/TigerWorksOSS/whychanged/releases/latest)
 and [artifact list](docs/releasing.md).
 
@@ -105,10 +163,12 @@ report the result each time and respect GitHub's rate limits.
 
 Update checks request the official repository's latest stable release over
 HTTPS. GitHub receives ordinary request metadata such as your IP address.
-WhyChanged sends no credentials, telemetry, or project data. Upgrade with
-`brew upgrade whychanged`, `cargo install whychanged --locked`, or by replacing
-a standalone executable with the matching verified release archive. WhyChanged
-never downloads or installs an update automatically.
+WhyChanged sends no credentials, telemetry, or project data. MSI installations
+are directed to download and run the matching architecture's newer MSI. Other
+installations retain their existing upgrade guidance, including
+`brew upgrade whychanged`, `cargo install whychanged --locked`, or replacing a
+standalone executable with the matching verified release archive. WhyChanged
+never downloads, opens a browser, or installs an update automatically.
 
 ## Quick start
 

@@ -26,13 +26,21 @@ workflow run and each distribution before announcing availability.
    intended `MAJOR.MINOR.PATCH` version, review release notes, and merge the
    preparation PR to `main`. Do not tag a commit that is not on `main`.
 2. **Check the release gates.** The tag workflow validates the exact `vX.Y.Z`
-   tag against `Cargo.toml`, then runs formatting, Clippy, tests on Linux,
-   macOS, and Windows, and a locked crates.io package dry-run. It builds five
-   supported platform archives and checks archive contents and SHA-256 files
-   before creating a GitHub Release. The archive check scans member data and
-   archive metadata for private home paths. Inspect every job in the run and
-   review any new asset filenames, archive contents, and embedded metadata
-   before publishing. Use CI-built archives and synthetic examples.
+   tag against `Cargo.toml`, including Windows Installer's three-field version
+   limits, then runs formatting, Clippy, tests on Linux, macOS, and Windows,
+   and a locked crates.io package dry-run. It builds five supported platform
+   archives and x64 plus ARM64 MSI packages. MSI jobs run silent lifecycle tests
+   on native Windows x64 and ARM64 runners before publication. WiX 6.0.2 is
+   built from the pinned upstream source commit under its Microsoft Reciprocal
+   License. Its published agreement explicitly allows self-compiled binaries
+   without the agreement; the workflow does not install WiX's binary release
+   or accept an EULA. The upstream security support window ends 2027-02-05.
+   Archive contents
+   and every SHA-256 file are checked before creating a GitHub Release. The
+   archive check scans member data and archive metadata for private home paths.
+   Inspect every job and review artifact names, archive contents, MSI metadata,
+   and embedded metadata before publishing. Use CI-built packages and synthetic
+   examples.
 3. **Create and push the stable tag** from the merged commit:
 
    ```sh
@@ -45,8 +53,9 @@ workflow run and each distribution before announcing availability.
    not version-update mechanisms; never move a published tag to replace a
    release.
 4. **Check GitHub Release assets.** Confirm the release is published and has
-   all five archives plus their adjacent `.sha256` files. GitHub generates
-   release notes. These checksums are not signed attestations.
+   all five archives and both MSI packages, each with an adjacent `.sha256`
+   file. GitHub generates release notes. These checksums are not signed
+   attestations.
 5. **Approve crates.io publication.** After the GitHub Release succeeds, the
    `publish-crate` job waits at the `crates-io` environment. A different
    authorized environment reviewer approves it. The job checks that the
@@ -68,6 +77,8 @@ workflow run and each distribution before announcing availability.
 - **Scoop:** `TigerWorksOSS/scoop-bucket` checks the latest stable release
   daily at 06:23 UTC and can be run manually. It verifies the Windows ZIP
   checksum and executable architecture, then opens a manifest PR when newer.
+  The MSI is the recommended Windows install for ordinary users; the ZIP stays
+  available for portable installs and Scoop.
   Approve automation PR workflows if GitHub asks, inspect the manifest and
   checks, then obtain a separate review before merge. GitHub Actions must be
   allowed to create and approve PRs at both organization and repository level.

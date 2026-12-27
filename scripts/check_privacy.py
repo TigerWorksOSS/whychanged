@@ -34,8 +34,16 @@ def has_private_home_path(data: bytes, *, allow_runner: bool = False) -> bool:
     accounts = EXAMPLE_ACCOUNTS
     if allow_runner:
         accounts = accounts | {b"runner", b"runneradmin"}
-    return bool(MACHINE_PATH.search(data)) or any(
-        match[1].lower() not in accounts for match in HOME_PATH.finditer(data)
+    variants = [data]
+    for encoding in ("utf-16-le", "utf-16-be"):
+        variants.extend(
+            data[offset:].decode(encoding, errors="ignore").encode("utf-8")
+            for offset in (0, 1)
+        )
+    return any(
+        MACHINE_PATH.search(content)
+        or any(match[1].lower() not in accounts for match in HOME_PATH.finditer(content))
+        for content in variants
     )
 
 

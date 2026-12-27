@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package
+      Name="WhyChanged"
+      Manufacturer="TigerWorksOSS"
+      Version="$(var.ProductVersion)"
+      ProductCode="*"
+      UpgradeCode="$(var.UpgradeCode)"
+      Scope="perMachine"
+      InstallerVersion="500"
+      Language="1033">
+
+    <MediaTemplate EmbedCab="yes" />
+
+    <MajorUpgrade
+        AllowSameVersionUpgrades="yes"
+        MigrateFeatures="yes"
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of WhyChanged is already installed. Remove it before installing an older version." />
+
+    <?if $(var.InjectUpgradeFailure) = true ?>
+      <CustomAction Id="FailUpgradeForLifecycleTest" Error="Controlled lifecycle test failure after removing the previous product." />
+      <InstallExecuteSequence>
+        <Custom Action="FailUpgradeForLifecycleTest" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />
+      </InstallExecuteSequence>
+    <?endif?>
+
+    <SummaryInformation Description="WhyChanged command-line change diagnostics" />
+
+    <Property Id="ApplicationFolderName" Value="WhyChanged" />
+    <Property Id="WIXUI_INSTALLDIR" Value="APPLICATIONFOLDER" />
+    <Property Id="APPLICATIONFOLDER" Secure="yes">
+      <RegistrySearch
+          Root="HKLM"
+          Key="Software\TigerWorksOSS\WhyChanged\Installer"
+          Name="InstallLocation"
+          Type="raw"
+          Bitness="always64" />
+    </Property>
+    <Property Id="PREVIOUSARCHITECTURE">
+      <RegistrySearch
+          Root="HKLM"
+          Key="Software\TigerWorksOSS\WhyChanged\Installer"
+          Name="Architecture"
+          Type="raw"
+          Bitness="always64" />
+    </Property>
+    <Launch
+        Condition="NOT PREVIOUSARCHITECTURE OR PREVIOUSARCHITECTURE = &quot;$(var.MsiArchitecture)&quot;"
+        Message="WhyChanged is already installed for a different processor architecture. Uninstall that version first; user data is preserved." />
+
+    <Property Id="ARPCOMMENTS" Value="WhyChanged command-line change diagnostics" />
+    <Property Id="ARPURLINFOABOUT" Value="https://whychanged.vercel.app" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/TigerWorksOSS/whychanged/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/TigerWorksOSS/whychanged/releases/latest" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />
+    <Property Id="ARPPRODUCTICON" Value="WhyChangedIcon" />
+
+    <Icon Id="WhyChangedIcon" SourceFile="$(var.IconPath)" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="WhyChanged">
+        <Component Id="ApplicationFiles" Guid="$(var.ApplicationComponentGuid)">
+          <File Id="WhyChangedExecutable" Source="$(var.BinaryPath)" Name="whychanged.exe" KeyPath="yes" />
+          <File Id="WhyChangedLicense" Source="$(var.LicensePath)" Name="LICENSE" />
+          <File Id="WhyChangedReadme" Source="$(var.ReadmePath)" Name="README.md" />
+          <File
+              Id="WhyChangedInstallerMarker"
+              Source="$(var.MarkerPath)"
+              Name="whychanged.install.json" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Component Id="InstallerMetadata" Directory="APPLICATIONFOLDER" Guid="$(var.MetadataComponentGuid)">
+      <RegistryValue
+          Root="HKLM"
+          Key="Software\TigerWorksOSS\WhyChanged\Installer"
+          Name="InstallLocation"
+          Type="string"
+          Value="[APPLICATIONFOLDER]"
+          KeyPath="yes" />
+      <RegistryValue
+          Root="HKLM"
+          Key="Software\TigerWorksOSS\WhyChanged\Installer"
+          Name="Architecture"
+          Type="string"
+          Value="$(var.MsiArchitecture)" />
+      <RegistryValue
+          Root="HKLM"
+          Key="Software\TigerWorksOSS\WhyChanged\Installer"
+          Name="InstallMethod"
+          Type="string"
+          Value="msi" />
+    </Component>
+
+    <Component Id="PathEnvironment" Directory="APPLICATIONFOLDER" Guid="$(var.PathComponentGuid)">
+      <Environment
+          Id="WhyChangedPath"
+          Name="PATH"
+          Action="set"
+          Part="last"
+          System="yes"
+          Value="[APPLICATIONFOLDER]" />
+    </Component>
+
+    <Feature Id="MainFeature" Title="WhyChanged" Description="Install the WhyChanged command-line application." Level="1" AllowAdvertise="no" AllowAbsent="no" ConfigurableDirectory="APPLICATIONFOLDER">
+      <ComponentRef Id="ApplicationFiles" />
+      <ComponentRef Id="InstallerMetadata" />
+    </Feature>
+    <Feature Id="PathIntegration" Title="Add WhyChanged to PATH" Description="Add the installation directory to the system PATH so new terminals can run whychanged." Level="1" AllowAdvertise="no">
+      <ComponentRef Id="PathEnvironment" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_Mondo" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.WixLicensePath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogPath)" />
+  </Package>
+</Wix>

@@ -27,6 +27,12 @@ def validate_release_tag(tag: str, manifest_path: Path) -> str:
     tag_version = tag[1:]
     if tag_version != version:
         raise ValueError(f"tag version {tag_version} does not match Cargo.toml version {version}")
+    major, minor, patch = (int(part) for part in tag_version.split("."))
+    if major > 255 or minor > 255 or patch > 65535:
+        raise ValueError(
+            "version cannot be represented as an MSI ProductVersion; "
+            "MSI requires major and minor <= 255 and patch <= 65535"
+        )
     return version
 
 

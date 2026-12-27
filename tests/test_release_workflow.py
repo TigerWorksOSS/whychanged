@@ -44,6 +44,17 @@ class ReleaseTagValidationTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not match Cargo.toml", result.stderr)
 
+    def test_msi_version_range_is_accepted_at_its_boundaries(self) -> None:
+        result = self.validate("v255.255.65535", "255.255.65535")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_versions_outside_the_msi_range_are_rejected(self) -> None:
+        for version in ("256.0.0", "0.256.0", "0.0.65536"):
+            with self.subTest(version=version):
+                result = self.validate(f"v{version}", version)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("cannot be represented as an MSI ProductVersion", result.stderr)
+
 
 class ReleaseWorkflowGateTests(unittest.TestCase):
     @classmethod
@@ -115,6 +126,13 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertLess(missing_script_check, verifier)
         self.assertIn("persist-credentials: false", self.publish_job)
 
+    def test_publish_downloads_release_groups_without_the_wix_toolchain(self) -> None:
+        self.assertIn("pattern: 'whychanged-*-apple-darwin'", self.publish_job)
+        self.assertIn("pattern: 'whychanged-*-unknown-linux-gnu'", self.publish_job)
+        self.assertIn("name: whychanged-x86_64-pc-windows-msvc", self.publish_job)
+        self.assertIn("pattern: 'whychanged-windows-*-msi'", self.publish_job)
+        self.assertNotIn("whychanged-source-built-wix-6.0.2", self.publish_job)
+
     def test_missing_verifier_script_fails_before_verification_output(self) -> None:
         result, output = self.run_verify_step(None)
         self.assertNotEqual(result.returncode, 0)
@@ -133,6 +151,82 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("permissions:\n  contents: read", self.workflow)
         self.assertNotIn("contents: write", build_job)
         self.assertIn("permissions:\n      contents: write", self.publish_job)
+
+    def test_release_publication_waits_for_both_msi_architectures_and_lifecycle_tests(self) -> None:
+        self.assertIn("needs: [build, msi, test, package]", self.workflow)
+        msi_job = self.workflow.split("  msi:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertIn("architecture: x64", msi_job)
+        self.assertIn("architecture: arm64", msi_job)
+        self.assertIn("artifact_architecture: x86_64", msi_job)
+        self.assertIn("artifact_architecture: aarch64", msi_job)
+        self.assertIn("windows-11-arm", msi_job)
+        self.assertIn("tests/windows/test_msi_lifecycle.ps1", msi_job)
+        self.assertIn("scripts/verify_msi.ps1", msi_job)
+        self.assertIn("msi_marker_selects_the_matching_official_installer_download", msi_job)
+        self.assertIn("update_preferences_persist_without_project_or_network", msi_job)
+        self.assertIn("same-version-test", msi_job)
+        self.assertIn("SameVersionMsi", msi_job)
+        self.assertIn("actions/upload-artifact@", msi_job)
+
+    def test_msi_workflow_builds_the_pinned_wix_source_without_accepting_its_binary_eula(self) -> None:
+        msi_job = self.workflow.split("  msi:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        toolchain_job = self.workflow.split("  wix-toolchain:\n", 1)[1].split("\n  msi:\n", 1)[0]
+        setup_script = (ROOT / "scripts" / "setup_wix.ps1").read_text(encoding="utf-8")
+        source_pin = json.loads((ROOT / "installer" / "wix-source.json").read_text(encoding="utf-8"))
+
+        self.assertIn("needs: [validate-tag, build, wix-toolchain]", self.workflow)
+        self.assertIn("runs-on: windows-2022", toolchain_job)
+        self.assertIn("scripts/setup_wix.ps1", toolchain_job)
+        self.assertIn("source-built-wix-6.0.2", toolchain_job)
+        self.assertEqual(source_pin["version"], "6.0.2")
+        self.assertEqual(source_pin["tag"], "v6.0.2")
+        self.assertEqual(source_pin["license"], "Microsoft Reciprocal License (MS-RL)")
+        self.assertEqual(source_pin["buildSdk"], "9.0.317")
+        self.assertEqual(source_pin["sourceLinkVersion"], "10.0.111")
+        self.assertEqual(source_pin["nugetClientVersion"], "6.12.5")
+        self.assertEqual(source_pin["runtimeSdk"], "6.0.428")
+        self.assertIn(
+            "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+            toolchain_job,
+        )
+        self.assertIn("dotnet-version: |\n            6.0.428\n            9.0.317", toolchain_job)
+        self.assertRegex(source_pin["commit"], r"^[0-9a-f]{40}$")
+        self.assertIn("installer/wix-source.json", setup_script)
+        self.assertIn("$pin.commit", setup_script)
+        self.assertIn("global.json.pp", setup_script)
+        self.assertIn("Directory.Packages.props.pp", setup_script)
+        self.assertIn("$pin.sourceLinkVersion", setup_script)
+        self.assertIn("$pin.nugetClientVersion", setup_script)
+        self.assertIn("$pin.buildSdk", setup_script)
+        self.assertIn("git -C $source restore --worktree -- $patchTargets", setup_script)
+        self.assertIn("$env:CheckEolTargetFramework = 'false'", setup_script)
+        self.assertNotIn("DOTNET_MSBUILD_SDK_RESOLVER", setup_script)
+        self.assertIn("devbuild.cmd", setup_script)
+        self.assertIn("& $buildCommand release", setup_script)
+        self.assertNotIn("-acceptEula", setup_script)
+        self.assertNotIn("dotnet tool install", setup_script)
+        self.assertIn("source-built-wix-6.0.2", msi_job)
+        self.assertIn("dotnet-version: 6.0.428", msi_job)
+        self.assertIn("dotnet_architecture: arm64", msi_job)
+        self.assertIn("scripts/build_msi.ps1", msi_job)
+
+    def test_msi_package_uses_wix_6_feature_and_install_location_syntax(self) -> None:
+        package = (ROOT / "installer" / "Package.wxs").read_text(encoding="utf-8")
+
+        self.assertIn('AllowAbsent="no" ConfigurableDirectory="APPLICATIONFOLDER"', package)
+        self.assertNotIn(' Absent="', package)
+        self.assertIn(
+            '<SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" />',
+            package,
+        )
+        self.assertIn(
+            '<CustomAction Id="FailUpgradeForLifecycleTest" Error="Controlled lifecycle test failure after removing the previous product." />',
+            package,
+        )
+        self.assertIn(
+            '<Custom Action="FailUpgradeForLifecycleTest" After="RemoveExistingProducts" Condition="WIX_UPGRADE_DETECTED" />',
+            package,
+        )
 
     def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
         result, output = self.run_verify_step("raise SystemExit(1)\n")

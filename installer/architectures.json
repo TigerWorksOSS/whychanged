@@ -1,0 +1,18 @@
+{
+  "x64": {
+    "artifactArch": "x86_64",
+    "cargoTarget": "x86_64-pc-windows-msvc",
+    "upgradeCode": "b9fc78ed-d8a5-510d-9749-e57f8e86ce70",
+    "applicationComponentGuid": "d266b3ae-c897-5537-8469-e383a110b246",
+    "metadataComponentGuid": "102caeb3-5859-5023-bcba-49602b11ec36",
+    "pathComponentGuid": "e03e7890-2b8b-5fa0-aaa0-96dfa4a49a71"
+  },
+  "arm64": {
+    "artifactArch": "aarch64",
+    "cargoTarget": "aarch64-pc-windows-msvc",
+    "upgradeCode": "9ee2c7d7-f028-50c9-97e8-25ceb0f4d4a0",
+    "applicationComponentGuid": "1a893d00-2c86-57a2-8032-6954e6ed0dcf",
+    "metadataComponentGuid": "8a67717b-27f0-56cb-bf94-619e2497e035",
+    "pathComponentGuid": "28e227a2-5519-58d7-8592-a421fcda8007"
+  }
+}
