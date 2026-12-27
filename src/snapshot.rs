@@ -362,10 +362,12 @@ fn fingerprint_open_file(mut file: File, key: &[u8; 32], limit: u64) -> Option<S
     let mut buffer = [0u8; 16 * 1024];
     let mut total = 0u64;
     loop {
-        let read = file.read(&mut buffer).ok()?;
-        if read == 0 {
-            break;
-        }
+        let read = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         total = total.saturating_add(read as u64);
         if total > limit {
             return None;
