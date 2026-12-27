@@ -198,6 +198,7 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("$pin.sourceLinkVersion", setup_script)
         self.assertIn("$pin.nugetClientVersion", setup_script)
         self.assertIn("$pin.buildSdk", setup_script)
+        self.assertIn("-warnNotAsError:NETSDK1138", setup_script)
         self.assertNotIn("DOTNET_MSBUILD_SDK_RESOLVER", setup_script)
         self.assertIn("devbuild.cmd", setup_script)
         self.assertIn("& $buildCommand release", setup_script)

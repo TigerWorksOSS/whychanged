@@ -101,6 +101,28 @@ foreach ($packageId in @('NuGet.Credentials', 'NuGet.Protocol', 'NuGet.Versionin
     [System.Text.UTF8Encoding]::new($false)
 )
 
+# WiX 6.0.2 still builds its CLI for net6.0. The pinned .NET 9 SDK reports
+# NETSDK1138 for that legacy target, and WiX treats every warning as an error.
+# Keep that one SDK lifecycle notice non-fatal while retaining the source
+# build's warnings-as-errors behavior for all other diagnostics.
+$wixBuildScript = Join-Path $source 'src/wix/wix.cmd'
+if (-not (Test-Path -LiteralPath $wixBuildScript -PathType Leaf)) {
+    throw 'The pinned WiX source tree is missing its CLI build script.'
+}
+$wixBuildScriptText = [System.IO.File]::ReadAllText($wixBuildScript)
+$strictWarningSwitch = '-warnaserror'
+$warningOverride = '-warnaserror -warnNotAsError:NETSDK1138'
+$strictWarningCount = [regex]::Matches($wixBuildScriptText, [regex]::Escape($strictWarningSwitch)).Count
+if ($strictWarningCount -eq 0) {
+    throw 'Could not find WiX CLI warnings-as-errors switches to scope the SDK warning override.'
+}
+$wixBuildScriptText = $wixBuildScriptText.Replace($strictWarningSwitch, $warningOverride)
+[System.IO.File]::WriteAllText(
+    $wixBuildScript,
+    $wixBuildScriptText,
+    [System.Text.UTF8Encoding]::new($false)
+)
+
 $buildCommand = Join-Path $source 'devbuild.cmd'
 if (-not (Test-Path -LiteralPath $buildCommand -PathType Leaf)) {
     throw 'The pinned WiX source tree is missing its build entry point.'
