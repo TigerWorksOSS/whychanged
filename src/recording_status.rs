@@ -64,7 +64,6 @@ fn write(data_dir: &Path, status: RecordingStatus) -> Result<()> {
     serde_json::to_writer(&mut temp, &status)?;
     temp.as_file().sync_all()?;
     temp.persist(&path).map_err(|error| error.error)?;
-    crate::platform::secure_file(&path)?;
     Ok(())
 }
 

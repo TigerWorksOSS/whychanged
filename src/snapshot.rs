@@ -276,39 +276,49 @@ fn capture_with_child_signal_mask(
 ) -> SnapshotState {
     let inputs = SnapshotInputs::load(&project.root);
     let files = file_fingerprints(&project.root, key, &inputs.files);
-    let relevant = relevant_runtimes(&project.root, &files);
+    let has_git = crate::project::has_git_metadata(&project.root);
+    let relevant = relevant_runtimes_with_git(has_git, &files);
     let environment = privacy::selected_env_fingerprints_with_inputs(key, &inputs.environment);
     let path = capture_path(std::env::var_os("PATH").as_deref(), key);
-    let configured = configured_diagnostics(&project.root);
-    let (runtimes, runtime_diagnostics, git) = std::thread::scope(|scope| {
+    let configured = if files.contains_key(DIAGNOSTIC_CONFIG) {
+        configured_diagnostics(&project.root)
+    } else {
+        BTreeSet::new()
+    };
+    let (runtimes, runtime_diagnostics, git) = thread::scope(|scope| {
         let runtime_mask = child_signal_mask;
         let git_mask = child_signal_mask;
         let runtime_probes =
             scope.spawn(move || probe_runtimes_with_mask(&relevant, key, runtime_mask));
-        let diagnostics = scope.spawn(move || {
-            std::thread::scope(|scope| {
-                configured
-                    .into_iter()
-                    .map(|probe| {
-                        (
-                            probe,
-                            scope.spawn(move || probe_diagnostic(probe, runtime_mask)),
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .map(|(probe, handle)| {
-                        (probe, handle.join().unwrap_or(DiagnosticResult::Incomplete))
-                    })
-                    .collect()
+        let diagnostics = (!configured.is_empty()).then(|| {
+            scope.spawn(move || {
+                thread::scope(|scope| {
+                    configured
+                        .into_iter()
+                        .map(|probe| {
+                            (
+                                probe,
+                                scope.spawn(move || probe_diagnostic(probe, runtime_mask)),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|(probe, handle)| {
+                            (probe, handle.join().unwrap_or(DiagnosticResult::Incomplete))
+                        })
+                        .collect()
+                })
             })
         });
         let root = project.root.as_path();
-        let git_probe = scope.spawn(move || git_state_with_mask(root, key, git_mask));
+        let git_probe =
+            has_git.then(|| scope.spawn(move || git_state_with_mask(root, key, git_mask)));
         (
             runtime_probes.join().unwrap_or_default(),
-            diagnostics.join().unwrap_or_default(),
-            git_probe.join().ok().flatten(),
+            diagnostics
+                .and_then(|handle| handle.join().ok())
+                .unwrap_or_default(),
+            git_probe.and_then(|handle| handle.join().ok().flatten()),
         )
     });
     SnapshotState {
@@ -343,33 +353,86 @@ fn read_project_file(root: &Path, relative: &Path, limit: u64) -> Option<Vec<u8>
     (bytes.len() as u64 <= limit).then_some(bytes)
 }
 
+fn fingerprint_open_file(mut file: File, key: &[u8; 32], limit: u64) -> Option<String> {
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > limit {
+        return None;
+    }
+    let mut hasher = blake3::Hasher::new_keyed(key);
+    let mut buffer = [0u8; 16 * 1024];
+    let mut total = 0u64;
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        total = total.saturating_add(read as u64);
+        if total > limit {
+            return None;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Some(hasher.finalize().to_hex().to_string())
+}
+
 fn file_fingerprints(
     root: &Path,
     key: &[u8; 32],
     additional: &[String],
 ) -> BTreeMap<String, String> {
-    CONFIG_FILES
-        .iter()
-        .copied()
-        .chain(additional.iter().map(String::as_str))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|name| {
-            let limit = if name == DIAGNOSTIC_CONFIG {
-                MAX_DIAGNOSTIC_CONFIG_BYTES
-            } else {
-                MAX_CONFIG_BYTES
-            };
-            let bytes = read_project_file(root, Path::new(name), limit)?;
-            Some((name.to_owned(), privacy::fingerprint(key, &bytes)))
-        })
-        .collect()
+    let mut result = BTreeMap::new();
+    #[cfg(unix)]
+    let Ok(root_dir) = open_root_dir(root) else {
+        return result;
+    };
+    #[cfg(windows)]
+    let mut directory_names = BTreeMap::new();
+    #[cfg(windows)]
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut fingerprint_one = |name: &str| -> Option<String> {
+        let limit = if name == DIAGNOSTIC_CONFIG {
+            MAX_DIAGNOSTIC_CONFIG_BYTES
+        } else {
+            MAX_CONFIG_BYTES
+        };
+        #[cfg(unix)]
+        let file = open_relative_without_following_symlinks(&root_dir, Path::new(name)).ok()?;
+        #[cfg(windows)]
+        let file = open_windows_project_file(root, Path::new(name), &mut directory_names, deadline)
+            .ok()?;
+        fingerprint_open_file(file, key, limit)
+    };
+
+    for &name in CONFIG_FILES {
+        if let Some(digest) = fingerprint_one(name) {
+            result.insert(name.to_owned(), digest);
+        }
+    }
+    for name in additional {
+        if CONFIG_FILES.contains(&name.as_str()) || result.contains_key(name.as_str()) {
+            continue;
+        }
+        if let Some(digest) = fingerprint_one(name) {
+            result.insert(name.clone(), digest);
+        }
+    }
+    result
 }
 
+#[cfg(test)]
 fn relevant_runtimes(root: &Path, files: &BTreeMap<String, String>) -> Vec<&'static str> {
+    relevant_runtimes_with_git(crate::project::has_git_metadata(root), files)
+}
+
+fn relevant_runtimes_with_git(
+    has_git: bool,
+    files: &BTreeMap<String, String>,
+) -> Vec<&'static str> {
     let has = |names: &[&str]| names.iter().any(|name| files.contains_key(*name));
     let mut relevant = Vec::new();
-    if crate::project::has_git_metadata(root) {
+    if has_git {
         relevant.push("git");
     }
     if has(&["Cargo.toml", "rust-toolchain.toml", "rust-toolchain"]) {
@@ -661,23 +724,35 @@ fn resolve_executable(name: &str, direct_only: bool) -> Option<(PathBuf, usize, 
         .split(';')
         .map(str::to_owned)
         .collect();
-    #[cfg(not(windows))]
-    let suffixes = vec![String::new()];
     for (index, directory) in std::env::split_paths(&path).enumerate() {
         let search_directory = if directory.as_os_str().is_empty() {
             Path::new(".")
         } else {
             &directory
         };
+        #[cfg(windows)]
         for suffix in &suffixes {
             if direct_only && Instant::now() >= deadline {
                 return None;
             }
-            #[cfg(windows)]
             if direct_only && !suffix.eq_ignore_ascii_case(".exe") {
                 continue;
             }
             let candidate = search_directory.join(format!("{name}{suffix}"));
+            let Ok(metadata) = candidate.metadata() else {
+                continue;
+            };
+            if !metadata.is_file() {
+                continue;
+            }
+            return Some((candidate, index, directory));
+        }
+        #[cfg(not(windows))]
+        {
+            if direct_only && Instant::now() >= deadline {
+                return None;
+            }
+            let candidate = search_directory.join(name);
             let Ok(metadata) = candidate.metadata() else {
                 continue;
             };
@@ -878,20 +953,22 @@ fn run_probe_output(
     let mut overflow = false;
     let mut read_error = false;
     let mut status = None;
+    let mut record_reader = |is_stdout: bool, result: std::io::Result<(Vec<u8>, bool)>| match result
+    {
+        Ok((bytes, exceeded_limit)) => {
+            overflow |= exceeded_limit;
+            if is_stdout {
+                stdout_output = Some(bytes);
+            } else {
+                stderr_output = Some(bytes);
+            }
+        }
+        Err(_) => read_error = true,
+    };
     loop {
         while let Ok((is_stdout, result)) = receiver.try_recv() {
             readers_remaining -= 1;
-            match result {
-                Ok((bytes, exceeded_limit)) => {
-                    overflow |= exceeded_limit;
-                    if is_stdout {
-                        stdout_output = Some(bytes);
-                    } else {
-                        stderr_output = Some(bytes);
-                    }
-                }
-                Err(_) => read_error = true,
-            }
+            record_reader(is_stdout, result);
         }
         if status.is_none() {
             match child.try_wait() {
@@ -906,11 +983,31 @@ fn run_probe_output(
         if status.is_some() && readers_remaining == 0 {
             break;
         }
-        if started.elapsed() >= timeout {
+        let Some(remaining) = timeout.checked_sub(started.elapsed()) else {
+            stop_probe(&mut child);
+            return None;
+        };
+        if remaining.is_zero() {
             stop_probe(&mut child);
             return None;
         }
-        thread::sleep(Duration::from_millis(2));
+        if readers_remaining > 0 {
+            match receiver.recv_timeout(remaining) {
+                Ok((is_stdout, result)) => {
+                    readers_remaining -= 1;
+                    record_reader(is_stdout, result);
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    stop_probe(&mut child);
+                    return None;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    readers_remaining = 0;
+                }
+            }
+        } else {
+            thread::sleep(remaining.min(Duration::from_millis(1)));
+        }
     }
     if !status?.success() || overflow || read_error {
         return None;
@@ -940,52 +1037,69 @@ fn stop_probe(child: &mut std::process::Child) {
     let _ = child.wait();
 }
 
+#[cfg(unix)]
+fn open_root_dir(root: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut root_options = OpenOptions::new();
+    root_options
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    root_options.open(root)
+}
+
+#[cfg(unix)]
+fn open_relative_without_following_symlinks(
+    root_dir: &File,
+    relative: &Path,
+) -> std::io::Result<File> {
+    use std::{
+        ffi::CString,
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::ffi::OsStrExt,
+        },
+        path::Component,
+    };
+
+    let mut owned_dir: Option<File> = None;
+    let mut components = relative.components().peekable();
+    loop {
+        let Some(Component::Normal(name)) = components.next() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "project file path is not relative",
+            ));
+        };
+        let name = CString::new(name.as_bytes()).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
+        })?;
+        let is_directory = components.peek().is_some();
+        let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
+        if is_directory {
+            flags |= libc::O_DIRECTORY;
+        }
+        let current_fd = owned_dir.as_ref().unwrap_or(root_dir).as_raw_fd();
+        let descriptor = unsafe { libc::openat(current_fd, name.as_ptr(), flags) };
+        if descriptor < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let opened = unsafe { File::from_raw_fd(descriptor) };
+        if !is_directory {
+            return Ok(opened);
+        }
+        owned_dir = Some(opened);
+    }
+}
+
 fn open_project_file_without_following_symlinks(
     root: &Path,
     relative: &Path,
 ) -> std::io::Result<File> {
     #[cfg(unix)]
     {
-        use std::{
-            ffi::CString,
-            os::{
-                fd::{AsRawFd, FromRawFd},
-                unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-            },
-            path::Component,
-        };
-
-        let mut root_options = OpenOptions::new();
-        root_options.read(true).custom_flags(
-            libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-        );
-        let mut directory = root_options.open(root)?;
-        let mut components = relative.components().peekable();
-        loop {
-            let Some(Component::Normal(name)) = components.next() else {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidInput,
-                    "project file path is not relative",
-                ));
-            };
-            let name = CString::new(name.as_bytes()).map_err(|_| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL")
-            })?;
-            let is_directory = components.peek().is_some();
-            let mut flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-            if is_directory {
-                flags |= libc::O_DIRECTORY;
-            }
-            let descriptor = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags) };
-            if descriptor < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let opened = unsafe { File::from_raw_fd(descriptor) };
-            if !is_directory {
-                return Ok(opened);
-            }
-            directory = opened;
-        }
+        let root_dir = open_root_dir(root)?;
+        open_relative_without_following_symlinks(&root_dir, relative)
     }
 
     #[cfg(windows)]
@@ -1333,6 +1447,8 @@ fn git_state_with_config_and_mask(
             }
         }
         let hash_deadline = Instant::now() + PROBE_TIMEOUT;
+        #[cfg(unix)]
+        let root_dir = open_root_dir(root);
         #[cfg(windows)]
         let mut directory_names = BTreeMap::new();
         for path in paths.into_iter().chain(untracked_paths) {
@@ -1353,7 +1469,10 @@ fn git_state_with_config_and_mask(
             #[cfg(not(unix))]
             let relative = std::ffi::OsStr::new(decoded.as_ref());
             #[cfg(unix)]
-            let opened = open_project_file_without_following_symlinks(root, Path::new(relative));
+            let opened = match &root_dir {
+                Ok(dir) => open_relative_without_following_symlinks(dir, Path::new(relative)),
+                Err(_) => Err(std::io::Error::other("project root unavailable")),
+            };
             #[cfg(windows)]
             let opened = open_windows_project_file(
                 root,

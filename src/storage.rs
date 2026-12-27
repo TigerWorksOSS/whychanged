@@ -310,13 +310,12 @@ impl Storage {
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(3))?;
+        conn.busy_timeout(Duration::from_secs(3))?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
         configure_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         migrate(&conn)?;
-        platform::secure_file(&db_path)?;
         Ok(Self {
             conn,
             data_dir: data_dir.to_path_buf(),
@@ -382,10 +381,18 @@ impl Storage {
             "history opened without a fingerprint key",
         ))?;
         let duration_ms = encode_duration_ms(execution.duration_ms)?;
-        self.register_project(project)?;
         let payload = serde_json::to_string(execution.state)?;
         let snapshot_fingerprint = privacy::fingerprint(key, payload.as_bytes());
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO projects(project_id, root_path, created_at) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(project_id) DO UPDATE SET root_path=excluded.root_path",
+            params![
+                project.id,
+                project.root.to_string_lossy(),
+                now_epoch_seconds()
+            ],
+        )?;
         tx.execute(
             "INSERT OR IGNORE INTO snapshots(project_id, content_fingerprint, payload, captured_at) \
              VALUES (?1, ?2, ?3, ?4)",
@@ -784,17 +791,17 @@ fn prune_with_limits(
          (SELECT id FROM executions ORDER BY id DESC LIMIT ?1)",
         params![max_total_executions],
     )?;
-    tx.execute(
-        "DELETE FROM snapshots WHERE NOT EXISTS \
-         (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
-        [],
-    )?;
-    tx.execute(
-        "DELETE FROM projects WHERE NOT EXISTS \
-         (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id)",
-        [],
-    )?;
     if age + project_limit + total_limit > 0 {
+        tx.execute(
+            "DELETE FROM snapshots WHERE NOT EXISTS \
+             (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
+            [],
+        )?;
+        tx.execute(
+            "DELETE FROM projects WHERE NOT EXISTS \
+             (SELECT 1 FROM executions WHERE executions.project_id=projects.project_id)",
+            [],
+        )?;
         tx.execute(
             "INSERT OR REPLACE INTO retention_cleanup (id, completed_at, age, project_limit, total_limit)
              VALUES (1, ?1, ?2, ?3, ?4)",

@@ -122,7 +122,7 @@ pub fn initialize(cwd: &Path) -> Result<Project> {
     if git_root.is_none() {
         create_marker(&root)?;
     }
-    project_for(&root, &cwd)
+    project_for_canonical(root, cwd)
 }
 
 pub fn discover(cwd: &Path) -> Result<Project> {
@@ -134,12 +134,10 @@ pub fn discover(cwd: &Path) -> Result<Project> {
                 "this folder is not initialized. Run `whychanged init` here first".into(),
             )
         })?;
-    project_for(&root, &cwd)
+    project_for_canonical(root, cwd)
 }
 
-fn project_for(root: &Path, cwd: &Path) -> Result<Project> {
-    let root = root.canonicalize()?;
-    let cwd = cwd.canonicalize()?;
+fn project_for_canonical(root: PathBuf, cwd: PathBuf) -> Result<Project> {
     let relative_cwd = cwd
         .strip_prefix(&root)
         .map_err(|_| {
