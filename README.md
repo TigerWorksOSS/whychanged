@@ -368,7 +368,11 @@ Run `whychanged tui` in an interactive terminal. The browser opens the most
 recently active project. It reads up to 10,000 recent run summaries per project
 and loads snapshots on demand. If history is empty, run
 `whychanged run -- cargo test` in an initialized Rust project in another
-terminal, then press `r` to refresh. It works without the fingerprint key and does
+terminal, then press `r` to refresh. Refresh keeps the current project selected.
+If you recorded the run in another project, press `p`, select that project
+with the arrow keys and press Enter.
+
+The browser works without the fingerprint key and does
 not initialize or migrate history, run commands, probe runtimes or check for
 updates. SQLite may create its usual `-shm` and `-wal` sidecars when opening a
 WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
