@@ -60,6 +60,12 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
     try {
         if (-not $installerProcess.WaitForExit(180000)) {
             $installerProcess.Kill()
+            if (Test-Path -LiteralPath $logPath) {
+                $actionPattern = 'Action (?:start|ended) \d{1,2}:\d{2}:\d{2}: [A-Za-z0-9_]+\.'
+                Get-Content -LiteralPath $logPath | Select-String -Pattern $actionPattern -AllMatches | ForEach-Object {
+                    $_.Matches | ForEach-Object { Write-Output $_.Value }
+                } | Select-Object -Last 30 | Write-Host
+            }
             throw "Windows Installer timed out during $logName; inspect its MSI log."
         }
         $exitCode = $installerProcess.ExitCode
@@ -277,18 +283,25 @@ try {
     $processInfo.WorkingDirectory = $projectDirectory
     $processInfo.UseShellExecute = $false
     $processInfo.CreateNoWindow = $true
+    $processInfo.RedirectStandardOutput = $true
+    $processInfo.RedirectStandardError = $true
     $processInfo.Environment['WHICHANGED_DATA_DIR'] = $dataDirectory
     $processInfo.Environment['WHICHANGED_KEY_BACKEND'] = 'file'
-    foreach ($argument in @('run', '--', 'cmd.exe', '/d', '/c', 'timeout /t 15 /nobreak >NUL')) {
+    foreach ($argument in @('run', '--', 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 15')) {
         [void]$processInfo.ArgumentList.Add($argument)
     }
     $runningWhyChanged = [System.Diagnostics.Process]::Start($processInfo)
+    $fixtureWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $fixtureStdout = $runningWhyChanged.StandardOutput.ReadToEndAsync()
+    $fixtureStderr = $runningWhyChanged.StandardError.ReadToEndAsync()
     Start-Sleep -Milliseconds 300
     Assert-Condition (-not $runningWhyChanged.HasExited) 'The WhyChanged process fixture did not stay running for the upgrade test.'
 
     # Major upgrade must retain the non-default directory and migrate the PATH feature state.
     Invoke-Msi @('/i', $currentMsiPath, '/qn', '/norestart') 'major-upgrade.log' | Out-Null
     Assert-Condition ($runningWhyChanged.WaitForExit(30000)) 'Windows Installer did not finish handling the running WhyChanged process.'
+    $fixtureWatch.Stop()
+    Write-Output "Running fixture: exit=$($runningWhyChanged.ExitCode), elapsed=$($fixtureWatch.Elapsed.TotalSeconds)s, stdout=$($fixtureStdout.Result), stderr=$($fixtureStderr.Result)"
     $runningWhyChanged.Dispose()
     Assert-Condition ((Get-DataFingerprint -ExcludeDatabase) -ceq $beforeRunningUpgrade) 'The running-process upgrade changed user preferences or project configuration.'
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
