@@ -42,10 +42,14 @@ whychanged --version
 To upgrade, download and run the newer MSI for the same architecture. Windows
 Installer replaces the previous version and carries over the install folder and
 PATH feature choice. To uninstall interactively, use **Settings → Apps →
-Installed apps → WhyChanged**. Silent install and uninstall are also available:
+Installed apps → WhyChanged**.
+
+For silent installation or uninstallation, open PowerShell as an administrator.
+Replace `VERSION` and `ARCH` with the release version and matching package
+architecture (`x86_64` or `aarch64`):
 
 ```powershell
-msiexec.exe /i .\whychanged-vVERSION-windows-x86_64.msi /qn /norestart
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart
 ```
 
 ```powershell
@@ -57,7 +61,7 @@ msiexec.exe /x $productCode /qn /norestart
 The silent install command can select a custom folder and omit PATH integration:
 
 ```powershell
-msiexec.exe /i .\whychanged-vVERSION-windows-x86_64.msi /qn /norestart `
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart `
   APPLICATIONFOLDER='D:\Tools\WhyChanged' ADDLOCAL=MainFeature
 ```
 
@@ -85,11 +89,16 @@ scoop install tigerworksoss/whychanged
 whychanged --version
 ```
 
-To upgrade or uninstall an existing Scoop installation:
+To upgrade an existing Scoop installation:
 
 ```powershell
 scoop update
 scoop update whychanged
+```
+
+To uninstall an existing Scoop installation:
+
+```powershell
 scoop uninstall whychanged
 ```
 

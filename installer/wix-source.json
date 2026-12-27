@@ -5,6 +5,6 @@
   "repository": "wixtoolset/wix",
   "license": "Microsoft Reciprocal License (MS-RL)",
   "buildMode": "source",
-  "buildSdk": "9.0.321",
+  "buildSdk": "9.0.203",
   "runtimeSdk": "6.0.428"
 }

@@ -26,7 +26,10 @@ upgrade transaction is scheduled so a failed upgrade can roll back to the old
 product.
 
 Repair and reinstall use standard Windows Installer maintenance. Uninstall from
-Settings → Apps → Installed apps, or use the ProductCode and `msiexec`:
+Settings → Apps → Installed apps. For silent installation or uninstallation,
+open PowerShell as an administrator.
+
+To uninstall silently, find the ProductCode and run `msiexec`:
 
 ```powershell
 $productCode = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
@@ -34,23 +37,24 @@ $productCode = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersio
 msiexec.exe /x $productCode /qn /norestart
 ```
 
-Silent installation is supported. Replace `VERSION` with the release version:
+For silent installation, replace `VERSION` with the release version and `ARCH`
+with `x86_64` for Windows x64 or `aarch64` for Windows ARM64.
 
 ```powershell
-msiexec.exe /i .\whychanged-vVERSION-windows-x86_64.msi /qn /norestart
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart
 ```
 
 Choose a custom folder and disable PATH integration with the MSI feature
 properties:
 
 ```powershell
-msiexec.exe /i .\whychanged-vVERSION-windows-x86_64.msi /qn /norestart `
+msiexec.exe /i .\whychanged-vVERSION-windows-ARCH.msi /qn /norestart `
   APPLICATIONFOLDER='D:\Tools\WhyChanged' ADDLOCAL=MainFeature
 ```
 
-Exit code `3010` means Windows Installer completed successfully and requested a
-restart. A restart is not required for the WhyChanged CLI install; a new
-terminal is enough to load the updated PATH.
+Exit code `3010` means Windows Installer completed successfully but requires a
+Windows restart to finish pending installer operations. Exit code `0` means no
+restart was requested; open a new terminal to load the updated PATH.
 
 ## User data and privacy
 

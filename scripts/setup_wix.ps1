@@ -42,13 +42,28 @@ if (-not (Test-Path -LiteralPath (Join-Path $sdkDirectory 'dotnet.dll') -PathTyp
     throw "Pinned .NET SDK $($pin.buildSdk) is missing from the active dotnet installation."
 }
 
-# WiX 6's generated global.json intentionally has no SDK version, which makes
-# VS 2022's MSBuild resolver choose the runner's newest SDK (currently v11) even
-# though that SDK requires a newer MSBuild. Pin the SDK resolver to the version
-# installed above and supported by this Windows 2022 build host.
-$env:DOTNET_MSBUILD_SDK_RESOLVER_CLI_DIR = $dotnetRoot
-$env:DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR = $sdkResolverDirectory
-$env:DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER = $pin.buildSdk
+# WiX's source template omits an SDK version, so MSBuild otherwise selects the
+# runner's newest installed SDK. Pin the generated global.json to the SDK
+# installed above; SDK 9.0.203 is compatible with the runner's MSBuild 17.14.
+$globalJsonTemplate = Join-Path $source 'src/internal/SetBuildNumber/global.json.pp'
+if (-not (Test-Path -LiteralPath $globalJsonTemplate -PathType Leaf)) {
+    throw 'The pinned WiX source tree is missing its global.json template.'
+}
+$templateText = [System.IO.File]::ReadAllText($globalJsonTemplate)
+$pinnedTemplateText = [regex]::Replace(
+    $templateText,
+    '"sdk"\s*:\s*\{',
+    "`"sdk`": {`n    `"version`": `"$($pin.buildSdk)`",",
+    1
+)
+if ($pinnedTemplateText -eq $templateText) {
+    throw 'Could not pin the SDK version in the WiX global.json template.'
+}
+[System.IO.File]::WriteAllText(
+    $globalJsonTemplate,
+    $pinnedTemplateText,
+    [System.Text.UTF8Encoding]::new($false)
+)
 
 $buildCommand = Join-Path $source 'devbuild.cmd'
 if (-not (Test-Path -LiteralPath $buildCommand -PathType Leaf)) {

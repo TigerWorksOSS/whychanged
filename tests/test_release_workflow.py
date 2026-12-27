@@ -126,6 +126,13 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertLess(missing_script_check, verifier)
         self.assertIn("persist-credentials: false", self.publish_job)
 
+    def test_publish_downloads_release_groups_without_the_wix_toolchain(self) -> None:
+        self.assertIn("pattern: 'whychanged-*-apple-darwin'", self.publish_job)
+        self.assertIn("pattern: 'whychanged-*-unknown-linux-gnu'", self.publish_job)
+        self.assertIn("name: whychanged-x86_64-pc-windows-msvc", self.publish_job)
+        self.assertIn("pattern: 'whychanged-windows-*-msi'", self.publish_job)
+        self.assertNotIn("whychanged-source-built-wix-6.0.2", self.publish_job)
+
     def test_missing_verifier_script_fails_before_verification_output(self) -> None:
         result, output = self.run_verify_step(None)
         self.assertNotEqual(result.returncode, 0)
@@ -150,6 +157,8 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         msi_job = self.workflow.split("  msi:\n", 1)[1].split("\n  publish:\n", 1)[0]
         self.assertIn("architecture: x64", msi_job)
         self.assertIn("architecture: arm64", msi_job)
+        self.assertIn("artifact_architecture: x86_64", msi_job)
+        self.assertIn("artifact_architecture: aarch64", msi_job)
         self.assertIn("windows-11-arm", msi_job)
         self.assertIn("tests/windows/test_msi_lifecycle.ps1", msi_job)
         self.assertIn("scripts/verify_msi.ps1", msi_job)
@@ -172,18 +181,19 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertEqual(source_pin["version"], "6.0.2")
         self.assertEqual(source_pin["tag"], "v6.0.2")
         self.assertEqual(source_pin["license"], "Microsoft Reciprocal License (MS-RL)")
-        self.assertEqual(source_pin["buildSdk"], "9.0.321")
+        self.assertEqual(source_pin["buildSdk"], "9.0.203")
         self.assertEqual(source_pin["runtimeSdk"], "6.0.428")
         self.assertIn(
             "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
             toolchain_job,
         )
-        self.assertIn("dotnet-version: |\n            6.0.428\n            9.0.321", toolchain_job)
+        self.assertIn("dotnet-version: |\n            6.0.428\n            9.0.203", toolchain_job)
         self.assertRegex(source_pin["commit"], r"^[0-9a-f]{40}$")
         self.assertIn("installer/wix-source.json", setup_script)
         self.assertIn("$pin.commit", setup_script)
-        self.assertIn("DOTNET_MSBUILD_SDK_RESOLVER_SDKS_DIR", setup_script)
-        self.assertIn("DOTNET_MSBUILD_SDK_RESOLVER_SDKS_VER", setup_script)
+        self.assertIn("global.json.pp", setup_script)
+        self.assertIn("$pin.buildSdk", setup_script)
+        self.assertNotIn("DOTNET_MSBUILD_SDK_RESOLVER", setup_script)
         self.assertIn("devbuild.cmd", setup_script)
         self.assertIn("& $buildCommand release", setup_script)
         self.assertNotIn("-acceptEula", setup_script)

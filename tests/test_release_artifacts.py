@@ -17,6 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERIFIER = ROOT / "scripts" / "verify_release_artifacts.py"
+MSI_PAYLOAD_VERIFIER = ROOT / "scripts" / "verify_msi_payload.py"
 ARCHIVES = (
     "whychanged-aarch64-apple-darwin.tar.gz",
     "whychanged-x86_64-apple-darwin.tar.gz",
@@ -145,6 +146,30 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("private home path", result.stderr)
         self.assertNotIn("fixture-account", result.stderr)
+
+    def test_extracted_msi_payload_checker_rejects_private_paths(self) -> None:
+        payload = self.directory / "whychanged.exe"
+        payload.write_bytes(b"fixture C:\\" + b"Users\\fixture-account\\AppData")
+        result = subprocess.run(
+            [sys.executable, str(MSI_PAYLOAD_VERIFIER), str(payload)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("privacy check failed", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
+
+    def test_extracted_msi_payload_checker_allows_runner_paths(self) -> None:
+        payload = self.directory / "whychanged.exe"
+        payload.write_bytes(b"fixture C:\\" + b"Users\\runneradmin\\source\\whychanged")
+        result = subprocess.run(
+            [sys.executable, str(MSI_PAYLOAD_VERIFIER), str(payload)],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

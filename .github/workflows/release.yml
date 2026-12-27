@@ -180,7 +180,7 @@ jobs:
         with:
           dotnet-version: |
             6.0.428
-            9.0.321
+            9.0.203
           architecture: x64
           skip-lts-prepass: true
 
@@ -204,10 +204,12 @@ jobs:
       matrix:
         include:
           - architecture: x64
+            artifact_architecture: x86_64
             runner: windows-2025
             dotnet_architecture: x64
             target: x86_64-pc-windows-msvc
           - architecture: arm64
+            artifact_architecture: aarch64
             runner: windows-11-arm
             dotnet_architecture: arm64
             target: aarch64-pc-windows-msvc
@@ -321,19 +323,20 @@ jobs:
         shell: pwsh
         env:
           ARCHITECTURE: ${{ matrix.architecture }}
+          ARTIFACT_ARCHITECTURE: ${{ matrix.artifact_architecture }}
         run: |
           $ErrorActionPreference = 'Stop'
           $output = Join-Path $env:RUNNER_TEMP 'msi'
           $releaseOutput = Join-Path $output 'release'
           $testOutput = Join-Path $output 'test-fixtures'
           New-Item -ItemType Directory -Force -Path $releaseOutput, $testOutput | Out-Null
-          $currentMsi = Join-Path $releaseOutput "whychanged-v$env:CURRENT_VERSION-windows-$env:ARCHITECTURE.msi"
+          $currentMsi = Join-Path $releaseOutput "whychanged-v$env:CURRENT_VERSION-windows-$env:ARTIFACT_ARCHITECTURE.msi"
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $currentMsi
-          $sameVersionMsi = Join-Path $testOutput "whychanged-v$env:CURRENT_VERSION-same-version-test-windows-$env:ARCHITECTURE.msi"
+          $sameVersionMsi = Join-Path $testOutput "whychanged-v$env:CURRENT_VERSION-same-version-test-windows-$env:ARTIFACT_ARCHITECTURE.msi"
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $sameVersionMsi -Version $env:CURRENT_VERSION
-          $previousMsi = Join-Path $testOutput "whychanged-v0.1.1-windows-$env:ARCHITECTURE.msi"
+          $previousMsi = Join-Path $testOutput "whychanged-v0.1.1-windows-$env:ARTIFACT_ARCHITECTURE.msi"
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:PREVIOUS_BINARY -OutputPath $previousMsi -Version '0.1.1'
-          $failedMsi = Join-Path $testOutput "whychanged-v0.1.2-failed-upgrade-test-windows-$env:ARCHITECTURE.msi"
+          $failedMsi = Join-Path $testOutput "whychanged-v0.1.2-failed-upgrade-test-windows-$env:ARTIFACT_ARCHITECTURE.msi"
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:PREVIOUS_BINARY -OutputPath $failedMsi -Version '0.1.2' -InjectUpgradeFailure
           "CURRENT_MSI=$currentMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "SAME_VERSION_MSI=$sameVersionMsi" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -389,6 +392,27 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          pattern: 'whychanged-*-apple-darwin'
+          path: dist
+          merge-multiple: true
+
+      - name: Download Linux release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: 'whychanged-*-unknown-linux-gnu'
+          path: dist
+          merge-multiple: true
+
+      - name: Download Windows portable release artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: whychanged-x86_64-pc-windows-msvc
+          path: dist
+
+      - name: Download Windows MSI release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: 'whychanged-windows-*-msi'
           path: dist
           merge-multiple: true
 

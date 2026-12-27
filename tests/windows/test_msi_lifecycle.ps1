@@ -110,6 +110,27 @@ function Get-DataFingerprint([switch]$ExcludeDatabase) {
     return [string]::Join("`n", $lines)
 }
 
+function Get-SuccessfulExecutionContents([string]$executable) {
+    $timeline = Invoke-App $executable @('timeline', '--json', '--result', 'success')
+    $timelineObject = $timeline | ConvertFrom-Json
+    $records = @{}
+    foreach ($item in @($timelineObject.items)) {
+        $storedExecution = $item.execution
+        $executionId = [string]$storedExecution.execution.id
+        Assert-Condition (-not [string]::IsNullOrWhiteSpace($executionId)) 'A successful timeline record has no execution ID.'
+        $records[$executionId] = ConvertTo-Json -InputObject $storedExecution -Depth 100 -Compress
+    }
+    return $records
+}
+
+function Assert-SuccessfulExecutionsPreserved($expectedRecords, [string]$executable) {
+    $actualRecords = Get-SuccessfulExecutionContents $executable
+    foreach ($executionId in $expectedRecords.Keys) {
+        Assert-Condition ($actualRecords.ContainsKey($executionId)) 'An execution seeded before upgrade is missing afterward.'
+        Assert-Condition ($actualRecords[$executionId] -ceq $expectedRecords[$executionId]) 'An execution or snapshot seeded before upgrade changed.'
+    }
+}
+
 function Assert-One-Product([string]$expectedVersion) {
     $products = Get-InstalledProducts
     Assert-Condition ($products.Count -eq 1) "Expected one Installed Apps entry; found $($products.Count)."
@@ -127,6 +148,18 @@ function Assert-Version([string]$executable, [string]$expectedVersion) {
 }
 
 try {
+    # Administrative installation extracts MSI cabinet contents so privacy checks
+    # inspect the compressed executable and all other shipped files.
+    $adminImage = Join-Path $testRoot 'admin-image'
+    Invoke-Msi @('/a', $currentMsiPath, '/qn', '/norestart', "TARGETDIR=$adminImage") 'administrative-image.log' | Out-Null
+    $payloadFiles = @(Get-ChildItem -LiteralPath $adminImage -File -Recurse -Force)
+    $payloadExecutables = @($payloadFiles | Where-Object { $_.Name -eq 'whychanged.exe' })
+    Assert-Condition ($payloadExecutables.Count -eq 1) 'The MSI administrative image did not contain one WhyChanged executable.'
+    $privacyVerifier = Join-Path $PSScriptRoot '..\..\scripts\verify_msi_payload.py'
+    $payloadPaths = @($payloadFiles | ForEach-Object { $_.FullName })
+    & python3 $privacyVerifier @payloadPaths
+    if ($LASTEXITCODE -ne 0) { throw 'The extracted MSI payload privacy check failed.' }
+
     $programFiles = [Environment]::GetFolderPath('ProgramFiles')
     $defaultDirectory = Join-Path $programFiles 'WhyChanged'
     $baselinePathEntries = Get-SystemPathEntries
@@ -194,6 +227,8 @@ try {
     $beforeUpgrade = Get-DataFingerprint
     Assert-Condition (-not [string]::IsNullOrWhiteSpace($beforeUpgrade)) 'The user-data preservation fixture is empty.'
     $beforeRunningUpgrade = Get-DataFingerprint -ExcludeDatabase
+    $seededExecutions = Get-SuccessfulExecutionContents (Join-Path $customDirectory 'whychanged.exe')
+    Assert-Condition ($seededExecutions.Count -gt 0) 'The tracking history fixture contains no successful execution.'
 
     # Fail immediately after removing the previous product inside the MSI transaction.
     # Windows Installer must roll the old product and its files back into place.
@@ -223,12 +258,12 @@ try {
     Assert-Condition ($runningWhyChanged.WaitForExit(30000)) 'Windows Installer did not finish handling the running WhyChanged process.'
     $runningWhyChanged.Dispose()
     Assert-Condition ((Get-DataFingerprint -ExcludeDatabase) -ceq $beforeRunningUpgrade) 'The running-process upgrade changed user preferences or project configuration.'
-    $beforeUpgrade = Get-DataFingerprint
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
+    Assert-SuccessfulExecutionsPreserved $seededExecutions (Join-Path $customDirectory 'whychanged.exe')
     $currentProduct = Assert-One-Product $CurrentVersion
     Assert-PathEntryCount $customDirectory 1
     Assert-Condition ((Normalize-PathEntry (Get-ItemProperty -LiteralPath $metadataKey).InstallLocation) -eq (Normalize-PathEntry $customDirectory)) 'The upgrade changed the custom installation directory.'
-    Assert-Condition ((Get-DataFingerprint) -ceq $beforeUpgrade) 'The upgrade changed user data.'
+    $afterMajorUpgradeFingerprint = Get-DataFingerprint
 
     # A separately built MSI with the same version and a new ProductCode must replace the current product.
     Invoke-Msi @('/i', $sameVersionMsiPath, '/qn', '/norestart') 'same-version-upgrade.log' | Out-Null
@@ -236,7 +271,7 @@ try {
     $currentProduct = Assert-One-Product $CurrentVersion
     Assert-PathEntryCount $customDirectory 1
     Assert-Condition ((Normalize-PathEntry (Get-ItemProperty -LiteralPath $metadataKey).InstallLocation) -eq (Normalize-PathEntry $customDirectory)) 'The same-version upgrade changed the custom installation directory.'
-    Assert-Condition ((Get-DataFingerprint) -ceq $beforeUpgrade) 'The same-version upgrade changed user data.'
+    Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'The same-version upgrade changed user data.'
 
     $timeline = Invoke-App (Join-Path $customDirectory 'whychanged.exe') @('timeline', '--json', '--result', 'success')
     $timelineObject = $timeline | ConvertFrom-Json
@@ -251,7 +286,7 @@ try {
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
     Assert-One-Product $CurrentVersion | Out-Null
     Assert-PathEntryCount $customDirectory 1
-    Assert-Condition ((Get-DataFingerprint) -ceq $beforeUpgrade) 'The rejected downgrade changed user data.'
+    Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'The rejected downgrade changed user data.'
 
     # Reinstallation and repair use Windows Installer maintenance and must not add PATH entries or touch data.
     Invoke-Msi @('/i', $currentMsiPath, '/qn', '/norestart') 'reinstall.log' | Out-Null
@@ -261,14 +296,14 @@ try {
     Invoke-Msi @('/fa', $currentProduct.PSChildName, '/qn', '/norestart') 'repair.log' | Out-Null
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $CurrentVersion
     Assert-PathEntryCount $customDirectory 1
-    Assert-Condition ((Get-DataFingerprint) -ceq $beforeUpgrade) 'Repair changed user data.'
+    Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'Repair changed user data.'
 
     # Silent uninstall removes only MSI-owned application files and its exact PATH segment.
     Invoke-Msi @('/x', $currentProduct.PSChildName, '/qn', '/norestart') 'final-uninstall.log' | Out-Null
     Assert-Condition (-not (Test-Path -LiteralPath (Join-Path $customDirectory 'whychanged.exe'))) 'Uninstall left the installer-managed executable behind.'
     Assert-Condition ((Get-InstalledProducts).Count -eq 0) 'Uninstall left an Installed Apps entry behind.'
     Assert-PathEntryCount $customDirectory 0
-    Assert-Condition ((Get-DataFingerprint) -ceq $beforeUpgrade) 'Uninstall changed user data.'
+    Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'Uninstall changed user data.'
     $remainingPathEntries = Get-SystemPathEntries
     Assert-Condition ($remainingPathEntries.Count -eq $baselinePathEntries.Count) 'Uninstall changed unrelated system PATH entries.'
     for ($index = 0; $index -lt $baselinePathEntries.Count; $index++) {

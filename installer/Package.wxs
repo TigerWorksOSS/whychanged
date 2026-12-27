@@ -104,7 +104,7 @@
           Value="[APPLICATIONFOLDER]" />
     </Component>
 
-    <Feature Id="MainFeature" Title="WhyChanged" Description="Install the WhyChanged command-line application." Level="1" Absent="disallow">
+    <Feature Id="MainFeature" Title="WhyChanged" Description="Install the WhyChanged command-line application." Level="1" Absent="disallow" ConfigurableDirectory="APPLICATIONFOLDER">
       <ComponentRef Id="ApplicationFiles" />
       <ComponentRef Id="InstallerMetadata" />
     </Feature>
