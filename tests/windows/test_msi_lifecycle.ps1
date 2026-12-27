@@ -307,7 +307,7 @@ try {
     $processInfo.RedirectStandardError = $true
     $processInfo.Environment['WHICHANGED_DATA_DIR'] = $dataDirectory
     $processInfo.Environment['WHICHANGED_KEY_BACKEND'] = 'file'
-    foreach ($argument in @('run', '--', 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 15')) {
+    foreach ($argument in @('run', '--', 'powershell.exe', '-NoProfile', '-NonInteractive', '-Command', 'Start-Sleep -Seconds 120')) {
         [void]$processInfo.ArgumentList.Add($argument)
     }
     $runningWhyChanged = [System.Diagnostics.Process]::Start($processInfo)
@@ -318,7 +318,10 @@ try {
     Assert-Condition (-not $runningWhyChanged.HasExited) 'The WhyChanged process fixture did not stay running for the upgrade test.'
 
     # Major upgrade must retain the non-default directory and migrate the PATH feature state.
+    Assert-Condition (-not $runningWhyChanged.HasExited) 'The running-process fixture exited before the upgrade began.'
     Invoke-Msi @('/i', $currentMsiPath, '/qn', '/norestart') 'major-upgrade.log' | Out-Null
+    $restartEvidence = Select-String -LiteralPath (Join-Path $testRoot 'major-upgrade.log') -Pattern 'RESTART MANAGER:.*(shut down|shutdown)' -Quiet
+    Assert-Condition $restartEvidence 'The upgrade log does not show Restart Manager shutdown activity.'
     Assert-Condition ($runningWhyChanged.WaitForExit(30000)) 'Windows Installer did not finish handling the running WhyChanged process.'
     $fixtureWatch.Stop()
     Write-Output "Running fixture: exit=$($runningWhyChanged.ExitCode), elapsed=$($fixtureWatch.Elapsed.TotalSeconds)s, stdout=$($fixtureStdout.Result), stderr=$($fixtureStderr.Result)"

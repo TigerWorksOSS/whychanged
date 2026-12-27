@@ -230,10 +230,6 @@ jobs:
           ./scripts/verify_msi.ps1 -MsiPath $env:PREVIOUS_MSI -Version '0.1.1' -Architecture $env:ARCHITECTURE
           ./scripts/verify_msi.ps1 -MsiPath $env:FAILED_UPGRADE_MSI -Version '0.1.2' -Architecture $env:ARCHITECTURE
 
-      - name: Probe timeout fixture without a console
-        shell: pwsh
-        run: ./tests/windows/probe_timeout.ps1
-
       - name: Run silent install, upgrade, downgrade, repair, and uninstall lifecycle
         shell: pwsh
         env:
