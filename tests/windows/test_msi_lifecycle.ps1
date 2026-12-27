@@ -58,7 +58,10 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
     }
     $installerProcess = [System.Diagnostics.Process]::Start($processInfo)
     try {
-        $installerProcess.WaitForExit()
+        if (-not $installerProcess.WaitForExit(180000)) {
+            $installerProcess.Kill()
+            throw "Windows Installer timed out during $logName; inspect its MSI log."
+        }
         $exitCode = $installerProcess.ExitCode
     } finally {
         $installerProcess.Dispose()
@@ -133,14 +136,15 @@ function Get-DataFingerprint([switch]$ExcludeDatabase) {
 function Get-SuccessfulExecutionContents([string]$executable, [string]$workingDirectory) {
     Push-Location -LiteralPath $workingDirectory
     try {
-        $timeline = Invoke-App $executable @('timeline', '--json', '--result', 'success')
+        $timeline = Invoke-App $executable @('timeline', '--json')
     } finally {
         Pop-Location
     }
-    $timelineObject = $timeline | ConvertFrom-Json
+    $timelineObject = ConvertFrom-Json -InputObject $timeline -NoEnumerate
     $records = @{}
-    foreach ($item in @($timelineObject.items)) {
+    foreach ($item in $timelineObject) {
         $storedExecution = $item.execution
+        if ($null -eq $storedExecution.execution.exit_code -or $storedExecution.execution.exit_code -ne 0) { continue }
         $executionId = [string]$storedExecution.execution.id
         Assert-Condition (-not [string]::IsNullOrWhiteSpace($executionId)) 'A successful timeline record has no execution ID.'
         $records[$executionId] = ConvertTo-Json -InputObject $storedExecution -Depth 100 -Compress
@@ -302,11 +306,16 @@ try {
     Assert-Condition ((Normalize-PathEntry (Get-ItemProperty -LiteralPath $metadataKey).InstallLocation) -eq (Normalize-PathEntry $customDirectory)) 'The same-version upgrade changed the custom installation directory.'
     Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'The same-version upgrade changed user data.'
 
-    $timeline = Invoke-App (Join-Path $customDirectory 'whychanged.exe') @('timeline', '--json', '--result', 'success')
-    $timelineObject = $timeline | ConvertFrom-Json
-    $timelineCount = $timelineObject.items.Count
-    Assert-Condition ($timelineCount -ge 1) 'The installed CLI cannot read preserved tracking history.'
-    $firstExecution = $timelineObject.items[0].execution
+    Push-Location -LiteralPath $projectDirectory
+    try {
+        $timeline = Invoke-App (Join-Path $customDirectory 'whychanged.exe') @('timeline', '--json')
+    } finally {
+        Pop-Location
+    }
+    $timelineObject = ConvertFrom-Json -InputObject $timeline -NoEnumerate
+    $successfulItems = @($timelineObject | Where-Object { $null -ne $_.execution.execution.exit_code -and $_.execution.execution.exit_code -eq 0 })
+    Assert-Condition ($successfulItems.Count -ge 1) 'The installed CLI cannot read preserved tracking history.'
+    $firstExecution = $successfulItems[0].execution
     Assert-Condition ($null -ne $firstExecution.snapshot.state) 'The installed CLI cannot read preserved snapshot data.'
     Assert-Condition ((Invoke-App (Join-Path $customDirectory 'whychanged.exe') @('update', 'status')) -match 'disabled') 'The update preference was not preserved.'
 
@@ -318,8 +327,10 @@ try {
     Assert-Condition ((Get-DataFingerprint) -ceq $afterMajorUpgradeFingerprint) 'The rejected downgrade changed user data.'
 
     # Reinstallation and repair use Windows Installer maintenance and must not add PATH entries or touch data.
-    Invoke-Msi @('/i', $currentMsiPath, '/qn', '/norestart') 'reinstall.log' | Out-Null
+    $reinstallProductCode = $currentProduct.PSChildName
+    Invoke-Msi @('/i', $sameVersionMsiPath, '/qn', '/norestart') 'reinstall.log' | Out-Null
     $currentProduct = Assert-One-Product $CurrentVersion
+    Assert-Condition ($currentProduct.PSChildName -eq $reinstallProductCode) 'Maintenance reinstallation changed the ProductCode.'
     Assert-PathEntryCount $customDirectory 1
     Remove-Item -LiteralPath (Join-Path $customDirectory 'whychanged.exe') -Force
     Invoke-Msi @('/fa', $currentProduct.PSChildName, '/qn', '/norestart') 'repair.log' | Out-Null

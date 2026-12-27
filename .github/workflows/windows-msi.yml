@@ -203,7 +203,11 @@ jobs:
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $currentMsi
           if ($LASTEXITCODE -ne 0) { throw 'The current MSI package did not build.' }
           $sameVersionMsi = Join-Path $testOutput "whychanged-v$env:CURRENT_VERSION-same-version-test-windows-$env:ARTIFACT_ARCHITECTURE.msi"
-          ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath $sameVersionMsi -Version $env:CURRENT_VERSION
+          $buildScript = Join-Path $env:GITHUB_WORKSPACE 'scripts/build_msi.ps1'
+          Push-Location -LiteralPath $testOutput
+          try {
+            & $buildScript -Architecture $env:ARCHITECTURE -BinaryPath $env:CURRENT_BINARY -OutputPath (Split-Path -Leaf $sameVersionMsi) -Version $env:CURRENT_VERSION
+          } finally { Pop-Location }
           if ($LASTEXITCODE -ne 0) { throw 'The controlled same-version MSI package did not build.' }
           $previousMsi = Join-Path $testOutput "whychanged-v0.1.1-windows-$env:ARTIFACT_ARCHITECTURE.msi"
           ./scripts/build_msi.ps1 -Architecture $env:ARCHITECTURE -BinaryPath $env:PREVIOUS_BINARY -OutputPath $previousMsi -Version '0.1.1'
@@ -225,6 +229,10 @@ jobs:
           ./scripts/verify_msi.ps1 -MsiPath $env:SAME_VERSION_MSI -Version $env:CURRENT_VERSION -Architecture $env:ARCHITECTURE
           ./scripts/verify_msi.ps1 -MsiPath $env:PREVIOUS_MSI -Version '0.1.1' -Architecture $env:ARCHITECTURE
           ./scripts/verify_msi.ps1 -MsiPath $env:FAILED_UPGRADE_MSI -Version '0.1.2' -Architecture $env:ARCHITECTURE
+
+      - name: Probe timeout fixture without a console
+        shell: pwsh
+        run: ./tests/windows/probe_timeout.ps1
 
       - name: Run silent install, upgrade, downgrade, repair, and uninstall lifecycle
         shell: pwsh

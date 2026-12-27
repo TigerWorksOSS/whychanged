@@ -28,7 +28,7 @@
 
     <Property Id="ApplicationFolderName" Value="WhyChanged" />
     <Property Id="WIXUI_INSTALLDIR" Value="APPLICATIONFOLDER" />
-    <Property Id="APPLICATIONFOLDER">
+    <Property Id="APPLICATIONFOLDER" Secure="yes">
       <RegistrySearch
           Root="HKLM"
           Key="Software\TigerWorksOSS\WhyChanged\Installer"

@@ -47,7 +47,7 @@ $markerPath = Join-Path $root "installer/markers/whychanged-$($settings.artifact
 $wixLicensePath = Join-Path $root 'installer/license.rtf'
 $bannerPath = Join-Path $root 'installer/branding/installer-banner.bmp'
 $dialogPath = Join-Path $root 'installer/branding/installer-dialog.bmp'
-$destination = [System.IO.Path]::GetFullPath($OutputPath)
+$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
 $wixDll = $env:WHICHANGED_WIX_DLL
 $uiExtension = $env:WHICHANGED_WIX_UI_EXTENSION
