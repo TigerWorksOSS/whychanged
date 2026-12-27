@@ -7,5 +7,6 @@
   "buildMode": "source",
   "buildSdk": "9.0.317",
   "sourceLinkVersion": "10.0.111",
+  "nugetClientVersion": "6.12.5",
   "runtimeSdk": "6.0.428"
 }

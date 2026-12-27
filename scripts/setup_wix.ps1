@@ -84,6 +84,17 @@ if (-not $pinnedPackageVersionsText.Contains($sourceLinkPinnedLine) -or
     $pinnedPackageVersionsText.Contains($sourceLinkSourceLine)) {
     throw 'The WiX source template did not retain the expected SourceLink package version.'
 }
+
+# The source's NuGet client packages also predate the security fix. Keep their
+# versions aligned and use the patched release rather than suppressing NuGet audit.
+foreach ($packageId in @('NuGet.Credentials', 'NuGet.Protocol', 'NuGet.Versioning')) {
+    $sourceLine = '<PackageVersion Include="' + $packageId + '" Version="6.12.1" />'
+    $pinnedLine = '<PackageVersion Include="' + $packageId + '" Version="' + $pin.nugetClientVersion + '" />'
+    if (-not $pinnedPackageVersionsText.Contains($sourceLine)) {
+        throw "Could not find pinned $packageId version in the WiX source template."
+    }
+    $pinnedPackageVersionsText = $pinnedPackageVersionsText.Replace($sourceLine, $pinnedLine)
+}
 [System.IO.File]::WriteAllText(
     $packageVersionsTemplate,
     $pinnedPackageVersionsText,
