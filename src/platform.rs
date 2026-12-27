@@ -154,13 +154,13 @@ mod tests {
 
     #[test]
     fn absolute_xdg_data_home_is_used() {
+        #[cfg(windows)]
+        let xdg = PathBuf::from("C:/test-xdg");
+        #[cfg(not(windows))]
+        let xdg = PathBuf::from("/test-xdg");
         assert_eq!(
-            xdg_data_dir(
-                Some(PathBuf::from("/test-xdg")),
-                Some(PathBuf::from("/test-home"))
-            )
-            .unwrap(),
-            PathBuf::from("/test-xdg/whychanged")
+            xdg_data_dir(Some(xdg.clone()), Some(PathBuf::from("/test-home"))).unwrap(),
+            xdg.join("whychanged")
         );
     }
 
