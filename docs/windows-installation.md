@@ -95,14 +95,18 @@ the first. User data is preserved during this migration.
 
 ## Release verification
 
-GitHub Actions builds WiX Toolset 7.0.1 from the pinned upstream source commit
-`642f1a0f7c857ffa4fc9fa3f9d1433aab895dd29` under its Microsoft Reciprocal
-License. The official WiX terms state that source builds are available under
-that license; the maintenance-fee EULA applies to WiX binary releases. The
-workflow does not install a WiX binary release, accept that EULA, or publish
-WiX itself. Review the license and upstream terms before changing this pin:
-[WiX source license](https://github.com/wixtoolset/wix/blob/v7.0.1/LICENSE.TXT),
-[official source-build and fee FAQ](https://docs.firegiant.com/wix/osmf/faq/).
+GitHub Actions builds WiX Toolset 6.0.2 from the pinned upstream source commit
+`b3f340393117094a75ea8ced77f2357e4aa095e7` under its Microsoft Reciprocal
+License (MS-RL). WiX 6.0.2's published maintenance-fee agreement applies to
+the project's precompiled binary releases; it explicitly allows independently
+compiled binaries from source without that agreement. CI fetches and compiles
+the source, and does not download or use a WiX binary release, accept an EULA,
+or publish WiX. WiX 6 receives upstream security fixes through 2027-02-05, so
+the pin must be reassessed before that support window ends. Review the exact
+[WiX 6.0.2 source license](https://github.com/wixtoolset/wix/blob/v6.0.2/LICENSE.TXT),
+[versioned maintenance-fee agreement](https://github.com/wixtoolset/wix/blob/v6.0.2/OSMFEULA.txt),
+and [upstream lifecycle](https://docs.firegiant.com/wix/) before changing this
+pin.
 
 GitHub Actions runs the x64 lifecycle on a Windows x64 runner and ARM64
 lifecycle on a native Windows ARM64 runner. The tests cover silent default and

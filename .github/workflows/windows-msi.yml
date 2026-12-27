@@ -54,7 +54,7 @@ concurrency:
 jobs:
   wix-toolchain:
     name: Build pinned WiX source toolchain
-    # WiX 7.0.1's upstream SDK tests discover the VS 2022 MSBuild installation.
+    # The pinned WiX 6 source build discovers the VS 2022 MSBuild installation.
     runs-on: windows-2022
     timeout-minutes: 120
     env:
@@ -69,6 +69,13 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install the pinned .NET SDK required by WiX 6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 6.0.428
+          architecture: x64
+          skip-lts-prepass: true
+
       - name: Build WiX from source without the binary release EULA
         shell: pwsh
         run: ./scripts/setup_wix.ps1
@@ -76,7 +83,7 @@ jobs:
       - name: Upload source-built WiX toolchain for lifecycle jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: whychanged-source-built-wix-7.0.1
+          name: whychanged-source-built-wix-6.0.2
           path: ${{ runner.temp }}/whychanged-source-built-wix
           if-no-files-found: error
           retention-days: 1
@@ -90,9 +97,11 @@ jobs:
         include:
           - architecture: x64
             runner: windows-2025
+            dotnet_architecture: x64
             target: x86_64-pc-windows-msvc
           - architecture: arm64
             runner: windows-11-arm
+            dotnet_architecture: arm64
             target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -106,10 +115,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install the pinned .NET SDK required by WiX 6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 6.0.428
+          architecture: ${{ matrix.dotnet_architecture }}
+          skip-lts-prepass: true
+
       - name: Download source-built WiX Toolset
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: whychanged-source-built-wix-7.0.1
+          name: whychanged-source-built-wix-6.0.2
           path: ${{ runner.temp }}/whychanged-source-built-wix
 
       - name: Set the source-built WiX CLI and UI extension paths

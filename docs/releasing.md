@@ -30,10 +30,12 @@ workflow run and each distribution before announcing availability.
    limits, then runs formatting, Clippy, tests on Linux, macOS, and Windows,
    and a locked crates.io package dry-run. It builds five supported platform
    archives and x64 plus ARM64 MSI packages. MSI jobs run silent lifecycle tests
-   on native Windows x64 and ARM64 runners before publication. WiX 7.0.1 is
+   on native Windows x64 and ARM64 runners before publication. WiX 6.0.2 is
    built from the pinned upstream source commit under its Microsoft Reciprocal
-   License; the workflow does not install WiX's binary release or accept its
-   maintenance-fee EULA. Archive contents
+   License. Its published agreement explicitly allows self-compiled binaries
+   without the agreement; the workflow does not install WiX's binary release
+   or accept an EULA. The upstream security support window ends 2027-02-05.
+   Archive contents
    and every SHA-256 file are checked before creating a GitHub Release. The
    archive check scans member data and archive metadata for private home paths.
    Inspect every job and review artifact names, archive contents, MSI metadata,

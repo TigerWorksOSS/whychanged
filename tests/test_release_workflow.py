@@ -168,8 +168,15 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("needs: [validate-tag, build, wix-toolchain]", self.workflow)
         self.assertIn("runs-on: windows-2022", toolchain_job)
         self.assertIn("scripts/setup_wix.ps1", toolchain_job)
-        self.assertIn("source-built-wix-7.0.1", toolchain_job)
-        self.assertEqual(source_pin["version"], "7.0.1")
+        self.assertIn("source-built-wix-6.0.2", toolchain_job)
+        self.assertEqual(source_pin["version"], "6.0.2")
+        self.assertEqual(source_pin["tag"], "v6.0.2")
+        self.assertEqual(source_pin["license"], "Microsoft Reciprocal License (MS-RL)")
+        self.assertIn(
+            "actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73",
+            toolchain_job,
+        )
+        self.assertIn("dotnet-version: 6.0.428", toolchain_job)
         self.assertRegex(source_pin["commit"], r"^[0-9a-f]{40}$")
         self.assertIn("installer/wix-source.json", setup_script)
         self.assertIn("$pin.commit", setup_script)
@@ -177,7 +184,9 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("& $buildCommand release", setup_script)
         self.assertNotIn("-acceptEula", setup_script)
         self.assertNotIn("dotnet tool install", setup_script)
-        self.assertIn("source-built-wix-7.0.1", msi_job)
+        self.assertIn("source-built-wix-6.0.2", msi_job)
+        self.assertIn("dotnet-version: 6.0.428", msi_job)
+        self.assertIn("dotnet_architecture: arm64", msi_job)
         self.assertIn("scripts/build_msi.ps1", msi_job)
 
     def test_verification_failure_does_not_mark_release_as_verified(self) -> None:
