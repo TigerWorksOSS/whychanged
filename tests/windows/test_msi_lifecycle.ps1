@@ -72,6 +72,13 @@ function Invoke-Msi([string[]]$arguments, [string]$logName, [bool]$expectSuccess
     return $exitCode
 }
 
+function Get-MsiActionStartLine([string]$logPath, [string]$actionName) {
+    $pattern = "^Action start \d{1,2}:\d{2}:\d{2}: $([regex]::Escape($actionName))\.$"
+    $actionStart = Select-String -LiteralPath $logPath -Pattern $pattern | Select-Object -First 1
+    Assert-Condition ($null -ne $actionStart) "Windows Installer did not execute the expected $actionName action."
+    return $actionStart.LineNumber
+}
+
 function Invoke-App([string]$executable, [string[]]$arguments, [int]$expectedExit = 0) {
     $output = & $executable @arguments 2>&1
     $exitCode = $LASTEXITCODE
@@ -250,7 +257,11 @@ try {
 
     # Fail immediately after removing the previous product inside the MSI transaction.
     # Windows Installer must roll the old product and its files back into place.
+    $failedUpgradeLogPath = Join-Path $testRoot 'failed-upgrade-rollback.log'
     Invoke-Msi @('/i', $failedUpgradeMsiPath, '/qn', '/norestart') 'failed-upgrade-rollback.log' $false | Out-Null
+    $removeExistingProductsLine = Get-MsiActionStartLine $failedUpgradeLogPath 'RemoveExistingProducts'
+    $controlledFailureLine = Get-MsiActionStartLine $failedUpgradeLogPath 'FailUpgradeForLifecycleTest'
+    Assert-Condition ($removeExistingProductsLine -lt $controlledFailureLine) 'The controlled upgrade failure did not run after RemoveExistingProducts.'
     Assert-Version (Join-Path $customDirectory 'whychanged.exe') $PreviousVersion
     Assert-One-Product $PreviousVersion | Out-Null
     Assert-PathEntryCount $customDirectory 1
