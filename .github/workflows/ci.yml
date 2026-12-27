@@ -58,6 +58,7 @@ jobs:
       - name: Validate translation catalogs
         run: |
           python3 tests/test_locales.py
+          python3 tests/test_crowdin_sync.py
           python3 scripts/check-locales.py
 
       - name: Decide whether Rust checks are needed
