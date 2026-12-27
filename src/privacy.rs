@@ -116,21 +116,26 @@ fn tracked_env_name_with_case(name: &str, case_insensitive: bool) -> Option<&'st
 }
 
 pub fn is_sensitive_name(name: &str) -> bool {
-    const MARKERS: &[&[u8]] = &[
-        b"SECRET",
-        b"TOKEN",
-        b"PASSWORD",
-        b"PASSWD",
-        b"CREDENTIAL",
-        b"PRIVATE_KEY",
-        b"API_KEY",
+    const MARKERS: &[&str] = &[
+        "SECRET",
+        "TOKEN",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "PRIVATE_KEY",
+        "API_KEY",
     ];
-    let bytes = name.as_bytes();
-    MARKERS.iter().any(|marker| {
-        bytes
-            .windows(marker.len())
-            .any(|window| window.eq_ignore_ascii_case(marker))
-    })
+    if name.is_ascii() {
+        let bytes = name.as_bytes();
+        return MARKERS.iter().any(|marker| {
+            let marker = marker.as_bytes();
+            bytes
+                .windows(marker.len())
+                .any(|window| window.eq_ignore_ascii_case(marker))
+        });
+    }
+    let upper = name.to_uppercase();
+    MARKERS.iter().any(|marker| upper.contains(marker))
 }
 
 #[cfg(test)]
@@ -194,6 +199,7 @@ mod tests {
     fn sensitive_environment_names_are_excluded() {
         assert!(is_sensitive_name("DATABASE_PASSWORD"));
         assert!(is_sensitive_name("AWS_SECRET_ACCESS_KEY"));
+        assert!(is_sensitive_name("pa\u{017f}\u{017f}word"));
         assert!(!is_sensitive_name("LANG"));
     }
 
