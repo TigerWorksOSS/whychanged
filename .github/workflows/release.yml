@@ -455,7 +455,7 @@ jobs:
     name: Publish crate with crates.io OIDC
     needs: publish
     if: >-
-      always() &&
+      !cancelled() &&
       github.repository == 'TigerWorksOSS/whychanged' &&
       (
         (github.event_name == 'push' && needs.publish.result == 'success' && startsWith(github.ref, 'refs/tags/v')) ||
