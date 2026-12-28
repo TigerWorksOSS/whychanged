@@ -251,6 +251,7 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
     def test_publish_crate_sends_user_agent_and_supports_safe_retry(self) -> None:
         publish_crate_job = self.workflow.split("  publish-crate:\n", 1)[1]
         self.assertIn("needs.publish.result == 'success'", publish_crate_job)
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", publish_crate_job)
         self.assertIn("environment:\n      name: crates-io", publish_crate_job)
         self.assertIn("rust-lang/crates-io-auth-action@", publish_crate_job)
         self.assertIn("--user-agent ", publish_crate_job)
