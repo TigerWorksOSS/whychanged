@@ -239,7 +239,14 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
             "rustup toolchain install 1.85.0 --profile minimal --component rustfmt --component clippy",
             test_job,
         )
-        self.assertIn("if: runner.os == 'Linux'", test_job)
+        python_test_step = test_job.split(
+            "- name: Run release artifact and workflow tests\n", 1
+        )[1].split("\n      - ", 1)[0]
+        self.assertIn("if: runner.os == 'Linux'", python_test_step)
+        self.assertIn(
+            "run: python3 tests/test_release_artifacts.py && python3 tests/test_release_workflow.py",
+            python_test_step,
+        )
 
 
 class ReleaseStateValidationTests(unittest.TestCase):
