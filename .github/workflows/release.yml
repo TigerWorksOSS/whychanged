@@ -481,13 +481,15 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          python3 scripts/validate_release_tag.py "$TAG"
           git merge-base --is-ancestor "refs/tags/$TAG" origin/main
+          tag_manifest="$RUNNER_TEMP/tag-Cargo.toml"
+          git show "refs/tags/$TAG:Cargo.toml" > "$tag_manifest"
+          python3 scripts/validate_release_tag.py "$TAG" --manifest "$tag_manifest"
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
           python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
           release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
           gh release download "$TAG" --dir "$release_assets"
-          python3 scripts/verify_release_artifacts.py "$release_assets"
+          python3 scripts/verify_release_artifacts.py "$release_assets" --manifest "$tag_manifest"
       - name: Check out verified release tag for publication
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

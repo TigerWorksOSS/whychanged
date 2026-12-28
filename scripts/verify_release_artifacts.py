@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import argparse
 import re
 import sys
 import tarfile
@@ -30,14 +31,14 @@ MSI_ARCHITECTURES = tuple(
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64})  ([^\r\n]+)\r?\n?\Z")
 
 
-def release_version() -> str:
-    with (ROOT / "Cargo.toml").open("rb") as manifest_file:
+def release_version(manifest_path: Path = ROOT / "Cargo.toml") -> str:
+    with manifest_path.open("rb") as manifest_file:
         manifest = tomllib.load(manifest_file)
     return manifest["package"]["version"]
 
 
-def package_names() -> tuple[str, ...]:
-    version = release_version()
+def package_names(manifest_path: Path = ROOT / "Cargo.toml") -> tuple[str, ...]:
+    version = release_version(manifest_path)
     msi_packages = tuple(
         f"whychanged-v{version}-windows-{architecture}.msi"
         for architecture in MSI_ARCHITECTURES
@@ -96,11 +97,11 @@ def verify_archive(path: Path) -> None:
                 verify_member_privacy(path, contents.read())
 
 
-def verify(directory: Path) -> None:
+def verify(directory: Path, manifest_path: Path = ROOT / "Cargo.toml") -> None:
     if not directory.is_dir():
         fail("artifact directory does not exist")
 
-    packages = package_names()
+    packages = package_names(manifest_path)
     expected_files = {name for package in packages for name in (package, f"{package}.sha256")}
     actual_files = {entry.name for entry in directory.iterdir()}
     if actual_files != expected_files:
@@ -133,9 +134,12 @@ def verify(directory: Path) -> None:
 
 
 def main() -> int:
-    directory = Path(sys.argv[1]) if len(sys.argv) == 2 else Path("dist")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", type=Path, default=Path("dist"))
+    parser.add_argument("--manifest", type=Path, default=ROOT / "Cargo.toml")
+    args = parser.parse_args()
     try:
-        verify(directory)
+        verify(args.directory, args.manifest)
     except (OSError, UnicodeError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"release artifact verification could not complete ({type(error).__name__})", file=sys.stderr)
         return 1
