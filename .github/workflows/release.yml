@@ -475,27 +475,35 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Verify existing GitHub release before retry
+        id: verify_retry
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor "refs/tags/$TAG" origin/main
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
           tag_manifest="$RUNNER_TEMP/tag-Cargo.toml"
-          git show "refs/tags/$TAG:Cargo.toml" > "$tag_manifest"
+          git show "$commit:Cargo.toml" > "$tag_manifest"
           python3 scripts/validate_release_tag.py "$TAG" --manifest "$tag_manifest"
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
           python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
           release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
           gh release download "$TAG" --dir "$release_assets"
           python3 scripts/verify_release_artifacts.py "$release_assets" --manifest "$tag_manifest"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Check out verified release tag for publication
         if: github.event_name == 'workflow_dispatch'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          ref: ${{ steps.verify_retry.outputs.commit }}
           persist-credentials: false
+      - name: Verify checked out commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERIFIED_COMMIT: ${{ steps.verify_retry.outputs.commit }}
+        run: test "$(git rev-parse HEAD)" = "$VERIFIED_COMMIT"
       - name: Check crates.io version before authentication
         env:
           VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}

@@ -260,12 +260,13 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
             "- name: Verify existing GitHub release before retry\n", 1
         )[1].split("\n      - ", 1)[0]
         self.assertIn("if: github.event_name == 'workflow_dispatch'", verify_retry_step)
-        self.assertIn('git show "refs/tags/$TAG:Cargo.toml" > "$tag_manifest"', verify_retry_step)
+        self.assertIn('git show "$commit:Cargo.toml" > "$tag_manifest"', verify_retry_step)
         self.assertIn('python3 scripts/validate_release_tag.py "$TAG" --manifest "$tag_manifest"', verify_retry_step)
         self.assertIn('python3 scripts/verify_release_state.py "$TAG"', verify_retry_step)
-        self.assertIn('git merge-base --is-ancestor "refs/tags/$TAG" origin/main', verify_retry_step)
+        self.assertIn('git merge-base --is-ancestor "$commit" origin/main', verify_retry_step)
         self.assertIn("ref: ${{ github.event_name == 'workflow_dispatch' && 'refs/heads/main' || github.ref }}", publish_crate_job)
-        self.assertIn('name: Check out verified release tag for publication', publish_crate_job)
+        self.assertIn('ref: ${{ steps.verify_retry.outputs.commit }}', publish_crate_job)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "$VERIFIED_COMMIT"', publish_crate_job)
         self.assertIn('gh release download "$TAG" --dir "$release_assets"', verify_retry_step)
         self.assertIn('python3 scripts/verify_release_artifacts.py "$release_assets" --manifest "$tag_manifest"', verify_retry_step)
 
