@@ -486,12 +486,20 @@ jobs:
           git merge-base --is-ancestor "$commit" origin/main
           tag_manifest="$RUNNER_TEMP/tag-Cargo.toml"
           git show "$commit:Cargo.toml" > "$tag_manifest"
+          tag_architecture_manifest="$RUNNER_TEMP/tag-installer-architectures.json"
+          if git cat-file -e "$commit:installer/architectures.json" 2>/dev/null; then
+            git show "$commit:installer/architectures.json" > "$tag_architecture_manifest"
+          else
+            printf '{}\n' > "$tag_architecture_manifest"
+          fi
           python3 scripts/validate_release_tag.py "$TAG" --manifest "$tag_manifest"
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
           python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
           release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
           gh release download "$TAG" --dir "$release_assets"
-          python3 scripts/verify_release_artifacts.py "$release_assets" --manifest "$tag_manifest"
+          python3 scripts/verify_release_artifacts.py "$release_assets" \
+            --manifest "$tag_manifest" \
+            --architecture-manifest "$tag_architecture_manifest"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
       - name: Check out verified release tag for publication
         if: github.event_name == 'workflow_dispatch'

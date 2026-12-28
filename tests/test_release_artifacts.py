@@ -75,9 +75,9 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def run_verifier(self) -> subprocess.CompletedProcess[str]:
+    def run_verifier(self, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(VERIFIER), str(self.directory)],
+            [sys.executable, str(VERIFIER), str(self.directory), *arguments],
             check=False,
             capture_output=True,
             text=True,
@@ -85,6 +85,27 @@ class ReleaseArtifactVerificationTests(unittest.TestCase):
 
     def test_accepts_five_correct_archives_and_checksums(self) -> None:
         result = self.run_verifier()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_accepts_historical_release_without_msi_assets(self) -> None:
+        for name in MSI_ARCHIVES:
+            (self.directory / name).unlink()
+            (self.directory / f"{name}.sha256").unlink()
+
+        with tempfile.TemporaryDirectory() as metadata_directory:
+            metadata = Path(metadata_directory)
+            manifest = metadata / "tag-Cargo.toml"
+            manifest.write_text('[package]\nversion = "0.1.1"\n', encoding="utf-8")
+            architecture_manifest = metadata / "tag-architectures.json"
+            architecture_manifest.write_text("{}\n", encoding="utf-8")
+
+            result = self.run_verifier(
+                "--manifest",
+                str(manifest),
+                "--architecture-manifest",
+                str(architecture_manifest),
+            )
+
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rejects_an_incomplete_release_asset_set(self) -> None:
