@@ -1,6 +1,6 @@
-use std::path::Path;
+use std::{fmt::Write as _, path::Path};
 
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 pub fn fingerprint(key: &[u8; 32], input: &[u8]) -> String {
@@ -64,7 +64,12 @@ const ENVIRONMENT_DOMAIN: &[u8] = b"WhyChanged/environment/v1\0";
 fn environment_fingerprint(key: &[u8; 32], name: &str, value: &std::ffi::OsStr) -> String {
     let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts a 32-byte key");
     encode_environment(name, value.as_encoded_bytes(), |bytes| mac.update(bytes));
-    format!("hmac-sha256-v1:{:x}", mac.finalize().into_bytes())
+    let digest = mac.finalize().into_bytes();
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(&mut encoded, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    format!("hmac-sha256-v1:{encoded}")
 }
 
 fn encode_environment(name: &str, value: &[u8], mut write: impl FnMut(&[u8])) {
