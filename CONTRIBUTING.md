@@ -2,6 +2,12 @@
 
 Thanks for helping improve WhyChanged. Please keep changes focused, local-first, deterministic, and compatible with the privacy requirements in [SECURITY.md](SECURITY.md).
 
+## Translate the beta TUI
+
+Join [WhyChanged on Crowdin](https://crowdin.com/project/whychanged) to propose
+translations. Follow the [localization guide](docs/localization.md) for
+placeholders and review. The hourly sync proposes approved changes through a PR.
+
 ## Development setup
 
 Install Rust 1.85 or newer with the `rustfmt` and `clippy` components, Git, and

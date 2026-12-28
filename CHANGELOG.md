@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0
+
+- Run `whychanged tui` in an interactive terminal to browse local history. Confirm the beta notice on first launch. Switch projects, search runs, filter failures, explore durations and inspect snapshots and runtime diagnostics. Compare against a matching success or pin a baseline. Empty history now shows how to record a command and refresh.
+- Press `l` to choose a language or follow the system locale. The TUI bundles English and 14 community translations. Crowdin synchronization checks hourly for approved updates. Missing messages fall back to English.
+- Install on Windows x64 or ARM64 with the matching unsigned MSI. Choose a destination and optional PATH registration. Upgrades preserve user history and settings. Verify the adjacent SHA-256 checksum before installation.
+- Improve Zsh handling of quoted executable paths, prevent duplicate shell records on retries, and return status 126 for permission-denied launches on Unix.
+- Fix Go version detection, restore the signal mask for Git probes and handle an empty data directory override. Retry interrupted reads and clean up orphaned snapshots and projects on save.
+- Improve sensitive environment name detection, sanitize repository media and check privacy in CI. Review paths, branch names and runtime details before sharing a terminal capture.
+- Introduce the official WhyChanged logo, daily distribution checks and a gated crates.io Trusted Publishing workflow.
+
+Thanks to TakkyTiggerTTT, TiggerTakkyTTT and the Crowdin translators and proofreaders.
+
 ## 0.2.0
 
 - Add annotations to recorded runs, choose comparison baselines, group results by category, and compare retained runs across projects and worktrees. Clarify when snapshots contain no recorded changes.

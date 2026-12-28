@@ -54,4 +54,9 @@ WhyChanged does not rotate a key within a retained history. To start a new histo
 
 ## Threat model and limitations
 
+The beta TUI reads local history without probing runtimes or checking for
+updates. It stores beta acceptance and language preferences locally. SQLite
+can create WAL sidecars. Treat the database, sidecars and screen recordings
+as sensitive, even when environment values are hidden.
+
 WhyChanged protects against accidental local disclosure through its own stored values. OS-backed protection helps when an attacker obtains a copy of the history directory without access to the credential store. A process running as the same user can still ask WhyChanged to fingerprint inputs and, subject to OS controls, can request the credential. Administrators, malware, crash dumps, backups, or filesystem snapshots may expose either the data or the key. Unlinking a migrated file does not erase older copies. Project paths, branch names, runtime versions, executable paths, timing, and command basenames can still be sensitive. Runtime probes use fixed arguments, bounded output, and a collection deadline. Optional PHP diagnostics accept only supported probe names and retain a version token, module names, or a summary of INI loading. A malicious executable already selected in `PATH` can still execute arbitrary code as the user, including network access. On Windows, Rust may route `.cmd` and `.bat` executables through `cmd.exe`; their argument parsing has platform-specific behavior and has not yet been verified by WhyChanged. WhyChanged itself does not transmit collected snapshots. Terminal and JSON diagnostics visibly escape control characters, but that is not secret detection. WhyChanged does not claim causal proof: reported differences are candidates that may be relevant to a failure.
