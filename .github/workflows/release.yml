@@ -148,7 +148,7 @@ jobs:
           "$hash  $env:ARTIFACT.zip" | Set-Content -NoNewline "$env:ARTIFACT.zip.sha256"
 
       - name: Upload archive and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -189,7 +189,7 @@ jobs:
         run: ./scripts/setup_wix.ps1
 
       - name: Upload source-built WiX toolchain for MSI jobs
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whychanged-source-built-wix-6.0.2
           path: ${{ runner.temp }}/whychanged-source-built-wix
@@ -250,7 +250,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'The disabled update check test failed.' }
 
       - name: Download source-built WiX Toolset
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: whychanged-source-built-wix-6.0.2
           path: ${{ runner.temp }}/whychanged-source-built-wix
@@ -264,7 +264,7 @@ jobs:
 
       - name: Download the already-built x64 Windows binary
         if: matrix.architecture == 'x64'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: whychanged-x86_64-pc-windows-msvc
           path: ${{ runner.temp }}/windows-x64-release
@@ -366,7 +366,7 @@ jobs:
           "$hash  $(Split-Path -Leaf $env:CURRENT_MSI)" | Set-Content -LiteralPath "$env:CURRENT_MSI.sha256" -Encoding ascii -NoNewline
 
       - name: Upload verified MSI and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: whychanged-windows-${{ matrix.architecture }}-msi
           path: |
@@ -390,27 +390,27 @@ jobs:
           persist-credentials: false
 
       - name: Download build artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: 'whychanged-*-apple-darwin'
           path: dist
           merge-multiple: true
 
       - name: Download Linux release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: 'whychanged-*-unknown-linux-gnu'
           path: dist
           merge-multiple: true
 
       - name: Download Windows portable release artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: whychanged-x86_64-pc-windows-msvc
           path: dist
 
       - name: Download Windows MSI release artifacts
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: 'whychanged-windows-*-msi'
           path: dist
