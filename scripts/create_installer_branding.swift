@@ -42,7 +42,6 @@ func drawLogo(_ path: String, in rect: CGRect, context: CGContext) {
 }
 
 let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-let lightLogo = root.appendingPathComponent("assets/branding/whychanged-logo-light.png").path
 let darkLogo = root.appendingPathComponent("assets/branding/whychanged-logo-dark.png").path
 let output = root.appendingPathComponent("installer/branding", isDirectory: true)
 try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
@@ -54,7 +53,7 @@ let white = Rgb(red: 0xF8 / 255, green: 0xFA / 255, blue: 0xFC / 255).color
 let banner = bitmap(width: 493, height: 58) { context in
     context.setFillColor(white.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: 493, height: 58))
-    drawLogo(lightLogo, in: CGRect(x: 18, y: 6, width: 204, height: 46), context: context)
+    // WiX overlays headings and descriptions across this banner; leave it clear.
     context.setFillColor(teal.cgColor)
     context.fill(CGRect(x: 0, y: 0, width: 493, height: 2))
 }
