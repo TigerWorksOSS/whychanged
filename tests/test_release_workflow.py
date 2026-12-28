@@ -248,6 +248,31 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
             python_test_step,
         )
 
+    def test_publish_crate_sends_user_agent_and_supports_safe_retry(self) -> None:
+        publish_crate_job = self.workflow.split("  publish-crate:\n", 1)[1]
+        self.assertIn("needs.publish.result == 'success'", publish_crate_job)
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'", publish_crate_job)
+        self.assertIn("environment:\n      name: crates-io", publish_crate_job)
+        self.assertIn("rust-lang/crates-io-auth-action@", publish_crate_job)
+        self.assertIn("--user-agent ", publish_crate_job)
+        self.assertIn("unexpected crates.io HTTP status", publish_crate_job)
+        self.assertIn("group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}", self.workflow)
+        verify_retry_step = publish_crate_job.split(
+            "- name: Verify existing GitHub release before retry\n", 1
+        )[1].split("\n      - ", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch'", verify_retry_step)
+        self.assertIn('git show "$commit:Cargo.toml" > "$tag_manifest"', verify_retry_step)
+        self.assertIn('git show "$commit:installer/architectures.json" > "$tag_architecture_manifest"', verify_retry_step)
+        self.assertIn("printf '{}\\n' > \"$tag_architecture_manifest\"", verify_retry_step)
+        self.assertIn('python3 scripts/validate_release_tag.py "$TAG" --manifest "$tag_manifest"', verify_retry_step)
+        self.assertIn('python3 scripts/verify_release_state.py "$TAG"', verify_retry_step)
+        self.assertIn('git merge-base --is-ancestor "$commit" origin/main', verify_retry_step)
+        self.assertIn("ref: ${{ github.event_name == 'workflow_dispatch' && 'refs/heads/main' || github.ref }}", publish_crate_job)
+        self.assertIn('ref: ${{ steps.verify_retry.outputs.commit }}', publish_crate_job)
+        self.assertIn('run: test "$(git rev-parse HEAD)" = "$VERIFIED_COMMIT"', publish_crate_job)
+        self.assertIn('gh release download "$TAG" --dir "$release_assets"', verify_retry_step)
+        self.assertIn('python3 scripts/verify_release_artifacts.py "$release_assets" \\\n            --manifest "$tag_manifest" \\\n            --architecture-manifest "$tag_architecture_manifest"', verify_retry_step)
+
 
 class ReleaseStateValidationTests(unittest.TestCase):
     def validate(self, tag: str, release: dict[str, object]) -> subprocess.CompletedProcess[str]:

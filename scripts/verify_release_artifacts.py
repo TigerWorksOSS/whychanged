@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
+import json
 import re
 import sys
 import tarfile
 import tomllib
 import zipfile
-import json
 from pathlib import Path
 
 from check_privacy import has_private_home_path
@@ -23,24 +24,25 @@ ARCHIVES = (
     "whychanged-x86_64-pc-windows-msvc.zip",
 )
 ROOT = Path(__file__).resolve().parents[1]
-MSI_ARCHITECTURES = tuple(
-    record["artifactArch"]
-    for record in json.loads((ROOT / "installer/architectures.json").read_text(encoding="utf-8")).values()
-)
 CHECKSUM_LINE = re.compile(r"([0-9a-f]{64})  ([^\r\n]+)\r?\n?\Z")
 
 
-def release_version() -> str:
-    with (ROOT / "Cargo.toml").open("rb") as manifest_file:
+def release_version(manifest_path: Path = ROOT / "Cargo.toml") -> str:
+    with manifest_path.open("rb") as manifest_file:
         manifest = tomllib.load(manifest_file)
     return manifest["package"]["version"]
 
 
-def package_names() -> tuple[str, ...]:
-    version = release_version()
+def package_names(
+    manifest_path: Path = ROOT / "Cargo.toml",
+    architecture_manifest_path: Path = ROOT / "installer/architectures.json",
+) -> tuple[str, ...]:
+    version = release_version(manifest_path)
+    architecture_manifest = json.loads(architecture_manifest_path.read_text(encoding="utf-8"))
+    msi_architectures = tuple(record["artifactArch"] for record in architecture_manifest.values())
     msi_packages = tuple(
         f"whychanged-v{version}-windows-{architecture}.msi"
-        for architecture in MSI_ARCHITECTURES
+        for architecture in msi_architectures
     )
     return (*ARCHIVES, *msi_packages)
 
@@ -96,11 +98,15 @@ def verify_archive(path: Path) -> None:
                 verify_member_privacy(path, contents.read())
 
 
-def verify(directory: Path) -> None:
+def verify(
+    directory: Path,
+    manifest_path: Path = ROOT / "Cargo.toml",
+    architecture_manifest_path: Path = ROOT / "installer/architectures.json",
+) -> None:
     if not directory.is_dir():
         fail("artifact directory does not exist")
 
-    packages = package_names()
+    packages = package_names(manifest_path, architecture_manifest_path)
     expected_files = {name for package in packages for name in (package, f"{package}.sha256")}
     actual_files = {entry.name for entry in directory.iterdir()}
     if actual_files != expected_files:
@@ -133,16 +139,24 @@ def verify(directory: Path) -> None:
 
 
 def main() -> int:
-    directory = Path(sys.argv[1]) if len(sys.argv) == 2 else Path("dist")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", nargs="?", type=Path, default=Path("dist"))
+    parser.add_argument("--manifest", type=Path, default=ROOT / "Cargo.toml")
+    parser.add_argument(
+        "--architecture-manifest",
+        type=Path,
+        default=ROOT / "installer/architectures.json",
+    )
+    args = parser.parse_args()
     try:
-        verify(directory)
+        verify(args.directory, args.manifest, args.architecture_manifest)
     except (OSError, UnicodeError, tarfile.TarError, zipfile.BadZipFile) as error:
         print(f"release artifact verification could not complete ({type(error).__name__})", file=sys.stderr)
         return 1
     except ValueError as error:
         print(f"release artifact verification failed: {error}", file=sys.stderr)
         return 1
-    print("Verified five platform archives, two Windows MSI packages, and their SHA-256 checksums.")
+    print("Verified release artifacts and their SHA-256 checksums.")
     return 0
 
 
