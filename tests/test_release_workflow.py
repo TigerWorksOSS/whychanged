@@ -255,13 +255,17 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
         self.assertIn("rust-lang/crates-io-auth-action@", publish_crate_job)
         self.assertIn("--user-agent ", publish_crate_job)
         self.assertIn("unexpected crates.io HTTP status", publish_crate_job)
-        self.assertIn("format('refs/tags/{0}', inputs.tag)", publish_crate_job)
+        self.assertIn("group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}", self.workflow)
         verify_retry_step = publish_crate_job.split(
             "- name: Verify existing GitHub release before retry\n", 1
         )[1].split("\n      - ", 1)[0]
         self.assertIn("if: github.event_name == 'workflow_dispatch'", verify_retry_step)
         self.assertIn('python3 scripts/validate_release_tag.py "$TAG"', verify_retry_step)
         self.assertIn('python3 scripts/verify_release_state.py "$TAG"', verify_retry_step)
+        self.assertIn('git fetch --no-tags origin main', verify_retry_step)
+        self.assertIn('git merge-base --is-ancestor "refs/tags/$TAG" FETCH_HEAD', verify_retry_step)
+        self.assertIn('gh release download "$TAG" --dir "$release_assets"', verify_retry_step)
+        self.assertIn('python3 scripts/verify_release_artifacts.py "$release_assets"', verify_retry_step)
 
 
 class ReleaseStateValidationTests(unittest.TestCase):

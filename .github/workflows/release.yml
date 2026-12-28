@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -481,8 +481,13 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/validate_release_tag.py "$TAG"
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "refs/tags/$TAG" FETCH_HEAD
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
           python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
+          release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
+          gh release download "$TAG" --dir "$release_assets"
+          python3 scripts/verify_release_artifacts.py "$release_assets"
       - name: Check crates.io version before authentication
         env:
           VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
