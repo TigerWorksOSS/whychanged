@@ -471,7 +471,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'refs/heads/main' || github.ref }}
+          fetch-depth: 0
           persist-credentials: false
       - name: Verify existing GitHub release before retry
         if: github.event_name == 'workflow_dispatch'
@@ -481,13 +482,18 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/validate_release_tag.py "$TAG"
-          git fetch --no-tags origin main
-          git merge-base --is-ancestor "refs/tags/$TAG" FETCH_HEAD
+          git merge-base --is-ancestor "refs/tags/$TAG" origin/main
           gh release view "$TAG" --json tagName,isDraft,isPrerelease,assets > "$RUNNER_TEMP/release.json"
           python3 scripts/verify_release_state.py "$TAG" "$RUNNER_TEMP/release.json"
           release_assets=$(mktemp -d "$RUNNER_TEMP/release-assets.XXXXXX")
           gh release download "$TAG" --dir "$release_assets"
           python3 scripts/verify_release_artifacts.py "$release_assets"
+      - name: Check out verified release tag for publication
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ format('refs/tags/{0}', inputs.tag) }}
+          persist-credentials: false
       - name: Check crates.io version before authentication
         env:
           VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
