@@ -194,7 +194,11 @@ pub(super) fn draw_setup(frame: &mut Frame, setup: &mut super::setup::Setup) -> 
                 t("setup_confirm"),
                 lines,
                 setup.save_failed,
-                t("setup_confirm_keys"),
+                t(if setup.save_failed {
+                    "setup_save_failed_keys"
+                } else {
+                    "setup_confirm_keys"
+                }),
             );
         }
     }
@@ -284,6 +288,7 @@ fn customization_frame(
     };
     let row = |y| Rect::new(area.x, area.y + y, area.width, 1);
     frame.render_widget(Line::from(ink.title(title)).alignment(alignment), row(0));
+    let footer_height = if error { 2 } else { 1 };
     let status_height = u16::from(error);
     frame.render_widget(
         Paragraph::new(lines).alignment(alignment),
@@ -291,7 +296,8 @@ fn customization_frame(
             area.x,
             area.y + 1,
             area.width,
-            area.height.saturating_sub(2 + status_height),
+            area.height
+                .saturating_sub(1 + status_height + footer_height),
         ),
     );
     if error && area.height >= 3 {
@@ -301,10 +307,21 @@ fn customization_frame(
                 Style::default().fg(ink.fail),
             )
             .alignment(alignment),
-            row(area.height - 2),
+            row(area.height - footer_height - 1),
         );
     }
-    frame.render_widget(Line::raw(keys).alignment(alignment), row(area.height - 1));
+    let keys_area = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(footer_height),
+        area.width,
+        footer_height,
+    );
+    frame.render_widget(
+        Paragraph::new(keys)
+            .alignment(alignment)
+            .wrap(Wrap { trim: true }),
+        keys_area,
+    );
 }
 
 fn draw_settings(frame: &mut Frame, app: &mut App) {

@@ -996,3 +996,53 @@ fn session_only_theme_does_not_leak_into_first_language_save() {
     assert!(prefs.locale().is_some());
     assert_eq!(app.theme, Theme::Light);
 }
+
+#[test]
+fn setup_save_failure_can_continue_for_session_without_acknowledging() {
+    use setup::{Action, Setup, Step};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    let legacy_language = dir.path().join("tui-language");
+    let legacy_beta = dir.path().join("tui-beta");
+    let history = dir.path().join("whychanged.sqlite3");
+    std::fs::write(&history, b"history fixture").unwrap();
+    std::fs::write(&legacy_language, b"ja\n").unwrap();
+    std::fs::write(&legacy_beta, b"accepted-v1 invalid").unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let mut app = App {
+        preference: Some(path.clone()),
+        locale: Locale::resolve("ja").unwrap(),
+        ..App::default()
+    };
+    let mut setup = Setup::new(app.customization());
+    for key in [Tab, Enter, Char('s'), Char('s')] {
+        assert_eq!(setup.key(key, true, &mut app), Action::Wait);
+    }
+    assert!(matches!(setup.step, Step::Confirm));
+    setup.draft = Draft {
+        language: Locale::all()
+            .position(|locale| locale.language().code == "fr")
+            .unwrap()
+            + 1,
+        theme: Theme::Nord,
+    };
+
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Wait);
+    assert!(setup.save_failed);
+    let screen = render_setup(&mut setup, 36, 10).1;
+    assert!(screen.contains("Preferences not saved"));
+    assert!(screen.contains("Retry") && screen.contains("Use for session"));
+
+    assert_eq!(setup.key(Char('c'), true, &mut app), Action::Done);
+    assert_eq!(app.theme, Theme::Nord);
+    assert_eq!(app.locale, Locale::resolve("fr").unwrap());
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read(&history).unwrap(), b"history fixture");
+
+    let prefs = Preferences::load(&path, &legacy_language, &legacy_beta);
+    assert!(!prefs.has_beta_acknowledgement());
+    assert_eq!(prefs.locale(), Locale::resolve("ja"));
+    assert_eq!(prefs.theme(), Theme::Default);
+}

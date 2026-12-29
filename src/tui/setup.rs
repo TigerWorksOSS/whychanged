@@ -81,6 +81,10 @@ impl Setup {
                 }
                 self.save_failed = true;
             }
+            (Step::Confirm, Char('c')) if usable && self.save_failed => {
+                app.apply_customization(self.draft);
+                return Action::Done;
+            }
             _ => {}
         }
         Action::Wait
