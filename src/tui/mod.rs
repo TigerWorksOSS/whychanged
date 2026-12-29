@@ -108,7 +108,7 @@ pub(super) fn run() -> Result<i32> {
         loop {
             let mut usable = false;
             terminal.draw(|frame| {
-                usable = view::draw_beta(frame, app.locale, continue_selected);
+                usable = view::draw_beta(frame, app.locale, continue_selected, app.theme);
             })?;
             if stop.load(Ordering::Relaxed) {
                 return Ok(130);

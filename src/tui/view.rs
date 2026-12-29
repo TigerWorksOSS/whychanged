@@ -17,6 +17,7 @@ struct Ink {
     accent: Color,
     pass: Color,
     fail: Color,
+    base: Style,
 }
 impl Ink {
     fn new(theme: Theme) -> Self {
@@ -31,17 +32,35 @@ impl Ink {
         } else {
             match (theme, truecolor) {
                 (Theme::Default, _) => (LightCyan, LightGreen, LightRed),
-                (Theme::Light, _) => (Blue, Green, Red),
-                (Theme::Nord, true) => (Rgb(136, 192, 208), Rgb(163, 190, 140), Rgb(191, 97, 106)),
+                (Theme::Light, true) => (Rgb(0, 57, 128), Rgb(0, 100, 40), Rgb(150, 25, 30)),
+                (Theme::Light, false) => (Blue, Green, Red),
+                (Theme::Nord, true) => (Rgb(136, 192, 208), Rgb(163, 190, 140), Rgb(239, 145, 151)),
                 (Theme::Dracula, true) => {
                     (Rgb(189, 147, 249), Rgb(80, 250, 123), Rgb(255, 121, 121))
                 }
-                (Theme::Nord, false) => (Cyan, Green, Red),
-                (Theme::Dracula, false) => (Magenta, Green, Red),
+                (Theme::Nord, false) => (LightCyan, LightGreen, LightRed),
+                (Theme::Dracula, false) => (LightMagenta, LightGreen, LightRed),
                 (Theme::Monochrome, _) => (Reset, Reset, Reset),
             }
         };
-        Self { accent, pass, fail }
+        let base = if no_color || matches!(theme, Theme::Default | Theme::Monochrome) {
+            Style::default()
+        } else {
+            let (fg, bg) = match (theme, truecolor) {
+                (Theme::Light, true) => (Rgb(30, 35, 42), Rgb(250, 250, 250)),
+                (Theme::Light, false) => (Black, White),
+                (Theme::Nord, true) => (Rgb(236, 239, 244), Rgb(46, 52, 64)),
+                (Theme::Dracula, true) => (Rgb(248, 248, 242), Rgb(40, 42, 54)),
+                _ => (White, Black),
+            };
+            Style::default().fg(fg).bg(bg)
+        };
+        Self {
+            accent,
+            pass,
+            fail,
+            base,
+        }
     }
     fn title(self, text: impl Into<String>) -> Span<'static> {
         Span::raw(text.into()).fg(self.accent).bold()
@@ -78,9 +97,12 @@ pub(super) fn draw_beta(
     frame: &mut Frame,
     locale: super::l10n::Locale,
     continue_selected: bool,
+    theme: Theme,
 ) -> bool {
     let area = frame.area();
     let t = |key| locale.text(key);
+    let ink = Ink::new(theme);
+    frame.render_widget(Block::default().style(ink.base), area);
     if area.width < 60 || area.height < 14 {
         frame.render_widget(
             Paragraph::new(t("beta_resize")).wrap(Wrap { trim: true }),
@@ -88,7 +110,6 @@ pub(super) fn draw_beta(
         );
         return false;
     }
-    let ink = Ink::new(Theme::Default);
     let lines = vec![
         Line::from(Span::raw(format!(" WhyChanged  /  {} ", t("beta_badge")))),
         Line::default(),
@@ -127,9 +148,13 @@ pub(super) fn draw_beta(
 }
 
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
+    draw_with_ink(frame, app, Ink::new(app.theme));
+}
+
+fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
     use Page::*;
     let a = frame.area();
-    let ink = Ink::new(app.theme);
+    frame.render_widget(Block::default().style(ink.base), a);
     let t = |key| app.locale.text(key);
     let f = |key: &str, args: &[(&str, &str)]| app.locale.format(key, args);
     app.too_small = a.width < 36 || a.height < 10;
@@ -876,11 +901,67 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
 mod palette_tests {
     use super::*;
     #[test]
+    fn themed_frames_cover_all_screens_and_capabilities() {
+        use ratatui::{Terminal, backend::TestBackend};
+        for theme in [Theme::Light, Theme::Nord, Theme::Dracula] {
+            for truecolor in [false, true] {
+                let ink = Ink::with_capabilities(theme, truecolor, false);
+                for page in [
+                    Page::Overview,
+                    Page::Theme,
+                    Page::SaveError,
+                    Page::Compare,
+                    Page::Help,
+                ] {
+                    let mut app = App {
+                        theme,
+                        page,
+                        ..App::default()
+                    };
+                    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+                    terminal
+                        .draw(|frame| draw_with_ink(frame, &mut app, ink))
+                        .unwrap();
+                    let buffer = terminal.backend().buffer();
+                    assert!(
+                        buffer
+                            .content
+                            .iter()
+                            .all(|cell| Some(cell.bg) == ink.base.bg),
+                        "{theme:?}"
+                    );
+                    assert!(buffer.content.iter().any(|cell| cell.fg == ink.accent));
+                    if matches!(page, Page::Overview | Page::Theme) {
+                        assert!(
+                            buffer
+                                .content
+                                .iter()
+                                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
+                        );
+                    }
+                }
+            }
+        }
+        for theme in Theme::ALL {
+            let ink = Ink::with_capabilities(theme, true, true);
+            assert_eq!(ink.base, Style::default());
+        }
+        assert_eq!(
+            Ink::with_capabilities(Theme::Default, true, false).base,
+            Style::default()
+        );
+        assert_eq!(
+            Ink::with_capabilities(Theme::Monochrome, false, false).base,
+            Style::default()
+        );
+    }
+
+    #[test]
     fn capabilities_and_monochrome_preserve_non_color_selection() {
         let rgb = Ink::with_capabilities(Theme::Nord, true, false);
         let ansi = Ink::with_capabilities(Theme::Nord, false, false);
         assert!(matches!(rgb.accent, Color::Rgb(..)));
-        assert_eq!(ansi.accent, Color::Cyan);
+        assert_eq!(ansi.accent, Color::LightCyan);
         for theme in Theme::ALL {
             let no_color = Ink::with_capabilities(theme, true, true);
             assert_eq!(

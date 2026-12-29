@@ -363,7 +363,14 @@ fn beta_confirmation_requires_explicit_selection_and_handles_resize() {
     assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Accept);
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
     terminal
-        .draw(|frame| assert!(view::draw_beta(frame, Locale::default(), false)))
+        .draw(|frame| {
+            assert!(view::draw_beta(
+                frame,
+                Locale::default(),
+                false,
+                Theme::Default
+            ))
+        })
         .unwrap();
     let text: String = terminal
         .backend()
