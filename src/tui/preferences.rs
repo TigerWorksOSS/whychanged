@@ -5,6 +5,8 @@ use std::{
     path::Path,
 };
 
+const BETA_VERSION: u64 = 1;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Theme {
@@ -63,6 +65,8 @@ pub(super) struct Preferences {
     pub theme: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "deserialize_lenient_bool")]
     pub beta_accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    beta_acknowledgement: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
@@ -87,6 +91,17 @@ impl Preferences {
         result.beta_accepted |= super::beta_accepted(legacy_beta);
         result
     }
+    pub fn has_beta_acknowledgement(&self) -> bool {
+        self.beta_accepted
+            || self
+                .beta_acknowledgement
+                .as_ref()
+                .and_then(serde_json::Value::as_u64)
+                == Some(BETA_VERSION)
+    }
+    pub fn acknowledge_beta(&mut self) {
+        self.beta_acknowledgement = Some(BETA_VERSION.into());
+    }
     pub fn lock(path: &Path) -> io::Result<std::fs::File> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         crate::platform::secure_dir(dir)?;
@@ -109,7 +124,9 @@ impl Preferences {
         temp.as_file().sync_all()?;
         temp.persist(path)?;
         #[cfg(unix)]
-        std::fs::File::open(dir)?.sync_all()?;
+        // The rename commits the update. A directory sync failure after it
+        // cannot be retried as though the previous preferences still exist.
+        let _ = std::fs::File::open(dir).and_then(|dir| dir.sync_all());
         Ok(())
     }
 }

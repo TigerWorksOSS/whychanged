@@ -351,36 +351,42 @@ fn navigation_keeps_full_labels_at_the_single_row_threshold() {
     }
 }
 
-#[test]
-fn beta_confirmation_requires_explicit_selection_and_handles_resize() {
-    let mut selected = false;
-    assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Exit);
-    assert_eq!(beta_key(Tab, false, &mut selected), BetaAction::Wait);
-    assert!(!selected);
-    assert_eq!(beta_key(Esc, false, &mut selected), BetaAction::Exit);
-    assert_eq!(beta_key(Left, true, &mut selected), BetaAction::Wait);
-    assert_eq!(beta_key(Enter, false, &mut selected), BetaAction::Wait);
-    assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Accept);
-    let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+fn render_setup(setup: &mut setup::Setup, width: u16, height: u16) -> (bool, String) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut usable = false;
     terminal
-        .draw(|frame| {
-            assert!(view::draw_beta(
-                frame,
-                Locale::default(),
-                false,
-                Theme::Default
-            ))
-        })
+        .draw(|frame| usable = view::draw_setup(frame, setup))
         .unwrap();
-    let text: String = terminal
+    let text = terminal
         .backend()
         .buffer()
         .content
         .iter()
         .map(|cell| cell.symbol())
         .collect();
+    (usable, text)
+}
+
+#[test]
+fn beta_confirmation_requires_explicit_selection_and_handles_resize() {
+    use setup::{Action, Setup, Step};
+
+    let mut app = App::default();
+    let mut setup = Setup::new(app.customization());
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Exit);
+    assert_eq!(setup.key(Tab, false, &mut app), Action::Wait);
+    assert!(!setup.continue_selected);
+    assert_eq!(setup.key(Esc, false, &mut app), Action::Exit);
+    let (usable, text) = render_setup(&mut setup, 36, 10);
+    assert!(usable);
+    assert!(text.contains("Welcome") && text.contains("Exit"));
+    let (_, text) = render_setup(&mut setup, 60, 14);
     assert!(text.contains("https://github.com/TigerWorksOSS/whychanged/issues"));
-    assert!(text.contains("Enter confirms"));
+    assert_eq!(setup.key(Left, true, &mut app), Action::Wait);
+    assert_eq!(setup.key(Enter, false, &mut app), Action::Wait);
+    assert!(matches!(setup.step, Step::Welcome));
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Wait);
+    assert!(matches!(setup.step, Step::Pick(_)));
     assert!(render(&mut App::default(), 80, 24).contains("BETA"));
 }
 
@@ -850,6 +856,124 @@ fn settings_picker_scrolls_in_a_localized_small_terminal() {
 }
 
 #[test]
+fn setup_back_and_skip_leave_choices_staged_until_confirmation() {
+    use setup::{Action, Setup, Step};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    let missing = dir.path().join("missing");
+    let mut app = App {
+        preference: Some(path.clone()),
+        ..App::default()
+    };
+    let mut setup = Setup::new(app.customization());
+    for key in [Tab, Enter, Down, Enter, End] {
+        assert_eq!(setup.key(key, true, &mut app), Action::Wait);
+    }
+    let (usable, text) = render_setup(&mut setup, 36, 10);
+    assert!(usable && text.contains("Monochrome") && text.contains("Skip"));
+    assert_ne!(setup.draft.language, 0);
+    assert_eq!(setup.draft.theme, Theme::Default);
+    for key in [Esc, Esc] {
+        assert_eq!(setup.key(key, false, &mut app), Action::Wait);
+    }
+    assert!(matches!(setup.step, Step::Welcome));
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Exit);
+    assert!(!path.exists());
+
+    let mut setup = Setup::new(app.customization());
+    for key in [Tab, Enter, Char('s'), Char('s')] {
+        assert_eq!(setup.key(key, true, &mut app), Action::Wait);
+    }
+    assert!(matches!(setup.step, Step::Confirm));
+    assert!(!path.exists());
+    let (usable, _) = render_setup(&mut setup, 35, 9);
+    assert!(!usable);
+    assert_eq!(setup.key(Enter, usable, &mut app), Action::Wait);
+    assert!(!path.exists());
+    let (usable, text) = render_setup(&mut setup, 36, 10);
+    assert!(text.contains("Save") && text.contains("Back") && text.contains("Exit"));
+    assert_eq!(setup.key(Enter, usable, &mut app), Action::Done);
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert!(prefs.has_beta_acknowledgement());
+    assert_eq!(prefs.locale(), None);
+    assert_eq!(prefs.theme(), Theme::Default);
+}
+
+#[test]
+fn setup_failed_write_can_exit_or_retry_without_losing_choices_or_history() {
+    use setup::{Action, Setup};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    let legacy_language = dir.path().join("tui-language");
+    let legacy_beta = dir.path().join("tui-beta");
+    let history = dir.path().join("whychanged.sqlite3");
+    std::fs::write(&history, b"history fixture").unwrap();
+    std::fs::write(&legacy_language, b"ja\n").unwrap();
+    std::fs::write(&legacy_beta, b"accepted-v1 garbage").unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let prefs = Preferences::load(&path, &legacy_language, &legacy_beta);
+    assert!(!prefs.has_beta_acknowledgement());
+    let mut app = App {
+        preference: Some(path.clone()),
+        language_choice: Locale::all()
+            .position(|l| Some(l) == prefs.locale())
+            .unwrap()
+            + 1,
+        locale: prefs.locale().unwrap(),
+        ..App::default()
+    };
+    let mut setup = Setup::new(app.customization());
+    for key in [Tab, Enter, Char('s'), End, Enter, Enter] {
+        assert_eq!(setup.key(key, true, &mut app), Action::Wait);
+    }
+
+    assert!(setup.save_failed);
+    assert_eq!(setup.draft.theme, Theme::Monochrome);
+    assert_eq!(app.theme, Theme::Default);
+    assert!(
+        render_setup(&mut setup, 36, 10)
+            .1
+            .contains("Preferences not saved")
+    );
+    assert_eq!(setup.key(Char('q'), true, &mut app), Action::Exit);
+    assert_eq!(std::fs::read(&history).unwrap(), b"history fixture");
+    assert_eq!(std::fs::read(&legacy_language).unwrap(), b"ja\n");
+    assert!(path.is_dir());
+
+    std::fs::remove_dir(&path).unwrap();
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Done);
+    let prefs = Preferences::load(&path, &legacy_language, &legacy_beta);
+    assert!(prefs.has_beta_acknowledgement());
+    assert_eq!(prefs.locale(), Locale::resolve("ja"));
+    assert_eq!(prefs.theme(), Theme::Monochrome);
+    assert_eq!(std::fs::read(&history).unwrap(), b"history fixture");
+}
+
+#[test]
+fn setup_acknowledgement_supports_legacy_and_rejects_unknown_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    let language = dir.path().join("tui-language");
+    let beta = dir.path().join("tui-beta");
+    std::fs::write(
+        &path,
+        r#"{"language":"fr","theme":"nord","beta_acknowledgement":99}"#,
+    )
+    .unwrap();
+    assert!(!Preferences::load(&path, &language, &beta).has_beta_acknowledgement());
+    save_beta_acceptance(&beta).unwrap();
+    let prefs = Preferences::load(&path, &language, &beta);
+    assert!(prefs.has_beta_acknowledgement());
+    assert_eq!(prefs.locale(), Locale::resolve("fr"));
+    assert_eq!(prefs.theme(), Theme::Nord);
+    std::fs::remove_file(&beta).unwrap();
+    std::fs::write(&path, r#"{"beta_accepted":true}"#).unwrap();
+    assert!(Preferences::load(&path, &language, &beta).has_beta_acknowledgement());
+}
+
+#[test]
 fn session_only_theme_does_not_leak_into_first_language_save() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tui-preferences.json");
@@ -871,4 +995,54 @@ fn session_only_theme_does_not_leak_into_first_language_save() {
     assert_eq!(prefs.theme(), Theme::Default);
     assert!(prefs.locale().is_some());
     assert_eq!(app.theme, Theme::Light);
+}
+
+#[test]
+fn setup_save_failure_can_continue_for_session_without_acknowledging() {
+    use setup::{Action, Setup, Step};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    let legacy_language = dir.path().join("tui-language");
+    let legacy_beta = dir.path().join("tui-beta");
+    let history = dir.path().join("whychanged.sqlite3");
+    std::fs::write(&history, b"history fixture").unwrap();
+    std::fs::write(&legacy_language, b"ja\n").unwrap();
+    std::fs::write(&legacy_beta, b"accepted-v1 invalid").unwrap();
+    std::fs::create_dir(&path).unwrap();
+
+    let mut app = App {
+        preference: Some(path.clone()),
+        locale: Locale::resolve("ja").unwrap(),
+        ..App::default()
+    };
+    let mut setup = Setup::new(app.customization());
+    for key in [Tab, Enter, Char('s'), Char('s')] {
+        assert_eq!(setup.key(key, true, &mut app), Action::Wait);
+    }
+    assert!(matches!(setup.step, Step::Confirm));
+    setup.draft = Draft {
+        language: Locale::all()
+            .position(|locale| locale.language().code == "fr")
+            .unwrap()
+            + 1,
+        theme: Theme::Nord,
+    };
+
+    assert_eq!(setup.key(Enter, true, &mut app), Action::Wait);
+    assert!(setup.save_failed);
+    let screen = render_setup(&mut setup, 36, 10).1;
+    assert!(screen.contains("Preferences not saved"));
+    assert!(screen.contains("Retry") && screen.contains("Use for session"));
+
+    assert_eq!(setup.key(Char('c'), true, &mut app), Action::Done);
+    assert_eq!(app.theme, Theme::Nord);
+    assert_eq!(app.locale, Locale::resolve("fr").unwrap());
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read(&history).unwrap(), b"history fixture");
+
+    let prefs = Preferences::load(&path, &legacy_language, &legacy_beta);
+    assert!(!prefs.has_beta_acknowledgement());
+    assert_eq!(prefs.locale(), Locale::resolve("ja"));
+    assert_eq!(prefs.theme(), Theme::Default);
 }

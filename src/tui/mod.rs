@@ -2,6 +2,7 @@
 mod customize;
 mod l10n;
 mod preferences;
+mod setup;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -98,19 +99,17 @@ pub(super) fn run() -> Result<i32> {
         preference,
         locale: choice.unwrap_or_else(Locale::system),
         theme: prefs.theme(),
-        beta_accepted: prefs.beta_accepted,
         language_choice: Locale::all()
             .position(|locale| Some(locale) == choice)
             .map_or(0, |i| i + 1),
         ..App::default()
     };
-    let mut save_failed = false;
-    if !app.beta_accepted {
-        let mut continue_selected = false;
+    if !prefs.has_beta_acknowledgement() {
+        let mut setup = setup::Setup::new(app.customization());
         loop {
             let mut usable = false;
             terminal.draw(|frame| {
-                usable = view::draw_beta(frame, app.locale, continue_selected, app.theme);
+                usable = view::draw_setup(frame, &mut setup);
             })?;
             if stop.load(Ordering::Relaxed) {
                 return Ok(130);
@@ -125,25 +124,19 @@ pub(super) fn run() -> Result<i32> {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
                     return Ok(130);
                 }
-                match beta_key(key.code, usable, &mut continue_selected) {
-                    BetaAction::Exit => return Ok(0),
-                    BetaAction::Accept => {
-                        app.beta_accepted = true;
-                        app.dirty_beta = true;
-                        save_failed = app.save_preferences().is_err();
-                        break;
-                    }
-                    BetaAction::Wait => {}
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(130);
+                }
+                match setup.key(key.code, usable, &mut app) {
+                    setup::Action::Exit => return Ok(0),
+                    setup::Action::Done => break,
+                    setup::Action::Wait => {}
                 }
             }
         }
     }
     terminal.draw(|frame| frame.render_widget(app.locale.text("loading"), frame.area()))?;
     app.reload();
-    if save_failed {
-        app.save_from = app.page;
-        app.page = Page::SaveError;
-    }
     loop {
         terminal.draw(|frame| view::draw(frame, &mut app))?;
         loop {
@@ -186,6 +179,7 @@ fn beta_key(key: KeyCode, usable: bool, continue_selected: &mut bool) -> BetaAct
         | KeyCode::Down
         | KeyCode::Tab
         | KeyCode::BackTab
+        | KeyCode::Char('j' | 'k')
             if usable =>
         {
             *continue_selected = !*continue_selected;
@@ -260,8 +254,6 @@ struct App {
     save_from: Page,
     dirty_language: bool,
     dirty_theme: bool,
-    dirty_beta: bool,
-    beta_accepted: bool,
     locale: Locale,
     preference: Option<std::path::PathBuf>,
     language_choice: usize,
@@ -274,10 +266,9 @@ struct App {
 impl App {
     fn save_preferences(&mut self) -> io::Result<()> {
         let draft = self.customization();
-        self.persist_customization(draft, false, self.beta_accepted)?;
+        self.persist_customization(draft, false, false)?;
         self.dirty_language = false;
         self.dirty_theme = false;
-        self.dirty_beta = false;
         Ok(())
     }
 
@@ -298,7 +289,7 @@ impl App {
         &self,
         draft: Draft,
         save_both: bool,
-        beta_accepted: bool,
+        acknowledge_beta: bool,
     ) -> io::Result<()> {
         let path = self
             .preference
@@ -307,8 +298,7 @@ impl App {
         let _lock = Preferences::lock(path)?;
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut prefs = Preferences::load(path, &dir.join("tui-language"), &dir.join("tui-beta"));
-        let write_all =
-            save_both || (!self.dirty_language && !self.dirty_theme && !self.dirty_beta);
+        let write_all = save_both || (!self.dirty_language && !self.dirty_theme);
         if write_all || self.dirty_language {
             prefs.language = language_at(draft.language).map(|l| l.language().code.to_owned());
         }
@@ -317,7 +307,9 @@ impl App {
                 draft.theme.name().to_ascii_lowercase(),
             ));
         }
-        prefs.beta_accepted |= beta_accepted;
+        if acknowledge_beta {
+            prefs.acknowledge_beta();
+        }
         prefs.save(path)
     }
     fn save_or_prompt(&mut self, return_page: Page) {
@@ -338,8 +330,6 @@ impl App {
             theme: self.theme,
             dirty_language: self.dirty_language,
             dirty_theme: self.dirty_theme,
-            dirty_beta: self.dirty_beta,
-            beta_accepted: self.beta_accepted,
             locale: self.locale,
             preference: self.preference.clone(),
             language_choice: self.language_choice,
@@ -529,12 +519,11 @@ impl App {
                 }
                 2 => {
                     let draft = self.settings.draft;
-                    match self.persist_customization(draft, true, self.beta_accepted) {
+                    match self.persist_customization(draft, true, false) {
                         Ok(()) => {
                             self.apply_customization(draft);
                             self.dirty_language = false;
                             self.dirty_theme = false;
-                            self.dirty_beta = false;
                             self.page = self.settings_from;
                         }
                         Err(_) => self.settings.save_failed = true,
@@ -598,10 +587,6 @@ impl App {
                 Char('c') => {
                     self.dirty_language = false;
                     self.dirty_theme = false;
-                    if self.dirty_beta {
-                        self.beta_accepted = false;
-                        self.dirty_beta = false;
-                    }
                     self.page = self.save_from;
                 }
                 Char('e') | Esc => return false,
