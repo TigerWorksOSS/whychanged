@@ -127,6 +127,7 @@ pub(super) fn run() -> Result<i32> {
                     BetaAction::Exit => return Ok(0),
                     BetaAction::Accept => {
                         app.beta_accepted = true;
+                        app.dirty_beta = true;
                         save_failed = app.save_preferences().is_err();
                         break;
                     }
@@ -254,6 +255,9 @@ struct App {
     theme_cursor: usize,
     theme_from: Page,
     save_from: Page,
+    dirty_language: bool,
+    dirty_theme: bool,
+    dirty_beta: bool,
     beta_accepted: bool,
     locale: Locale,
     preference: Option<std::path::PathBuf>,
@@ -263,7 +267,7 @@ struct App {
 }
 
 impl App {
-    fn save_preferences(&self) -> io::Result<()> {
+    fn save_preferences(&mut self) -> io::Result<()> {
         let language = self
             .language_choice
             .checked_sub(1)
@@ -273,16 +277,26 @@ impl App {
             .preference
             .as_deref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        let mut prefs: Preferences = std::fs::read(path)
+        let existing = std::fs::read(path)
             .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default();
-        prefs.language = language;
-        prefs.theme = Some(serde_json::Value::String(
-            self.theme.name().to_ascii_lowercase(),
-        ));
-        prefs.beta_accepted = self.beta_accepted;
-        prefs.save(path)
+            .and_then(|data| serde_json::from_slice::<Preferences>(&data).ok());
+        let write_all =
+            existing.is_none() || (!self.dirty_language && !self.dirty_theme && !self.dirty_beta);
+        let mut prefs = existing.unwrap_or_default();
+        if write_all || self.dirty_language {
+            prefs.language = language;
+        }
+        if write_all || self.dirty_theme {
+            prefs.theme = Some(serde_json::Value::String(
+                self.theme.name().to_ascii_lowercase(),
+            ));
+        }
+        prefs.beta_accepted |= self.beta_accepted;
+        prefs.save(path)?;
+        self.dirty_language = false;
+        self.dirty_theme = false;
+        self.dirty_beta = false;
+        Ok(())
     }
     fn save_or_prompt(&mut self, return_page: Page) {
         if self.save_preferences().is_err() {
@@ -300,6 +314,9 @@ impl App {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
         let mut fresh = Self {
             theme: self.theme,
+            dirty_language: self.dirty_language,
+            dirty_theme: self.dirty_theme,
+            dirty_beta: self.dirty_beta,
             beta_accepted: self.beta_accepted,
             locale: self.locale,
             preference: self.preference.clone(),
@@ -501,6 +518,7 @@ impl App {
                 self.locale = choice.unwrap_or_else(Locale::system);
                 self.language_choice = self.language_cursor;
                 self.message.clear();
+                self.dirty_language = true;
                 self.save_or_prompt(self.language_from);
             }
             _ if self.page == Language => {
@@ -522,7 +540,10 @@ impl App {
                 self.theme = self.theme_saved;
                 self.page = self.theme_from;
             }
-            Enter if self.page == Theme => self.save_or_prompt(self.theme_from),
+            Enter if self.page == Theme => {
+                self.dirty_theme = true;
+                self.save_or_prompt(self.theme_from);
+            }
             _ if self.page == Theme => {
                 self.theme_cursor = move_cursor(key, self.theme_cursor, step)
                     .min(preferences::Theme::ALL.len() - 1);

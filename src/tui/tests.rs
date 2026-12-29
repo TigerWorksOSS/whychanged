@@ -667,3 +667,73 @@ fn language_shortcut_cannot_save_a_theme_preview() {
         Theme::Default
     );
 }
+
+#[test]
+fn concurrent_preference_saves_preserve_unrelated_and_future_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+    std::fs::write(
+        &path,
+        r#"{"language":"fr","theme":"future-theme","beta_accepted":true,"onboarding":true}"#,
+    )
+    .unwrap();
+
+    let mut session_lang = sample();
+    session_lang.preference = Some(path.clone());
+    let mut session_theme = sample();
+    session_theme.preference = Some(path.clone());
+
+    // Changing language preserves unknown future theme, beta_accepted, and extra fields.
+    session_lang.key(Char('l'));
+    let ja = Locale::resolve("ja").unwrap();
+    let ja_index = Locale::all().position(|l| l == ja).unwrap() + 1;
+    for _ in 0..ja_index {
+        session_lang.key(Down);
+    }
+    session_lang.key(Enter);
+    let after_lang = Preferences::load(&path, &missing, &missing);
+    assert_eq!(after_lang.locale(), Some(ja));
+    assert_eq!(
+        after_lang.theme,
+        Some(serde_json::Value::String("future-theme".into()))
+    );
+    assert!(after_lang.beta_accepted);
+    assert_eq!(
+        after_lang.extra.get("onboarding"),
+        Some(&serde_json::Value::Bool(true))
+    );
+
+    // A second session changing theme does not overwrite the language saved by the first.
+    session_theme.key(Char('t'));
+    session_theme.key(Down);
+    session_theme.key(Down);
+    assert_eq!(session_theme.theme, Theme::Nord);
+    session_theme.key(Enter);
+    let after_theme = Preferences::load(&path, &missing, &missing);
+    assert_eq!(after_theme.locale(), Some(ja));
+    assert_eq!(after_theme.theme(), Theme::Nord);
+    assert!(after_theme.beta_accepted);
+    assert_eq!(
+        after_theme.extra.get("onboarding"),
+        Some(&serde_json::Value::Bool(true))
+    );
+}
+
+#[test]
+fn invalid_field_types_do_not_discard_other_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+
+    std::fs::write(
+        &path,
+        r#"{"language":123,"theme":"nord","beta_accepted":"yes","future":1}"#,
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.locale(), None);
+    assert_eq!(prefs.theme(), Theme::Nord);
+    assert!(!prefs.beta_accepted);
+    assert_eq!(prefs.extra.get("future"), Some(&serde_json::json!(1)));
+}

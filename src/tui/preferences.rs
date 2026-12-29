@@ -36,12 +36,32 @@ impl Theme {
         Self::ALL.iter().position(|item| *item == self).unwrap_or(0)
     }
 }
+fn deserialize_opt_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_str()
+        .map(str::to_owned))
+}
+
+fn deserialize_lenient_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_bool()
+        .unwrap_or(false))
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Preferences {
+    #[serde(default, deserialize_with = "deserialize_opt_string")]
     pub language: Option<String>,
     // Parse separately so an unknown theme never discards a valid language.
     pub theme: Option<serde_json::Value>,
+    #[serde(default, deserialize_with = "deserialize_lenient_bool")]
     pub beta_accepted: bool,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,

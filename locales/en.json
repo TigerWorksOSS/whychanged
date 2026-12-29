@@ -67,6 +67,7 @@
   "help_select": "Select or scroll",
   "help_snapshot": "Inspect snapshot",
   "help_tabs": "Overview, history, timeline",
+  "help_theme": "Dark / light / mono",
   "hint_dependency": "Check tracked files and dependency resolution.",
   "hint_environment": "Check where this variable is set. Values stay hidden.",
   "hint_git": "Review the revision and local edits.",
@@ -142,6 +143,5 @@
   "save_error_choices": "Could not save preferences. Retry, continue for this session, or exit.",
   "save_error_hint": "r retry  c continue  e exit",
   "help_choose_theme": "Choose theme",
-  "help_theme": "Dark / light / mono",
   "theme_hint": "theme"
 }
