@@ -1,4 +1,5 @@
 //! Read-only terminal history browser. No capture, shell or update paths.
+mod customize;
 mod l10n;
 mod preferences;
 #[cfg(test)]
@@ -17,6 +18,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
+use customize::{Draft, Field, Picker, Settings, language_at};
 use l10n::Locale;
 use preferences::{Preferences, Theme};
 use ratatui::{Terminal, backend::CrosstermBackend};
@@ -222,6 +224,7 @@ enum Page {
     Language,
     Theme,
     SaveError,
+    Settings,
 }
 
 #[derive(Default)]
@@ -264,15 +267,39 @@ struct App {
     language_choice: usize,
     language_cursor: usize,
     language_from: Page,
+    settings: Settings,
+    settings_from: Page,
 }
 
 impl App {
     fn save_preferences(&mut self) -> io::Result<()> {
-        let language = self
-            .language_choice
-            .checked_sub(1)
-            .and_then(|i| Locale::all().nth(i))
-            .map(|l| l.language().code.to_owned());
+        let draft = self.customization();
+        self.persist_customization(draft, false, self.beta_accepted)?;
+        self.dirty_language = false;
+        self.dirty_theme = false;
+        self.dirty_beta = false;
+        Ok(())
+    }
+
+    fn customization(&self) -> Draft {
+        Draft {
+            language: self.language_choice,
+            theme: self.theme,
+        }
+    }
+
+    fn apply_customization(&mut self, draft: Draft) {
+        self.language_choice = draft.language;
+        self.locale = draft.locale();
+        self.theme = draft.theme;
+    }
+
+    fn persist_customization(
+        &self,
+        draft: Draft,
+        save_both: bool,
+        beta_accepted: bool,
+    ) -> io::Result<()> {
         let path = self
             .preference
             .as_deref()
@@ -280,21 +307,18 @@ impl App {
         let _lock = Preferences::lock(path)?;
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         let mut prefs = Preferences::load(path, &dir.join("tui-language"), &dir.join("tui-beta"));
-        let write_all = !self.dirty_language && !self.dirty_theme && !self.dirty_beta;
+        let write_all =
+            save_both || (!self.dirty_language && !self.dirty_theme && !self.dirty_beta);
         if write_all || self.dirty_language {
-            prefs.language = language;
+            prefs.language = language_at(draft.language).map(|l| l.language().code.to_owned());
         }
         if write_all || self.dirty_theme {
             prefs.theme = Some(serde_json::Value::String(
-                self.theme.name().to_ascii_lowercase(),
+                draft.theme.name().to_ascii_lowercase(),
             ));
         }
-        prefs.beta_accepted |= self.beta_accepted;
-        prefs.save(path)?;
-        self.dirty_language = false;
-        self.dirty_theme = false;
-        self.dirty_beta = false;
-        Ok(())
+        prefs.beta_accepted |= beta_accepted;
+        prefs.save(path)
     }
     fn save_or_prompt(&mut self, return_page: Page) {
         if self.save_preferences().is_err() {
@@ -478,10 +502,58 @@ impl App {
         Ok(())
     }
 
+    fn settings_key(&mut self, key: KeyCode) {
+        use KeyCode::*;
+        if let Some(picker) = &mut self.settings.picker {
+            match key {
+                Esc => self.settings.picker = None,
+                Enter => {
+                    picker.select(&mut self.settings.draft);
+                    self.settings.picker = None;
+                }
+                _ => picker.navigate(key, self.height),
+            }
+            return;
+        }
+
+        match key {
+            Esc => self.page = self.settings_from,
+            Enter => match self.settings.cursor {
+                0 | 1 => {
+                    let field = if self.settings.cursor == 0 {
+                        Field::Language
+                    } else {
+                        Field::Theme
+                    };
+                    self.settings.picker = Some(Picker::new(field, self.settings.draft));
+                }
+                2 => {
+                    let draft = self.settings.draft;
+                    match self.persist_customization(draft, true, self.beta_accepted) {
+                        Ok(()) => {
+                            self.apply_customization(draft);
+                            self.dirty_language = false;
+                            self.dirty_theme = false;
+                            self.dirty_beta = false;
+                            self.page = self.settings_from;
+                        }
+                        Err(_) => self.settings.save_failed = true,
+                    }
+                }
+                3 => self.page = self.settings_from,
+                _ => self.settings.draft = Draft::default(),
+            },
+            _ => self.settings.cursor = move_cursor(key, self.settings.cursor, self.height).min(4),
+        }
+    }
+
     fn key(&mut self, key: KeyCode) -> bool {
         use KeyCode::*;
         use Page::*;
         if self.too_small {
+            if self.page == Settings && key == Esc {
+                self.settings_key(key);
+            }
             return key != Char('q');
         }
         if self.editing {
@@ -507,12 +579,10 @@ impl App {
         let step = self.height.max(1);
         match key {
             Char('q') => return false,
+            _ if self.page == Settings => self.settings_key(key),
             Esc | Char('l' | 'L') if self.page == Language => self.page = self.language_from,
             Enter if self.page == Language => {
-                let choice = self
-                    .language_cursor
-                    .checked_sub(1)
-                    .and_then(|i| Locale::all().nth(i));
+                let choice = language_at(self.language_cursor);
                 self.locale = choice.unwrap_or_else(Locale::system);
                 self.language_choice = self.language_cursor;
                 self.message.clear();
@@ -560,6 +630,14 @@ impl App {
                 self.theme_saved = self.theme;
                 self.theme_cursor = self.theme.index();
                 self.page = Theme;
+            }
+            Char('s') => {
+                self.settings_from = self.page;
+                self.settings = customize::Settings {
+                    draft: self.customization(),
+                    ..Default::default()
+                };
+                self.page = Settings;
             }
             Esc | Char('?') if self.page == Help => self.page = self.help_from,
             _ if self.page == Help => {

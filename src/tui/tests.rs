@@ -739,6 +739,117 @@ fn invalid_field_types_do_not_discard_other_preferences() {
 }
 
 #[test]
+fn settings_preview_cancel_save_and_reset_preserve_history_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    std::fs::write(&path, r#"{"beta_accepted":true,"future":1}"#).unwrap();
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    for key in [Char('2'), Char('/'), Char('c'), Enter, End, Char('b')] {
+        app.key(key);
+    }
+    for key in [Char('s'), Char('j'), Enter, End] {
+        app.key(key);
+    }
+    let screen = render(&mut app, 36, 10);
+    assert!(screen.contains("Monochrome"));
+    assert!(screen.contains("PASS") && screen.contains("FAIL"));
+    assert_eq!(app.theme, Theme::Default);
+    for key in [Esc, Esc] {
+        app.key(key);
+    }
+    assert!(app.page == Page::History);
+    assert_eq!(app.query, "c");
+    assert_eq!(app.current().unwrap().id, 1);
+    assert_eq!(app.pinned, Some(1));
+
+    for key in [
+        Char('s'),
+        Enter,
+        Down,
+        Enter,
+        Down,
+        Enter,
+        End,
+        Enter,
+        Down,
+        Enter,
+    ] {
+        app.key(key);
+    }
+    assert!(app.page == Page::History);
+    let missing = dir.path().join("missing");
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.locale(), language_at(1));
+    assert_eq!(prefs.theme(), Theme::Monochrome);
+    assert!(prefs.beta_accepted);
+    assert_eq!(prefs.extra.get("future"), Some(&serde_json::json!(1)));
+
+    for key in [Char('s'), End, Enter] {
+        app.key(key);
+    }
+    assert_eq!(app.settings.draft.language, 0);
+    assert_eq!(app.settings.draft.theme, Theme::Default);
+    assert_eq!(app.theme, Theme::Monochrome);
+    for key in [Up, Up, Enter] {
+        app.key(key);
+    }
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.locale(), None);
+    assert_eq!(prefs.theme(), Theme::Default);
+}
+
+#[test]
+fn settings_is_discoverable_and_failed_save_keeps_draft_for_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = App {
+        preference: Some(path.clone()),
+        ..App::default()
+    };
+    assert!(render(&mut app, 36, 10).contains("s Settings"));
+    for key in [Char('/'), Char('s'), Char('l'), Char('L')] {
+        app.key(key);
+    }
+    assert_eq!(app.query, "slL");
+    for key in [Esc, Char('?')] {
+        app.key(key);
+    }
+    assert!(render(&mut app, 36, 10).contains("Settings"));
+    for key in [Char('s'), Down, Enter, Down, Enter, Down, Enter] {
+        app.key(key);
+    }
+    assert!(app.page == Page::Settings);
+    assert!(app.settings.save_failed);
+    assert_eq!(app.theme, Theme::Default);
+    assert_eq!(app.settings.draft.theme, Theme::Light);
+    std::fs::remove_dir(&path).unwrap();
+    app.key(Enter);
+    assert!(app.page == Page::Help);
+    assert_eq!(app.theme, Theme::Light);
+}
+
+#[test]
+fn settings_picker_scrolls_in_a_localized_small_terminal() {
+    let locale = Locale::resolve("ja").unwrap();
+    let mut app = App {
+        language_choice: Locale::all().position(|item| item == locale).unwrap() + 1,
+        locale,
+        ..App::default()
+    };
+    for key in [Char('s'), Enter, End] {
+        app.key(key);
+    }
+    let last = Locale::all().last().unwrap().language().code;
+    assert!(render(&mut app, 36, 10).contains(last));
+    assert!(render(&mut app, 35, 9).contains("36"));
+    app.key(Esc);
+    assert!(app.settings.picker.is_none());
+    assert!(render(&mut app, 36, 10).contains("Settings"));
+}
+
+#[test]
 fn session_only_theme_does_not_leak_into_first_language_save() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tui-preferences.json");
