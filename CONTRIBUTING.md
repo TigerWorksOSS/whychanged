@@ -10,7 +10,7 @@ placeholders and review. The hourly sync proposes approved changes through a PR.
 
 ## Development setup
 
-Install Rust 1.85 or newer with the `rustfmt` and `clippy` components, Git, and
+Install Rust 1.88 or newer with the `rustfmt` and `clippy` components, Git, and
 a C compiler supported by `rusqlite`'s bundled SQLite build. On Linux, install
 Zsh and Fish to run the shell integration tests locally; routine Linux CI
 installs them when absent. Tests use temporary directories and need no database

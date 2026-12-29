@@ -440,16 +440,16 @@ fn compare_map<T, F>(
             details: None,
         }),
         (Some(old), Some(new)) => {
-            if old != new {
-                if let Some(detail) = changed_value(old, new) {
-                    changes.push(Change {
-                        category: category.into(),
-                        item: key.clone(),
-                        before: Some(label("change_previous", "previous")),
-                        after: Some(detail),
-                        details: None,
-                    });
-                }
+            if old != new
+                && let Some(detail) = changed_value(old, new)
+            {
+                changes.push(Change {
+                    category: category.into(),
+                    item: key.clone(),
+                    before: Some(label("change_previous", "previous")),
+                    after: Some(detail),
+                    details: None,
+                });
             }
         }
         (None, None) => unreachable!(),

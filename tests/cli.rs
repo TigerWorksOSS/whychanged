@@ -2405,15 +2405,16 @@ fn wrapper_directed_signal_reaches_child_with_controlling_terminal() {
         let mut wrapper_pid = None;
         let mut process_group = None;
         while Instant::now() < deadline {
-            if sender_wrapper_ready.exists() && sender_grandchild_ready.exists() {
-                if let Ok(info) = fs::read_to_string(&sender_child_info) {
-                    let mut fields = info.split_whitespace();
-                    let _child_pid = fields.next();
-                    wrapper_pid = fields.next().and_then(|value| value.parse::<i32>().ok());
-                    process_group = fields.next().and_then(|value| value.parse::<i32>().ok());
-                    if wrapper_pid.is_some() && process_group.is_some() {
-                        break;
-                    }
+            if sender_wrapper_ready.exists()
+                && sender_grandchild_ready.exists()
+                && let Ok(info) = fs::read_to_string(&sender_child_info)
+            {
+                let mut fields = info.split_whitespace();
+                let _child_pid = fields.next();
+                wrapper_pid = fields.next().and_then(|value| value.parse::<i32>().ok());
+                process_group = fields.next().and_then(|value| value.parse::<i32>().ok());
+                if wrapper_pid.is_some() && process_group.is_some() {
+                    break;
                 }
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -2766,7 +2767,7 @@ fn doctor_probes_go_and_existing_runtime_tools() {
             .env("PATH", &bin)
             .output()
             .unwrap();
-        assert!(output.status.success(), "{:?}", output);
+        assert!(output.status.success(), "{output:?}");
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         report["relevant_runtimes"].as_object().unwrap().clone()
     };

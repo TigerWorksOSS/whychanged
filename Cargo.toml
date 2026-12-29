@@ -5,7 +5,7 @@ edition = "2024"
 license = "MIT"
 description = "A local-first CLI that explains what changed since your last successful development command."
 repository = "https://github.com/TigerWorksOSS/whychanged"
-rust-version = "1.85"
+rust-version = "1.88"
 exclude = [".github/**", "crowdin.yml", "docs/**", "packaging/**", "scripts/**", "tests/**"]
 
 [features]
@@ -19,7 +19,7 @@ fs2 = "0.4"
 getrandom = "0.4"
 hmac = "0.13"
 httpdate = "1"
-ratatui = { version = "0.29", default-features = false, features = ["crossterm", "unstable-rendered-line-info"] }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "unstable-rendered-line-info"] }
 crossterm = { version = "0.29", default-features = false, features = ["events", "windows"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
