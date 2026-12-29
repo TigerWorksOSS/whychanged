@@ -32,7 +32,7 @@ impl Ink {
         } else {
             match (theme, truecolor) {
                 (Theme::Default, _) => (LightCyan, LightGreen, LightRed),
-                (Theme::Light, true) => (Rgb(0, 57, 128), Rgb(0, 100, 40), Rgb(150, 25, 30)),
+                (Theme::Light, true) => (Rgb(49, 94, 145), Rgb(38, 115, 68), Rgb(180, 35, 50)),
                 (Theme::Light, false) => (Blue, Green, Red),
                 (Theme::Nord, true) => (Rgb(136, 192, 208), Rgb(163, 190, 140), Rgb(239, 145, 151)),
                 (Theme::Dracula, true) => {
@@ -47,7 +47,7 @@ impl Ink {
             Style::default()
         } else {
             let (fg, bg) = match (theme, truecolor) {
-                (Theme::Light, true) => (Rgb(30, 35, 42), Rgb(250, 250, 250)),
+                (Theme::Light, true) => (Rgb(36, 41, 47), Rgb(240, 242, 245)),
                 (Theme::Light, false) => (Black, White),
                 (Theme::Nord, true) => (Rgb(236, 239, 244), Rgb(46, 52, 64)),
                 (Theme::Dracula, true) => (Rgb(248, 248, 242), Rgb(40, 42, 54)),
@@ -900,6 +900,34 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
 #[cfg(test)]
 mod palette_tests {
     use super::*;
+    #[test]
+    fn light_palette_uses_requested_colors_and_ansi_fallback() {
+        let rgb = Ink::with_capabilities(Theme::Light, true, false);
+        assert_eq!(
+            rgb.base,
+            Style::default()
+                .fg(Color::Rgb(36, 41, 47))
+                .bg(Color::Rgb(240, 242, 245))
+        );
+        assert_eq!(
+            (rgb.accent, rgb.pass, rgb.fail),
+            (
+                Color::Rgb(49, 94, 145),
+                Color::Rgb(38, 115, 68),
+                Color::Rgb(180, 35, 50)
+            )
+        );
+        let ansi = Ink::with_capabilities(Theme::Light, false, false);
+        assert_eq!(
+            ansi.base,
+            Style::default().fg(Color::Black).bg(Color::White)
+        );
+        assert_eq!(
+            (ansi.accent, ansi.pass, ansi.fail),
+            (Color::Blue, Color::Green, Color::Red)
+        );
+    }
+
     #[test]
     fn themed_frames_cover_all_screens_and_capabilities() {
         use ratatui::{Terminal, backend::TestBackend};
