@@ -1,4 +1,4 @@
-use super::{App, Page, preferences::Theme};
+use super::{App, Draft, Field, Page, Picker, l10n::Locale, preferences::Theme};
 use crate::{
     comparison,
     diagnostics::{format_time, sanitize_text},
@@ -147,6 +147,165 @@ pub(super) fn draw_beta(
     true
 }
 
+fn picker_lines(
+    locale: Locale,
+    picker: &Picker,
+    draft: Draft,
+    height: usize,
+) -> Vec<Line<'static>> {
+    let (options, chosen) = match picker.field {
+        Field::Language => (
+            std::iter::once(locale.text("system_language").to_owned())
+                .chain(Locale::all().map(|locale| {
+                    let language = locale.language();
+                    format!("{}  {}", language.name, language.code)
+                }))
+                .collect::<Vec<_>>(),
+            draft.language,
+        ),
+        Field::Theme => (
+            Theme::ALL.iter().map(|theme| theme.name().into()).collect(),
+            draft.theme.index(),
+        ),
+    };
+    let window = item_window(picker.cursor, options.len(), height);
+    options
+        .into_iter()
+        .enumerate()
+        .skip(window.start)
+        .take(window.len())
+        .map(|(i, name)| {
+            let marker = if i == chosen { "●" } else { " " };
+            Line::raw(format!(" {marker} {name}")).style(selected(i == picker.cursor))
+        })
+        .collect()
+}
+
+fn customization_summary(locale: Locale, draft: Draft) -> [String; 2] {
+    let language = super::language_at(draft.language)
+        .map_or_else(|| locale.text("system_language"), |l| l.language().name);
+    [
+        format!("{}  {language}", locale.text("language_title").trim()),
+        format!(
+            "{}  {}",
+            locale.text("theme_title").trim(),
+            draft.theme.name()
+        ),
+    ]
+}
+
+fn preview(locale: Locale, ink: Ink) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(" › ", selected(true)),
+        Span::raw(format!("  ✓ {}  ", locale.text("pass"))).fg(ink.pass),
+        Span::raw(format!("× {}", locale.text("fail"))).fg(ink.fail),
+    ])
+}
+
+fn preview_theme(draft: Draft, picker: Option<&Picker>) -> Theme {
+    match picker {
+        Some(picker) if matches!(picker.field, Field::Theme) => Theme::ALL[picker.cursor],
+        _ => draft.theme,
+    }
+}
+
+fn customization_frame(
+    frame: &mut Frame,
+    locale: Locale,
+    ink: Ink,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    error: bool,
+    keys: &str,
+) {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(ink.base), area);
+    if area.height == 0 {
+        return;
+    }
+    let alignment = if locale.language().rtl {
+        Alignment::Right
+    } else {
+        Alignment::Left
+    };
+    let row = |y| Rect::new(area.x, area.y + y, area.width, 1);
+    frame.render_widget(Line::from(ink.title(title)).alignment(alignment), row(0));
+    let status_height = u16::from(error);
+    frame.render_widget(
+        Paragraph::new(lines).alignment(alignment),
+        Rect::new(
+            area.x,
+            area.y + 1,
+            area.width,
+            area.height.saturating_sub(2 + status_height),
+        ),
+    );
+    if error && area.height >= 3 {
+        frame.render_widget(
+            Line::styled(
+                locale.text("save_error_title").trim(),
+                Style::default().fg(ink.fail),
+            )
+            .alignment(alignment),
+            row(area.height - 2),
+        );
+    }
+    frame.render_widget(Line::raw(keys).alignment(alignment), row(area.height - 1));
+}
+
+fn draw_settings(frame: &mut Frame, app: &mut App) {
+    let settings = &app.settings;
+    let draft = settings.draft;
+    let locale = draft.locale();
+    let t = |key| locale.text(key);
+    let ink = Ink::new(preview_theme(draft, settings.picker.as_ref()));
+    let height = usize::from(frame.area().height);
+    let (title, lines) = if let Some(picker) = &settings.picker {
+        let theme_picker = matches!(picker.field, Field::Theme);
+        let title = t(if theme_picker {
+            "theme_title"
+        } else {
+            "language_title"
+        });
+        app.height = height.saturating_sub(3 + usize::from(theme_picker));
+        let mut lines = picker_lines(locale, picker, draft, app.height);
+        if theme_picker {
+            lines.push(preview(locale, ink));
+        }
+        (title, lines)
+    } else {
+        let [language, theme] = customization_summary(locale, draft);
+        let mut lines: Vec<_> = [
+            language,
+            theme,
+            t("settings_save").into(),
+            t("settings_cancel").into(),
+            t("settings_reset").into(),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| {
+            Line::raw(format!(
+                " {} {label}",
+                if i == settings.cursor { "›" } else { " " }
+            ))
+            .style(selected(i == settings.cursor))
+        })
+        .collect();
+        lines.push(preview(locale, ink));
+        (t("settings_title"), lines)
+    };
+    customization_frame(
+        frame,
+        locale,
+        ink,
+        title,
+        lines,
+        settings.save_failed && settings.picker.is_none(),
+        "↑↓ / j k   Enter   Esc",
+    );
+}
+
 pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     draw_with_ink(frame, app, Ink::new(app.theme));
 }
@@ -158,6 +317,10 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
     let t = |key| app.locale.text(key);
     let f = |key: &str, args: &[(&str, &str)]| app.locale.format(key, args);
     app.too_small = a.width < 36 || a.height < 10;
+    if app.page == Settings && !app.too_small {
+        draw_settings(frame, app);
+        return;
+    }
     if app.too_small {
         frame.render_widget(Paragraph::new(t("resize")).wrap(Wrap { trim: true }), a);
         return;
@@ -241,6 +404,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         Language => t("language_title").into(),
         Theme => t("theme_title").into(),
         SaveError => t("save_error_title").into(),
+        Settings => unreachable!(),
         _ if app.editing || !app.query.is_empty() => {
             format!(" / {}{} ", app.query, if app.editing { "▏" } else { "" })
         }
@@ -273,6 +437,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
     let foot = match app.page {
         Help => {
             for (key, desc) in [
+                ("s", t("settings_title")),
                 ("1 2 3 / Tab", t("help_tabs")),
                 ("p / Enter", t("help_projects")),
                 ("↑ ↓ / k j", t("help_select")),
@@ -303,42 +468,30 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
             t("foot_help")
         }
         Language => {
-            let options = std::iter::once((t("system_language"), "")).chain(
-                super::l10n::Locale::all().map(|locale| {
-                    let language = locale.language();
-                    (language.name, language.code)
-                }),
+            lines = picker_lines(
+                app.locale,
+                &Picker {
+                    field: Field::Language,
+                    cursor: app.language_cursor,
+                },
+                app.customization(),
+                app.height,
             );
-            let count = super::l10n::Locale::all().len() + 1;
-            let window = item_window(app.language_cursor, count, app.height);
-            for (i, (name, code)) in options.enumerate().skip(window.start).take(window.len()) {
-                let marker = if i == app.language_choice { "●" } else { " " };
-                lines.push(
-                    Line::raw(format!(" {marker} {name}  {code}"))
-                        .style(selected(i == app.language_cursor)),
-                );
-            }
             t("foot_language")
         }
         Theme => {
-            for i in item_window(
-                app.theme_cursor,
-                super::preferences::Theme::ALL.len(),
+            lines = picker_lines(
+                app.locale,
+                &Picker {
+                    field: Field::Theme,
+                    cursor: app.theme_cursor,
+                },
+                Draft {
+                    theme: app.theme_saved,
+                    ..app.customization()
+                },
                 app.height,
-            ) {
-                let marker = if super::preferences::Theme::ALL[i] == app.theme_saved {
-                    "●"
-                } else {
-                    " "
-                };
-                lines.push(
-                    Line::raw(format!(
-                        " {marker} {}",
-                        super::preferences::Theme::ALL[i].name()
-                    ))
-                    .style(selected(i == app.theme_cursor)),
-                );
-            }
+            );
             t("theme_picker_hint")
         }
         SaveError => {
@@ -574,7 +727,12 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
     };
     let foot_width = a.width - 3;
     let footer = if matches!(app.page, Overview | History | Timeline) && !app.editing {
-        format!("{}   t {}   {foot}", t("language_hint"), t("theme_hint"))
+        format!(
+            "s {}   {}   t {}   {foot}",
+            t("settings_title"),
+            t("language_hint"),
+            t("theme_hint")
+        )
     } else {
         foot.into()
     };
@@ -604,9 +762,15 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
             Snapshot => "↑↓  c  Esc",
             Compare => "↑↓  Esc  ?",
             _ if app.editing => "Enter  Esc",
-            _ => "l  t  ↑↓  Enter  /  f  b  c  ?  q",
+            _ => "s  l  t  ↑↓  Enter  /  f  b  c  ?  q",
         };
-        footer = wrapped(keys.into());
+        footer = if matches!(app.page, Overview | History | Timeline) && !app.editing {
+            let rest = "  l t  ↑↓ Enter / ? q";
+            let budget = usize::from(foot_width).saturating_sub(2 + Span::raw(rest).width());
+            wrapped(format!("s {}{rest}", clip(t("settings_title"), budget)))
+        } else {
+            wrapped(keys.into())
+        };
     }
     frame.render_widget(
         footer,
