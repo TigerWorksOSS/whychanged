@@ -236,7 +236,7 @@ class ReleaseWorkflowGateTests(unittest.TestCase):
     def test_release_test_job_installs_rustfmt_and_clippy_components(self) -> None:
         test_job = self.workflow.split("  test:\n", 1)[1].split("\n  package:\n", 1)[0]
         self.assertIn(
-            "rustup toolchain install 1.88.0 --profile minimal --component rustfmt --component clippy",
+            "rustup toolchain install 1.89.0 --profile minimal --component rustfmt --component clippy",
             test_job,
         )
         python_test_step = test_job.split(
