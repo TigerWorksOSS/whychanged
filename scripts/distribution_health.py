@@ -263,7 +263,12 @@ def reconcile_issue(token: str, mismatch: bool, persistent: bool, body: str):
     issues = json_get(api + "?state=open&per_page=100", token)
     if not isinstance(issues, list):
         raise CheckError("GitHub issue search returned an unexpected response")
-    tracked = [x for x in issues if x.get("title") == ISSUE_TITLE and ISSUE_MARKER in x.get("body", "") and "pull_request" not in x]
+    tracked = [
+        x for x in issues
+        if x.get("title") == ISSUE_TITLE
+        and ISSUE_MARKER in (x.get("body") or "")
+        and "pull_request" not in x
+    ]
     action = issue_action(mismatch, persistent)
     if action == "open" and not tracked:
         request(api, token, "POST", {"title": ISSUE_TITLE, "body": ISSUE_MARKER + "\n\n" + body})
@@ -289,8 +294,10 @@ def main() -> int:
         report = summary(version, published, results, artifact_errors, [], grace)
         reconcile_issue(token, mismatch, persistent, report)
         print(report)
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-            f.write(report)
+        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as f:
+                f.write(report)
         return 1 if persistent else 0
     except (CheckError, MissingResource) as exc:
         report = "## WhyChanged distribution health\n\n⚠️ Monitor could not safely complete all checks. No issue was created or resolved.\n\n" + str(exc) + "\n"
