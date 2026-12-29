@@ -602,12 +602,12 @@ fn every_theme_renders_status_and_selection_at_small_size() {
         let buffer = terminal.backend().buffer();
         let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
         assert!(text.contains("cargo") && text.contains("npm"));
-        assert!(
-            buffer
-                .content
-                .iter()
-                .any(|cell| cell.modifier.contains(ratatui::style::Modifier::REVERSED))
-        );
+        let marker = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "›")
+            .unwrap();
+        assert!(marker.modifier.contains(ratatui::style::Modifier::REVERSED));
         assert!(render(&mut app, 36, 10).contains("cargo"));
         assert!(render(&mut app, 20, 5).contains("Resize"));
     }
@@ -620,4 +620,22 @@ fn theme_shortcut_is_visible_in_footer_and_help() {
     assert!(render(&mut app, 36, 10).contains("t  ↑↓"));
     app.key(Char('?'));
     assert!(render(&mut app, 100, 30).contains("Choose theme"));
+}
+
+#[test]
+fn save_error_ignores_language_shortcut_and_preserves_return_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocked");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.key(Char('t'));
+    app.key(Enter);
+    assert!(app.page == Page::SaveError);
+    app.key(Char('l'));
+    assert!(app.page == Page::SaveError);
+    assert!(render(&mut app, 36, 10).contains("continue"));
+    std::fs::remove_dir(path).unwrap();
+    app.key(Char('r'));
+    assert!(app.page == Page::Overview);
 }

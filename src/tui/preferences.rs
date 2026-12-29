@@ -75,6 +75,8 @@ impl Preferences {
         writeln!(temp)?;
         temp.as_file().sync_all()?;
         temp.persist(path)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
         Ok(())
     }
 }

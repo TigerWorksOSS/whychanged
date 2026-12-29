@@ -527,9 +527,9 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         alignment
     });
     let wrap_body = match app.page {
-        Snapshot | Compare | Help => true,
+        Snapshot | Compare | Help | SaveError => true,
         Projects => app.projects.is_empty(),
-        Language | Theme | SaveError => false,
+        Language | Theme => false,
         _ => app.visible.is_empty(),
     };
     if wrap_body {
@@ -960,12 +960,13 @@ mod palette_tests {
                     );
                     assert!(buffer.content.iter().any(|cell| cell.fg == ink.accent));
                     if matches!(page, Page::Overview | Page::Theme) {
-                        assert!(
-                            buffer
-                                .content
-                                .iter()
-                                .any(|cell| cell.modifier.contains(Modifier::REVERSED))
-                        );
+                        let symbol = if page == Page::Overview { "1" } else { "●" };
+                        let cell = buffer
+                            .content
+                            .iter()
+                            .find(|cell| cell.symbol() == symbol)
+                            .unwrap();
+                        assert!(cell.modifier.contains(Modifier::REVERSED));
                     }
                 }
             }

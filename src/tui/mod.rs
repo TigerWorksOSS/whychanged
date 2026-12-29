@@ -507,17 +507,17 @@ impl App {
                 self.language_cursor =
                     move_cursor(key, self.language_cursor, step).min(Locale::all().len());
             }
-            Char('l' | 'L') => {
-                self.language_from = self.page;
-                self.language_cursor = self.language_choice;
-                self.page = Language;
-            }
             _ if self.page == SaveError => match key {
                 Char('r') | Enter => self.save_or_prompt(self.save_from),
                 Char('c') => self.page = self.save_from,
                 Char('e') | Esc => return false,
                 _ => {}
             },
+            Char('l' | 'L') => {
+                self.language_from = self.page;
+                self.language_cursor = self.language_choice;
+                self.page = Language;
+            }
             Esc | Char('t') if self.page == Theme => {
                 self.theme = self.theme_saved;
                 self.page = self.theme_from;
