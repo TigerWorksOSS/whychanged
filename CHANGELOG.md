@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+- Keep Windows Installer banner text clear so wizard headings and descriptions remain readable.
+- Fix distribution health checks when GitHub issues have no body or the step summary path is unavailable.
+- Make crates.io publication checks and verified retry runs more reliable.
+- Update Rust and GitHub Actions dependencies.
+
 ## 0.3.0
 
 - Run `whychanged tui` in an interactive terminal to browse local history. Confirm the beta notice on first launch. Switch projects, search runs, filter failures, explore durations and inspect snapshots and runtime diagnostics. Compare against a matching success or pin a baseline. Empty history now shows how to record a command and refresh.
