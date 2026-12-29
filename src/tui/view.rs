@@ -549,7 +549,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     };
     let foot_width = a.width - 3;
     let footer = if matches!(app.page, Overview | History | Timeline) && !app.editing {
-        format!("{}   {foot}", t("language_hint"))
+        format!("{}   t {}   {foot}", t("language_hint"), t("theme_hint"))
     } else {
         foot.into()
     };
@@ -579,7 +579,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
             Snapshot => "↑↓  c  Esc",
             Compare => "↑↓  Esc  ?",
             _ if app.editing => "Enter  Esc",
-            _ => "L  ↑↓  Enter  /  f  b  c  ?  q",
+            _ => "l  t  ↑↓  Enter  /  f  b  c  ?  q",
         };
         footer = wrapped(keys.into());
     }

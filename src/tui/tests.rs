@@ -605,3 +605,12 @@ fn every_theme_renders_status_and_selection_at_small_size() {
         assert!(render(&mut app, 20, 5).contains("Resize"));
     }
 }
+
+#[test]
+fn theme_shortcut_is_visible_in_footer_and_help() {
+    let mut app = sample();
+    assert!(render(&mut app, 100, 24).contains("t theme"));
+    assert!(render(&mut app, 36, 10).contains("t  ↑↓"));
+    app.key(Char('?'));
+    assert!(render(&mut app, 100, 30).contains("Choose theme"));
+}

@@ -142,5 +142,6 @@
   "save_error_choices": "Could not save preferences. Retry, continue for this session, or exit.",
   "save_error_hint": "r retry  c continue  e exit",
   "help_choose_theme": "Choose theme",
-  "help_theme": "Dark / light / mono"
+  "help_theme": "Dark / light / mono",
+  "theme_hint": "theme"
 }
