@@ -639,3 +639,31 @@ fn save_error_ignores_language_shortcut_and_preserves_return_page() {
     app.key(Char('r'));
     assert!(app.page == Page::Overview);
 }
+
+#[test]
+fn language_shortcut_cannot_save_a_theme_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.save_preferences().unwrap();
+    app.key(Char('t'));
+    app.key(Down);
+    assert_eq!(app.theme, Theme::Light);
+    for key in [Char('l'), Char('L')] {
+        app.key(key);
+        assert!(app.page == Page::Theme);
+        assert_eq!(app.theme, Theme::Light);
+    }
+    app.key(Esc);
+    assert_eq!(app.theme, Theme::Default);
+    app.key(Char('l'));
+    assert!(app.page == Page::Language);
+    app.key(Enter);
+    assert!(app.page == Page::Overview);
+    assert_eq!(
+        Preferences::load(&path, &missing, &missing).theme(),
+        Theme::Default
+    );
+}

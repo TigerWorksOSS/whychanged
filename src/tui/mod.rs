@@ -513,7 +513,7 @@ impl App {
                 Char('e') | Esc => return false,
                 _ => {}
             },
-            Char('l' | 'L') => {
+            Char('l' | 'L') if self.page != Theme => {
                 self.language_from = self.page;
                 self.language_cursor = self.language_choice;
                 self.page = Language;
