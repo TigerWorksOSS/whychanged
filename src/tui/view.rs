@@ -1,4 +1,4 @@
-use super::{App, Page};
+use super::{App, Page, preferences::Theme};
 use crate::{
     comparison,
     diagnostics::{format_time, sanitize_text},
@@ -19,13 +19,27 @@ struct Ink {
     fail: Color,
 }
 impl Ink {
-    fn new(theme: usize) -> Self {
+    fn new(theme: Theme) -> Self {
+        let truecolor = std::env::var("COLORTERM")
+            .is_ok_and(|v| v.eq_ignore_ascii_case("truecolor") || v.eq_ignore_ascii_case("24bit"));
+        Self::with_capabilities(theme, truecolor, std::env::var_os("NO_COLOR").is_some())
+    }
+    fn with_capabilities(theme: Theme, truecolor: bool, no_color: bool) -> Self {
         use Color::*;
-        let (accent, pass, fail) = match theme {
-            _ if std::env::var_os("NO_COLOR").is_some() => (Reset, Reset, Reset),
-            0 => (LightCyan, LightGreen, LightRed),
-            1 => (Blue, Green, Red),
-            _ => (Reset, Reset, Reset),
+        let (accent, pass, fail) = if no_color || theme == Theme::Monochrome {
+            (Reset, Reset, Reset)
+        } else {
+            match (theme, truecolor) {
+                (Theme::Default, _) => (LightCyan, LightGreen, LightRed),
+                (Theme::Light, _) => (Blue, Green, Red),
+                (Theme::Nord, true) => (Rgb(136, 192, 208), Rgb(163, 190, 140), Rgb(191, 97, 106)),
+                (Theme::Dracula, true) => {
+                    (Rgb(189, 147, 249), Rgb(80, 250, 123), Rgb(255, 121, 121))
+                }
+                (Theme::Nord, false) => (Cyan, Green, Red),
+                (Theme::Dracula, false) => (Magenta, Green, Red),
+                (Theme::Monochrome, _) => (Reset, Reset, Reset),
+            }
         };
         Self { accent, pass, fail }
     }
@@ -74,7 +88,7 @@ pub(super) fn draw_beta(
         );
         return false;
     }
-    let ink = Ink::new(0);
+    let ink = Ink::new(Theme::Default);
     let lines = vec![
         Line::from(Span::raw(format!(" WhyChanged  /  {} ", t("beta_badge")))),
         Line::default(),
@@ -200,6 +214,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         Compare => t("title_compare").into(),
         Help => t("title_help").into(),
         Language => t("language_title").into(),
+        Theme => t("theme_title").into(),
+        SaveError => t("save_error_title").into(),
         _ if app.editing || !app.query.is_empty() => {
             format!(" / {}{} ", app.query, if app.editing { "▏" } else { "" })
         }
@@ -243,7 +259,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 ("b", t("help_pin")),
                 ("c", t("help_compare")),
                 ("r", t("help_reload")),
-                ("t", t("help_theme")),
+                ("t", t("help_choose_theme")),
                 ("Esc", t("help_back")),
                 ("l", t("help_language")),
                 ("? / q", t("help_quit")),
@@ -278,6 +294,31 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
             t("foot_language")
+        }
+        Theme => {
+            for i in item_window(
+                app.theme_cursor,
+                super::preferences::Theme::ALL.len(),
+                app.height,
+            ) {
+                let marker = if super::preferences::Theme::ALL[i] == app.theme_saved {
+                    "●"
+                } else {
+                    " "
+                };
+                lines.push(
+                    Line::raw(format!(
+                        " {marker} {}",
+                        super::preferences::Theme::ALL[i].name()
+                    ))
+                    .style(selected(i == app.theme_cursor)),
+                );
+            }
+            t("theme_picker_hint")
+        }
+        SaveError => {
+            lines.push(Line::raw(t("save_error_choices")));
+            t("save_error_hint")
         }
         Projects => {
             for i in item_window(app.project_cursor, app.projects.len(), app.height) {
@@ -463,7 +504,7 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
     let wrap_body = match app.page {
         Snapshot | Compare | Help => true,
         Projects => app.projects.is_empty(),
-        Language => false,
+        Language | Theme | SaveError => false,
         _ => app.visible.is_empty(),
     };
     if wrap_body {
@@ -533,7 +574,8 @@ pub(super) fn draw(frame: &mut Frame, app: &mut App) {
         // Keep every active shortcut visible when space is at a premium.
         let keys = match app.page {
             Help => "↑↓  Esc  q",
-            Language | Projects => "↑↓  Enter  Esc",
+            Language | Theme | Projects => "↑↓  Enter  Esc",
+            SaveError => "r  c  e",
             Snapshot => "↑↓  c  Esc",
             Compare => "↑↓  Esc  ?",
             _ if app.editing => "Enter  Esc",
@@ -827,5 +869,27 @@ fn details(app: &App, ink: Ink, w: usize, lines: &mut Vec<Line<'static>>) {
         for k in map.keys() {
             lines.push(Line::raw(format!(" • {}", sanitize_text(k))))
         }
+    }
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+    #[test]
+    fn capabilities_and_monochrome_preserve_non_color_selection() {
+        let rgb = Ink::with_capabilities(Theme::Nord, true, false);
+        let ansi = Ink::with_capabilities(Theme::Nord, false, false);
+        assert!(matches!(rgb.accent, Color::Rgb(..)));
+        assert_eq!(ansi.accent, Color::Cyan);
+        for theme in Theme::ALL {
+            let no_color = Ink::with_capabilities(theme, true, true);
+            assert_eq!(
+                (no_color.accent, no_color.pass, no_color.fail),
+                (Color::Reset, Color::Reset, Color::Reset)
+            );
+        }
+        let mono = Ink::with_capabilities(Theme::Monochrome, true, false);
+        assert_eq!(mono.outcome(true), Color::Reset);
+        assert!(selected(true).add_modifier.contains(Modifier::REVERSED));
     }
 }

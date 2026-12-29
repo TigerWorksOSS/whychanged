@@ -361,8 +361,8 @@ This checks syntax and project settings without running or recording it.
 
 On first launch, `whychanged tui` asks you to confirm that you understand the
 TUI is in beta. Use the arrow keys or Tab and Enter to choose Continue or Exit;
-Escape exits. Acceptance is stored locally in the WhyChanged data directory as
-`tui-beta`. If it cannot be saved, the confirmation appears again next time.
+Escape exits. Acceptance is stored in `tui-preferences.json` in the WhyChanged data directory.
+Existing `tui-beta` acknowledgements are honored.
 
 Run `whychanged tui` in an interactive terminal. The browser opens the most
 recently active project. It reads up to 10,000 recent run summaries per project
@@ -386,7 +386,8 @@ WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`
 | Enter | Inspect the selected snapshot |
 | `c` | Compare with the earlier successful run matching the command and directory |
 | `b` | Pin or clear a manual baseline, then select another run and press `c` |
-| `t`, `r` | Cycle dark, light and monochrome themes, or reload history |
+| `t` | Preview and choose Default, Light, Nord, Dracula or Monochrome; Enter saves and Esc cancels |
+| `r` | Reload history |
 | `l` | Choose the TUI language or follow the system language |
 | `?`, Esc, `q` | Show help, go back or clear filters, quit |
 
@@ -395,10 +396,11 @@ name without values or fingerprint strings. Paths, runtime versions and branch
 names may be sensitive. Set `NO_COLOR` for monochrome output. For scripts and
 CI use `whychanged timeline --json` or `whychanged compare ID ID --json`.
 The TUI requires terminal input and output and exits with status 2 if redirected.
+If preferences cannot be saved, choose retry, continue for the current session, or exit.
 
 The TUI follows your system language by default. Press `l` (or uppercase `L`), choose a
 language with the arrows, and press Enter. Your selection is saved under the
-WhyChanged data directory as `tui-language`. Choose **System default** to
+WhyChanged data directory in `tui-preferences.json`. Existing `tui-language` preferences are migrated. Choose **System default** to
 restore automatic detection. Messages missing from the selected language
 appear in English until a community translation is approved and bundled. See the
 [localization guide](docs/localization.md) to contribute.

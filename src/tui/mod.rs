@@ -1,5 +1,6 @@
 //! Read-only terminal history browser. No capture, shell or update paths.
 mod l10n;
+mod preferences;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -17,6 +18,7 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use l10n::Locale;
+use preferences::{Preferences, Theme};
 use ratatui::{Terminal, backend::CrosstermBackend};
 use std::{
     io::{self, IsTerminal},
@@ -75,19 +77,33 @@ pub(super) fn run() -> Result<i32> {
     let _screen = Screen;
     execute!(io::stdout(), EnterAlternateScreen, Hide)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let preference = l10n::preference_path().ok();
-    let choice = preference.as_deref().and_then(l10n::load_preference);
+    let data_dir = platform::data_dir().ok();
+    let preference = data_dir
+        .as_ref()
+        .map(|dir| dir.join("tui-preferences.json"));
+    let prefs = data_dir
+        .as_ref()
+        .map(|dir| {
+            Preferences::load(
+                &dir.join("tui-preferences.json"),
+                &dir.join("tui-language"),
+                &dir.join("tui-beta"),
+            )
+        })
+        .unwrap_or_default();
+    let choice = prefs.locale();
     let mut app = App {
         preference,
         locale: choice.unwrap_or_else(Locale::system),
+        theme: prefs.theme(),
+        beta_accepted: prefs.beta_accepted,
         language_choice: Locale::all()
             .position(|locale| Some(locale) == choice)
             .map_or(0, |i| i + 1),
         ..App::default()
     };
-    let beta_path = platform::data_dir().ok().map(|dir| dir.join("tui-beta"));
     let mut save_failed = false;
-    if !beta_path.as_deref().is_some_and(beta_accepted) {
+    if !app.beta_accepted {
         let mut continue_selected = false;
         loop {
             let mut usable = false;
@@ -110,9 +126,8 @@ pub(super) fn run() -> Result<i32> {
                 match beta_key(key.code, usable, &mut continue_selected) {
                     BetaAction::Exit => return Ok(0),
                     BetaAction::Accept => {
-                        save_failed = beta_path
-                            .as_deref()
-                            .is_none_or(|path| save_beta_acceptance(path).is_err());
+                        app.beta_accepted = true;
+                        save_failed = app.save_preferences().is_err();
                         break;
                     }
                     BetaAction::Wait => {}
@@ -123,7 +138,8 @@ pub(super) fn run() -> Result<i32> {
     terminal.draw(|frame| frame.render_widget(app.locale.text("loading"), frame.area()))?;
     app.reload();
     if save_failed {
-        app.message = app.locale.text("beta_save_error").into();
+        app.save_from = app.page;
+        app.page = Page::SaveError;
     }
     loop {
         terminal.draw(|frame| view::draw(frame, &mut app))?;
@@ -180,6 +196,7 @@ fn beta_accepted(path: &std::path::Path) -> bool {
     std::fs::read(path).is_ok_and(|value| value == b"accepted-v1\n")
 }
 
+#[cfg(test)]
 fn save_beta_acceptance(path: &std::path::Path) -> io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -202,6 +219,8 @@ enum Page {
     Compare,
     Help,
     Language,
+    Theme,
+    SaveError,
 }
 
 #[derive(Default)]
@@ -230,7 +249,12 @@ struct App {
     too_small: bool,
     passed: usize,
     peak: u64,
-    theme: usize,
+    theme: Theme,
+    theme_saved: Theme,
+    theme_cursor: usize,
+    theme_from: Page,
+    save_from: Page,
+    beta_accepted: bool,
     locale: Locale,
     preference: Option<std::path::PathBuf>,
     language_choice: usize,
@@ -239,6 +263,35 @@ struct App {
 }
 
 impl App {
+    fn save_preferences(&self) -> io::Result<()> {
+        let language = self
+            .language_choice
+            .checked_sub(1)
+            .and_then(|i| Locale::all().nth(i))
+            .map(|l| l.language().code.to_owned());
+        let path = self
+            .preference
+            .as_deref()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let mut prefs: Preferences = std::fs::read(path)
+            .ok()
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
+        prefs.language = language;
+        prefs.theme = Some(serde_json::Value::String(
+            self.theme.name().to_ascii_lowercase(),
+        ));
+        prefs.beta_accepted = self.beta_accepted;
+        prefs.save(path)
+    }
+    fn save_or_prompt(&mut self, return_page: Page) {
+        if self.save_preferences().is_err() {
+            self.save_from = return_page;
+            self.page = Page::SaveError;
+        } else {
+            self.page = return_page;
+        }
+    }
     fn reload(&mut self) {
         self.reload_from(platform::data_dir().and_then(|dir| Storage::browse(&dir)));
     }
@@ -247,6 +300,7 @@ impl App {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
         let mut fresh = Self {
             theme: self.theme,
+            beta_accepted: self.beta_accepted,
             locale: self.locale,
             preference: self.preference.clone(),
             language_choice: self.language_choice,
@@ -446,15 +500,8 @@ impl App {
                     .and_then(|i| Locale::all().nth(i));
                 self.locale = choice.unwrap_or_else(Locale::system);
                 self.language_choice = self.language_cursor;
-                self.page = self.language_from;
                 self.message.clear();
-                if self
-                    .preference
-                    .as_deref()
-                    .is_none_or(|path| l10n::save_preference(path, choice).is_err())
-                {
-                    self.message = self.locale.text("preference_error").into();
-                }
+                self.save_or_prompt(self.language_from);
             }
             _ if self.page == Language => {
                 self.language_cursor =
@@ -465,21 +512,27 @@ impl App {
                 self.language_cursor = self.language_choice;
                 self.page = Language;
             }
+            _ if self.page == SaveError => match key {
+                Char('r') | Enter => self.save_or_prompt(self.save_from),
+                Char('c') => self.page = self.save_from,
+                Char('e') | Esc => return false,
+                _ => {}
+            },
+            Esc | Char('t') if self.page == Theme => {
+                self.theme = self.theme_saved;
+                self.page = self.theme_from;
+            }
+            Enter if self.page == Theme => self.save_or_prompt(self.theme_from),
+            _ if self.page == Theme => {
+                self.theme_cursor = move_cursor(key, self.theme_cursor, step)
+                    .min(preferences::Theme::ALL.len() - 1);
+                self.theme = preferences::Theme::ALL[self.theme_cursor];
+            }
             Char('t') => {
-                self.theme = (self.theme + 1) % 3;
-                if self.db.is_some() {
-                    self.message = if std::env::var_os("NO_COLOR").is_some() {
-                        self.locale.text("no_color").into()
-                    } else {
-                        self.locale.format(
-                            "theme",
-                            &[(
-                                "name",
-                                self.locale.text(["dark", "light", "mono"][self.theme]),
-                            )],
-                        )
-                    }
-                }
+                self.theme_from = self.page;
+                self.theme_saved = self.theme;
+                self.theme_cursor = self.theme.index();
+                self.page = Theme;
             }
             Esc | Char('?') if self.page == Help => self.page = self.help_from,
             _ if self.page == Help => {
