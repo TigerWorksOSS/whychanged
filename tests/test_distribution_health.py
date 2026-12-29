@@ -1,6 +1,9 @@
 import datetime as dt
+import os
 import unittest
+from unittest.mock import patch
 
+from scripts import distribution_health
 from scripts.distribution_health import has_mismatch, issue_action, summary, validate_release_artifacts
 
 
@@ -39,6 +42,35 @@ class DistributionHealthTests(unittest.TestCase):
                          [("Scoop", "version 0.1.0; expected 0.2.0")], [], [], True)
         self.assertIn("⏳", report)
         self.assertIn("72-hour grace period", report)
+
+    @patch.object(distribution_health, "request")
+    @patch.object(distribution_health, "json_get")
+    def test_reconcile_issue_treats_null_issue_body_as_empty(self, json_get, request):
+        json_get.return_value = [{
+            "number": 1,
+            "title": distribution_health.ISSUE_TITLE,
+            "body": None,
+        }]
+
+        distribution_health.reconcile_issue("fake-token", False, False, "report")
+
+        request.assert_not_called()
+
+    @patch.object(distribution_health, "reconcile_issue")
+    @patch.object(distribution_health, "has_mismatch", return_value=False)
+    @patch.object(distribution_health, "channel_checks", return_value=[])
+    @patch.object(distribution_health, "validate_release_artifacts", return_value=([], {}))
+    @patch.object(distribution_health, "release_reference")
+    def test_main_succeeds_without_github_step_summary(
+        self, release_reference, validate_artifacts, channel_checks, has_mismatch, reconcile_issue
+    ):
+        release_reference.return_value = (
+            "0.2.0", dt.datetime.now(dt.timezone.utc), {}
+        )
+        with patch.dict(os.environ, {"GITHUB_TOKEN": "fake-token"}, clear=True):
+            self.assertEqual(distribution_health.main(), 0)
+
+        reconcile_issue.assert_called_once()
 
 
 if __name__ == "__main__":
