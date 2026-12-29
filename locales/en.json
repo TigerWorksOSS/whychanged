@@ -136,5 +136,12 @@
   "beta_keys": "Use arrow keys or Tab to choose; Enter confirms, Esc exits.",
   "beta_save_error": "Could not save beta acceptance; you will be asked again next time.",
   "beta_resize": "Resize the terminal to at least 60 columns and 14 rows, or press Esc to exit.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "theme_title": " Theme ",
+  "theme_picker_hint": "↑↓ preview  Enter save  Esc cancel",
+  "save_error_title": " Preferences not saved ",
+  "save_error_choices": "Could not save preferences. Retry, continue for this session, or exit.",
+  "save_error_hint": "r retry  c continue  e exit",
+  "help_choose_theme": "Choose theme",
+  "theme_hint": "theme"
 }

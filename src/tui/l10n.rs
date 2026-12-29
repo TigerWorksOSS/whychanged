@@ -1,7 +1,4 @@
-use std::{
-    io::{self, Write},
-    path::{Path, PathBuf},
-};
+use std::path::Path;
 
 pub(super) struct Language {
     pub code: &'static str,
@@ -132,29 +129,9 @@ fn message(language: &Language, key: &str) -> &'static str {
         })
 }
 
-pub(super) fn preference_path() -> io::Result<PathBuf> {
-    crate::platform::data_dir()
-        .map(|dir| dir.join("tui-language"))
-        .map_err(io::Error::other)
-}
-
 pub(super) fn load_preference(path: &Path) -> Option<Locale> {
     let saved = std::fs::read_to_string(path).ok()?;
     Locale::resolve(saved.trim())
-}
-
-pub(super) fn save_preference(path: &Path, choice: Option<Locale>) -> io::Result<()> {
-    let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    crate::platform::secure_dir(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(
-        temp,
-        "{}",
-        choice.map_or("system", |locale| locale.language().code)
-    )?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    Ok(())
 }
 
 #[cfg(test)]

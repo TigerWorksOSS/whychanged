@@ -257,7 +257,7 @@ fn language_shortcuts_work_without_interfering_with_search() {
 #[test]
 fn picker_switches_language_and_replaces_persisted_preference() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("prefs/tui-language");
+    let path = dir.path().join("prefs/tui-preferences.json");
     let mut app = sample();
     app.preference = Some(path.clone());
     assert!(!path.exists());
@@ -272,20 +272,43 @@ fn picker_switches_language_and_replaces_persisted_preference() {
     app.key(Enter);
     assert!(app.page == Page::Overview);
     assert_eq!(app.locale, thai);
-    assert_eq!(l10n::load_preference(&path), Some(thai));
+    assert_eq!(
+        preferences::Preferences::load(
+            &path,
+            &dir.path().join("missing"),
+            &dir.path().join("missing-beta")
+        )
+        .locale(),
+        Some(thai)
+    );
 
     app.reload_from(Ok(None));
     assert_eq!(app.locale, thai);
     app.key(Char('L'));
     app.key(Home);
     app.key(Esc);
-    assert_eq!(l10n::load_preference(&path), Some(thai));
+    assert_eq!(
+        preferences::Preferences::load(
+            &path,
+            &dir.path().join("missing"),
+            &dir.path().join("missing-beta")
+        )
+        .locale(),
+        Some(thai)
+    );
     app.key(Char('L'));
     app.key(Home);
     app.key(Enter);
     assert_eq!(app.language_choice, 0);
-    assert_eq!(l10n::load_preference(&path), None);
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "system\n");
+    assert_eq!(
+        preferences::Preferences::load(
+            &path,
+            &dir.path().join("missing"),
+            &dir.path().join("missing-beta")
+        )
+        .locale(),
+        None
+    );
 }
 
 #[test]
@@ -340,7 +363,14 @@ fn beta_confirmation_requires_explicit_selection_and_handles_resize() {
     assert_eq!(beta_key(Enter, true, &mut selected), BetaAction::Accept);
     let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
     terminal
-        .draw(|frame| assert!(view::draw_beta(frame, Locale::default(), false)))
+        .draw(|frame| {
+            assert!(view::draw_beta(
+                frame,
+                Locale::default(),
+                false,
+                Theme::Default
+            ))
+        })
         .unwrap();
     let text: String = terminal
         .backend()
@@ -485,4 +515,249 @@ fn failed_refresh_of_empty_database_shows_unavailable_until_recovery() {
     app.reload_from(Storage::browse(dir.path()));
     assert!(render(&mut app, 80, 24).contains("No history yet"));
     assert!(!app.history_unavailable);
+}
+
+#[test]
+fn theme_picker_previews_cancels_and_persists() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.key(Char('t'));
+    assert!(app.page == Page::Theme);
+    app.key(Down);
+    assert_eq!(app.theme, Theme::Light);
+    assert!(render(&mut app, 36, 10).contains("Light"));
+    app.key(Esc);
+    assert_eq!(app.theme, Theme::Default);
+    assert!(!path.exists());
+    app.key(Char('t'));
+    app.key(End);
+    assert_eq!(app.theme, Theme::Monochrome);
+    app.key(Enter);
+    assert!(app.page == Page::Overview);
+    assert_eq!(
+        Preferences::load(&path, &missing, &missing).theme(),
+        Theme::Monochrome
+    );
+    app.reload_from(Ok(None));
+    assert_eq!(app.theme, Theme::Monochrome);
+}
+
+#[test]
+fn preferences_migrate_and_survive_invalid_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let language = dir.path().join("tui-language");
+    let beta = dir.path().join("tui-beta");
+    std::fs::write(&language, "th\n").unwrap();
+    std::fs::write(&beta, "accepted-v1\n").unwrap();
+    let prefs = Preferences::load(&path, &language, &beta);
+    assert_eq!(prefs.locale(), Locale::resolve("th"));
+    assert!(prefs.beta_accepted);
+    prefs.save(&path).unwrap();
+    std::fs::write(&path, r#"{"language":"fr","theme":42}"#).unwrap();
+    let prefs = Preferences::load(&path, &language, &beta);
+    assert_eq!(prefs.locale(), Locale::resolve("fr"));
+    assert_eq!(prefs.theme(), Theme::Default);
+    std::fs::write(&path, "broken").unwrap();
+    assert_eq!(
+        Preferences::load(&path, &language, &beta).locale(),
+        Locale::resolve("th")
+    );
+}
+
+#[test]
+fn preference_save_failure_allows_retry_continue_or_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocked");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.key(Char('t'));
+    app.key(Down);
+    app.key(Enter);
+    assert!(app.page == Page::SaveError);
+    app.key(Char('r'));
+    assert!(app.page == Page::SaveError);
+    app.key(Char('c'));
+    assert!(app.page == Page::Overview);
+    assert_eq!(app.theme, Theme::Light);
+    app.key(Char('t'));
+    app.key(Enter);
+    assert!(!app.key(Char('e')));
+    std::fs::remove_dir(path).unwrap();
+    app.key(Char('r'));
+    assert!(app.page == Page::Overview);
+}
+
+#[test]
+fn every_theme_renders_status_and_selection_at_small_size() {
+    for theme in Theme::ALL {
+        let mut app = sample();
+        app.theme = theme;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        terminal.draw(|f| view::draw(f, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("cargo") && text.contains("npm"));
+        let marker = buffer
+            .content
+            .iter()
+            .find(|cell| cell.symbol() == "›")
+            .unwrap();
+        assert!(marker.modifier.contains(ratatui::style::Modifier::REVERSED));
+        assert!(render(&mut app, 36, 10).contains("cargo"));
+        assert!(render(&mut app, 20, 5).contains("Resize"));
+    }
+}
+
+#[test]
+fn theme_shortcut_is_visible_in_footer_and_help() {
+    let mut app = sample();
+    assert!(render(&mut app, 100, 24).contains("t theme"));
+    assert!(render(&mut app, 36, 10).contains("t  ↑↓"));
+    app.key(Char('?'));
+    assert!(render(&mut app, 100, 30).contains("Choose theme"));
+}
+
+#[test]
+fn save_error_ignores_language_shortcut_and_preserves_return_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("blocked");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.key(Char('t'));
+    app.key(Enter);
+    assert!(app.page == Page::SaveError);
+    app.key(Char('l'));
+    assert!(app.page == Page::SaveError);
+    assert!(render(&mut app, 36, 10).contains("continue"));
+    std::fs::remove_dir(path).unwrap();
+    app.key(Char('r'));
+    assert!(app.page == Page::Overview);
+}
+
+#[test]
+fn language_shortcut_cannot_save_a_theme_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+    let mut app = sample();
+    app.preference = Some(path.clone());
+    app.save_preferences().unwrap();
+    app.key(Char('t'));
+    app.key(Down);
+    assert_eq!(app.theme, Theme::Light);
+    for key in [Char('l'), Char('L')] {
+        app.key(key);
+        assert!(app.page == Page::Theme);
+        assert_eq!(app.theme, Theme::Light);
+    }
+    app.key(Esc);
+    assert_eq!(app.theme, Theme::Default);
+    app.key(Char('l'));
+    assert!(app.page == Page::Language);
+    app.key(Enter);
+    assert!(app.page == Page::Overview);
+    assert_eq!(
+        Preferences::load(&path, &missing, &missing).theme(),
+        Theme::Default
+    );
+}
+
+#[test]
+fn concurrent_preference_saves_preserve_unrelated_and_future_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+    std::fs::write(
+        &path,
+        r#"{"language":"fr","theme":"future-theme","beta_accepted":true,"onboarding":true}"#,
+    )
+    .unwrap();
+
+    let mut session_lang = sample();
+    session_lang.preference = Some(path.clone());
+    let mut session_theme = sample();
+    session_theme.preference = Some(path.clone());
+
+    // Changing language preserves unknown future theme, beta_accepted, and extra fields.
+    session_lang.key(Char('l'));
+    let ja = Locale::resolve("ja").unwrap();
+    let ja_index = Locale::all().position(|l| l == ja).unwrap() + 1;
+    for _ in 0..ja_index {
+        session_lang.key(Down);
+    }
+    session_lang.key(Enter);
+    let after_lang = Preferences::load(&path, &missing, &missing);
+    assert_eq!(after_lang.locale(), Some(ja));
+    assert_eq!(
+        after_lang.theme,
+        Some(serde_json::Value::String("future-theme".into()))
+    );
+    assert!(after_lang.beta_accepted);
+    assert_eq!(
+        after_lang.extra.get("onboarding"),
+        Some(&serde_json::Value::Bool(true))
+    );
+
+    // A second session changing theme does not overwrite the language saved by the first.
+    session_theme.key(Char('t'));
+    session_theme.key(Down);
+    session_theme.key(Down);
+    assert_eq!(session_theme.theme, Theme::Nord);
+    session_theme.key(Enter);
+    let after_theme = Preferences::load(&path, &missing, &missing);
+    assert_eq!(after_theme.locale(), Some(ja));
+    assert_eq!(after_theme.theme(), Theme::Nord);
+    assert!(after_theme.beta_accepted);
+    assert_eq!(
+        after_theme.extra.get("onboarding"),
+        Some(&serde_json::Value::Bool(true))
+    );
+}
+
+#[test]
+fn invalid_field_types_do_not_discard_other_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("prefs.json");
+    let missing = dir.path().join("missing");
+
+    std::fs::write(
+        &path,
+        r#"{"language":123,"theme":"nord","beta_accepted":"yes","future":1}"#,
+    )
+    .unwrap();
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.locale(), None);
+    assert_eq!(prefs.theme(), Theme::Nord);
+    assert!(!prefs.beta_accepted);
+    assert_eq!(prefs.extra.get("future"), Some(&serde_json::json!(1)));
+}
+
+#[test]
+fn session_only_theme_does_not_leak_into_first_language_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = App {
+        preference: Some(path.clone()),
+        ..App::default()
+    };
+    for key in [Char('t'), Down, Enter, Char('c')] {
+        app.key(key);
+    }
+    assert_eq!(app.theme, Theme::Light);
+    std::fs::remove_dir(&path).unwrap();
+    for key in [Char('l'), Down, Enter] {
+        app.key(key);
+    }
+    let missing = dir.path().join("missing");
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.theme(), Theme::Default);
+    assert!(prefs.locale().is_some());
+    assert_eq!(app.theme, Theme::Light);
 }
