@@ -277,12 +277,10 @@ impl App {
             .preference
             .as_deref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
-        let existing = std::fs::read(path)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Preferences>(&data).ok());
-        let write_all =
-            existing.is_none() || (!self.dirty_language && !self.dirty_theme && !self.dirty_beta);
-        let mut prefs = existing.unwrap_or_default();
+        let _lock = Preferences::lock(path)?;
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let mut prefs = Preferences::load(path, &dir.join("tui-language"), &dir.join("tui-beta"));
+        let write_all = !self.dirty_language && !self.dirty_theme && !self.dirty_beta;
         if write_all || self.dirty_language {
             prefs.language = language;
         }
@@ -527,7 +525,15 @@ impl App {
             }
             _ if self.page == SaveError => match key {
                 Char('r') | Enter => self.save_or_prompt(self.save_from),
-                Char('c') => self.page = self.save_from,
+                Char('c') => {
+                    self.dirty_language = false;
+                    self.dirty_theme = false;
+                    if self.dirty_beta {
+                        self.beta_accepted = false;
+                        self.dirty_beta = false;
+                    }
+                    self.page = self.save_from;
+                }
                 Char('e') | Esc => return false,
                 _ => {}
             },

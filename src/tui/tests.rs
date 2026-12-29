@@ -737,3 +737,27 @@ fn invalid_field_types_do_not_discard_other_preferences() {
     assert!(!prefs.beta_accepted);
     assert_eq!(prefs.extra.get("future"), Some(&serde_json::json!(1)));
 }
+
+#[test]
+fn session_only_theme_does_not_leak_into_first_language_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tui-preferences.json");
+    std::fs::create_dir(&path).unwrap();
+    let mut app = App {
+        preference: Some(path.clone()),
+        ..App::default()
+    };
+    for key in [Char('t'), Down, Enter, Char('c')] {
+        app.key(key);
+    }
+    assert_eq!(app.theme, Theme::Light);
+    std::fs::remove_dir(&path).unwrap();
+    for key in [Char('l'), Down, Enter] {
+        app.key(key);
+    }
+    let missing = dir.path().join("missing");
+    let prefs = Preferences::load(&path, &missing, &missing);
+    assert_eq!(prefs.theme(), Theme::Default);
+    assert!(prefs.locale().is_some());
+    assert_eq!(app.theme, Theme::Light);
+}

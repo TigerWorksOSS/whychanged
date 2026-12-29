@@ -87,6 +87,19 @@ impl Preferences {
         result.beta_accepted |= super::beta_accepted(legacy_beta);
         result
     }
+    pub fn lock(path: &Path) -> io::Result<std::fs::File> {
+        let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        crate::platform::secure_dir(dir)?;
+        // Keep the lock separate from the preferences file replaced by save().
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("tui-preferences.lock"))?;
+        fs2::FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let dir = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
         crate::platform::secure_dir(dir)?;
