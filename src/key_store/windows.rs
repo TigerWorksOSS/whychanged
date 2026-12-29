@@ -42,16 +42,22 @@ pub(super) fn read(account: &str) -> Result<Option<Key>> {
             Err(status_error(code))
         };
     }
-    let entry = unsafe { &*credential };
-    let key = if entry.CredentialBlobSize == 32 && !entry.CredentialBlob.is_null() {
-        Some(unsafe { entry.CredentialBlob.cast::<Key>().read() })
-    } else {
-        None
-    };
-    unsafe { CredFree(credential.cast()) };
-    key.map(Some).ok_or(WhyChangedError::Key(
-        "invalid Credential Manager credential",
-    ))
+    // A successful call owns the returned allocation until CredFree.
+    let key = unsafe { copy_credential_key(credential) };
+    if !credential.is_null() {
+        unsafe { CredFree(credential.cast()) };
+    }
+    key.map(Some)
+}
+
+// A non-null credential and its blob must remain valid for the duration of this call.
+unsafe fn copy_credential_key(credential: *const CREDENTIALW) -> Result<Key> {
+    let invalid = || WhyChangedError::Key("invalid Credential Manager credential");
+    let entry = unsafe { credential.as_ref() }.ok_or_else(invalid)?;
+    if entry.CredentialBlobSize != 32 || entry.CredentialBlob.is_null() {
+        return Err(invalid());
+    }
+    Ok(unsafe { entry.CredentialBlob.cast::<Key>().read() })
 }
 
 pub(super) fn create(account: &str, key: &Key) -> Result<()> {
@@ -103,6 +109,25 @@ pub(super) fn persist_file(temp: tempfile::NamedTempFile, path: &Path) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credential_key_rejects_null_result_and_invalid_blobs() {
+        assert!(unsafe { copy_credential_key(ptr::null()) }.is_err());
+
+        let mut entry = CREDENTIALW {
+            CredentialBlobSize: 32,
+            ..Default::default()
+        };
+        assert!(unsafe { copy_credential_key(&entry) }.is_err());
+
+        let mut bytes = [0x5a; 32];
+        entry.CredentialBlob = bytes.as_mut_ptr();
+        entry.CredentialBlobSize = 31;
+        assert!(unsafe { copy_credential_key(&entry) }.is_err());
+
+        entry.CredentialBlobSize = 32;
+        assert_eq!(unsafe { copy_credential_key(&entry) }.unwrap(), bytes);
+    }
 
     #[test]
     fn credential_manager_uses_local_targets_and_reports_cancellation() {
