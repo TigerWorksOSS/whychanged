@@ -1591,11 +1591,11 @@ fn git_hash_open_file(
 fn update_file_metadata_fallback(hasher: &mut blake3::Hasher, metadata: &fs::Metadata) {
     hasher.update(b"file-metadata-fallback-v1\0");
     hasher.update(&metadata.len().to_le_bytes());
-    if let Ok(modified) = metadata.modified() {
-        if let Ok(modified) = modified.duration_since(UNIX_EPOCH) {
-            hasher.update(&modified.as_secs().to_le_bytes());
-            hasher.update(&modified.subsec_nanos().to_le_bytes());
-        }
+    if let Ok(modified) = metadata.modified()
+        && let Ok(modified) = modified.duration_since(UNIX_EPOCH)
+    {
+        hasher.update(&modified.as_secs().to_le_bytes());
+        hasher.update(&modified.subsec_nanos().to_le_bytes());
     }
     #[cfg(unix)]
     {

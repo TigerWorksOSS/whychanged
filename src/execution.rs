@@ -151,10 +151,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 #[cfg(debug_assertions)]
                 if let Some(path) = signal_forward_hold.take() {
                     while !path.exists() {
-                        if PENDING_WRAPPER_SIGNALS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
-                            if let Some(captured_path) = signal_forward_captured.take() {
-                                let _ = std::fs::write(captured_path, b"captured");
-                            }
+                        if PENDING_WRAPPER_SIGNALS.load(std::sync::atomic::Ordering::Relaxed) != 0
+                            && let Some(captured_path) = signal_forward_captured.take()
+                        {
+                            let _ = std::fs::write(captured_path, b"captured");
                         }
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
@@ -564,10 +564,10 @@ fn signal_new_descendants(
             stable_snapshots = 0;
             for (pid, _) in new_descendants {
                 signaled.insert(pid);
-                if let Err(error) = send_signal(pid, signal) {
-                    if first_signal_error.is_none() {
-                        first_signal_error = Some(error);
-                    }
+                if let Err(error) = send_signal(pid, signal)
+                    && first_signal_error.is_none()
+                {
+                    first_signal_error = Some(error);
                 }
             }
         }

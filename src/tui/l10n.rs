@@ -79,10 +79,10 @@ impl Locale {
 
     pub fn system() -> Self {
         for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(value) = std::env::var(key) {
-                if !value.is_empty() {
-                    return Self::resolve(&value).unwrap_or_default();
-                }
+            if let Ok(value) = std::env::var(key)
+                && !value.is_empty()
+            {
+                return Self::resolve(&value).unwrap_or_default();
             }
         }
         sys_locale::get_locales()

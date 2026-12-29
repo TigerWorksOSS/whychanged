@@ -592,15 +592,15 @@ fn msi_architecture(executable: &Path) -> Option<&'static str> {
 
 fn upgrade_guidance(executable: Option<&Path>, cargo_home: Option<&Path>) -> &'static str {
     if let Some(executable) = executable {
-        if let Some(keg) = executable.parent().and_then(Path::parent) {
-            if keg.parent().is_some_and(|formula| {
+        if let Some(keg) = executable.parent().and_then(Path::parent)
+            && keg.parent().is_some_and(|formula| {
                 formula.ends_with("Cellar/whychanged")
                     && keg.file_name().is_some_and(|name| name == INSTALLED)
                     && executable.ends_with("bin/whychanged")
                     && keg.join("INSTALL_RECEIPT.json").is_file()
-            }) {
-                return "brew upgrade whychanged";
-            }
+            })
+        {
+            return "brew upgrade whychanged";
         }
         if let Some(home) = cargo_home.and_then(|path| fs::canonicalize(path).ok()) {
             let bin = if cfg!(windows) {

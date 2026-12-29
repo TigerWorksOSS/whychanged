@@ -267,13 +267,13 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
 }
 
 fn remove_pending_file(path: &std::path::Path) {
-    if let Err(error) = std::fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            eprintln!(
-                "whychanged: saved shell execution but could not remove its pending record: {}",
-                crate::diagnostics::sanitize_text(&error.to_string())
-            );
-        }
+    if let Err(error) = std::fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!(
+            "whychanged: saved shell execution but could not remove its pending record: {}",
+            crate::diagnostics::sanitize_text(&error.to_string())
+        );
     }
 }
 

@@ -10,7 +10,7 @@ fn update_preferences_persist_without_project_or_network() {
             .args(args)
             .output()
             .unwrap();
-        assert!(output.status.success(), "{:?}", output);
+        assert!(output.status.success(), "{output:?}");
         assert!(output.stderr.is_empty());
         String::from_utf8(output.stdout).unwrap()
     };

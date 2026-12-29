@@ -49,11 +49,11 @@ pub(crate) fn selected_env_fingerprints_with_inputs(
         } else {
             name.clone()
         };
-        if let std::collections::btree_map::Entry::Vacant(entry) = fingerprints.entry(canonical) {
-            if let Some(value) = std::env::var_os(name) {
-                let digest = environment_fingerprint(key, entry.key(), &value);
-                entry.insert(digest);
-            }
+        if let std::collections::btree_map::Entry::Vacant(entry) = fingerprints.entry(canonical)
+            && let Some(value) = std::env::var_os(name)
+        {
+            let digest = environment_fingerprint(key, entry.key(), &value);
+            entry.insert(digest);
         }
     }
     fingerprints
