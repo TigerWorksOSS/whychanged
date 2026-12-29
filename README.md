@@ -123,7 +123,7 @@ See the [latest release](https://github.com/TigerWorksOSS/whychanged/releases/la
 and [artifact list](docs/releasing.md).
 
 On Windows, macOS, or Linux, you can also install from crates.io. This
-builds locally and requires Rust 1.88 or newer and a C compiler (MSVC
+builds locally and requires Rust 1.89 or newer and a C compiler (MSVC
 Build Tools for the Windows MSVC toolchain).
 
 ```sh

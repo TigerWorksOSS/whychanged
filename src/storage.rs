@@ -1006,6 +1006,13 @@ mod tests {
         assert_eq!(latest.execution.id, id);
         assert_eq!(latest.snapshot.state, state);
         assert!(latest.execution.succeeded());
+
+        drop(storage);
+        let reopened = open_fixture(dir.path()).unwrap();
+        let persisted = reopened.latest(&project.id, Some("cwd")).unwrap().unwrap();
+        assert_eq!(persisted.execution.id, id);
+        assert_eq!(persisted.snapshot.state, state);
+        assert!(persisted.execution.succeeded());
     }
 
     #[test]
