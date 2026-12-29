@@ -93,57 +93,111 @@ fn item_window(cursor: usize, count: usize, height: usize) -> std::ops::Range<us
     start..(start + height).min(count)
 }
 
-pub(super) fn draw_beta(
-    frame: &mut Frame,
-    locale: super::l10n::Locale,
-    continue_selected: bool,
-    theme: Theme,
-) -> bool {
+pub(super) fn draw_setup(frame: &mut Frame, setup: &mut super::setup::Setup) -> bool {
+    use super::setup::Step;
+
     let area = frame.area();
+    let draft = setup.draft;
+    let locale = draft.locale();
     let t = |key| locale.text(key);
-    let ink = Ink::new(theme);
-    frame.render_widget(Block::default().style(ink.base), area);
-    if area.width < 60 || area.height < 14 {
-        frame.render_widget(
-            Paragraph::new(t("beta_resize")).wrap(Wrap { trim: true }),
-            area,
+    let picker = match &setup.step {
+        Step::Pick(picker) => Some(picker),
+        _ => None,
+    };
+    let ink = Ink::new(preview_theme(draft, picker));
+    if area.width < 36 || area.height < 10 {
+        customization_frame(
+            frame,
+            locale,
+            ink,
+            t("setup_welcome"),
+            vec![Line::raw(t("resize"))],
+            false,
+            "Esc / q",
         );
         return false;
     }
-    let lines = vec![
-        Line::from(Span::raw(format!(" WhyChanged  /  {} ", t("beta_badge")))),
-        Line::default(),
-        Line::from(t("beta_notice")),
-        Line::default(),
-        Line::from(t("beta_report")),
-        Line::from("https://github.com/TigerWorksOSS/whychanged/issues"),
-        Line::default(),
-        Line::from(vec![
-            Span::raw(format!(
-                "{}[{}]",
-                if continue_selected { "> " } else { "  " },
-                t("beta_continue")
-            )),
-            Span::raw("    "),
-            Span::raw(format!(
-                "{}[{}]",
-                if continue_selected { "  " } else { "> " },
-                t("beta_exit")
-            )),
-        ]),
-        Line::from(t("beta_keys")),
-    ];
-    frame.render_widget(
-        Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(ink.accent))
-                    .title(Span::raw(t("beta_title"))),
-            )
-            .wrap(Wrap { trim: true }),
-        area,
-    );
+
+    match &setup.step {
+        Step::Welcome => {
+            let height = area.height - 3;
+            let disclosure = Paragraph::new(vec![
+                Line::raw(t("beta_notice")),
+                Line::raw(t("beta_report")),
+                Line::raw("https://github.com/TigerWorksOSS/whychanged/issues"),
+            ])
+            .wrap(Wrap { trim: true });
+            let overflow = disclosure
+                .line_count(area.width)
+                .saturating_sub(usize::from(height));
+            setup.disclosure_scroll = setup.disclosure_scroll.min(overflow as u16);
+            let keys = if overflow > 0 {
+                "←→ / Tab  Enter  Esc  PgUp PgDn"
+            } else {
+                "←→ / Tab   Enter   Esc"
+            };
+            let title = format!("{}  /  {}", t("setup_welcome"), t("beta_badge"));
+            customization_frame(frame, locale, ink, &title, Vec::new(), false, keys);
+            frame.render_widget(
+                disclosure.scroll((setup.disclosure_scroll, 0)),
+                Rect::new(area.x, area.y + 1, area.width, height),
+            );
+            let budget = usize::from(area.width / 2).saturating_sub(3);
+            let choices = Line::from(vec![
+                Span::styled(
+                    format!(" {} ", clip(t("beta_continue"), budget)),
+                    selected(setup.continue_selected),
+                ),
+                Span::raw("  "),
+                Span::styled(
+                    format!(" {} ", clip(t("beta_exit"), budget)),
+                    selected(!setup.continue_selected),
+                ),
+            ]);
+            frame.render_widget(
+                choices,
+                Rect::new(area.x, area.y + area.height - 2, area.width, 1),
+            );
+        }
+        Step::Pick(picker) => {
+            let theme = matches!(picker.field, Field::Theme);
+            setup.picker_height = usize::from(area.height) - 2 - usize::from(theme);
+            let mut lines = picker_lines(locale, picker, draft, setup.picker_height);
+            if theme {
+                lines.push(preview(locale, ink));
+            }
+            let title = t(if theme {
+                "theme_title"
+            } else {
+                "language_title"
+            });
+            customization_frame(
+                frame,
+                locale,
+                ink,
+                title,
+                lines,
+                false,
+                t("setup_picker_keys"),
+            );
+        }
+        Step::Confirm => {
+            let mut lines: Vec<_> = customization_summary(locale, draft)
+                .into_iter()
+                .map(Line::raw)
+                .collect();
+            lines.push(preview(locale, ink));
+            customization_frame(
+                frame,
+                locale,
+                ink,
+                t("setup_confirm"),
+                lines,
+                setup.save_failed,
+                t("setup_confirm_keys"),
+            );
+        }
+    }
     true
 }
 
