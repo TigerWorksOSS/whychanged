@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.0
+
+- Customize the TUI with light and dark themes, and adjust settings with a guided first launch. Preferences save safely while the app is running.
+- Include all 14 reviewed language catalogs with complete coverage of the TUI.
+- Improve Windows credential handling and update the bundled SQLite and TUI dependencies while retaining Rust 1.89 compatibility.
+
 ## 0.3.1
 
 - Keep Windows Installer banner text clear so wizard headings and descriptions remain readable.
