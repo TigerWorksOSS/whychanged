@@ -136,5 +136,21 @@
   "beta_keys": "Seçmek için ok tuşlarını veya Tab tuşunu kullanın; Enter onaylar, Esc çıkar.",
   "beta_save_error": "Beta kabulü kaydedilemedi; bir sonraki sefer tekrar sorulacak.",
   "beta_resize": "Terminali en az 60 sütun ve 14 satır olacak şekilde yeniden boyutlandırın veya çıkmak için Esc tuşuna basın.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "WhyChanged'e hoş geldiniz",
+  "setup_confirm": "Tercihleri onayla",
+  "setup_picker_keys": "↑↓ Enter  s Atla  Esc Geri  q Çıkış",
+  "setup_confirm_keys": "Enter Kaydet  Esc Geri  q Çıkış",
+  "setup_save_failed_keys": "Enter Yeniden dene  c Bu oturumda kullan  Esc Geri  q Çıkış",
+  "settings_title": "Ayarlar",
+  "settings_save": "Kaydet",
+  "settings_cancel": "İptal",
+  "settings_reset": "Varsayılanlara sıfırla",
+  "theme_title": " Tema ",
+  "theme_picker_hint": "↑↓ önizle  Enter kaydet  Esc iptal",
+  "save_error_title": " Tercihler kaydedilmedi ",
+  "save_error_choices": "Tercihler kaydedilemedi. Yeniden deneyin, bu oturum için devam edin veya çıkın.",
+  "save_error_hint": "r yeniden dene  c devam et  e çık",
+  "help_choose_theme": "Tema seç",
+  "theme_hint": "tema"
 }

@@ -136,5 +136,21 @@
   "beta_keys": "Выбор стрелками или клавишей Tab. Enter — подтвердить, Esc — выйти.",
   "beta_save_error": "Не удалось сохранить согласие на участие в бета-тестировании; при следующем запуске вас снова спросят.",
   "beta_resize": "Изменить размер терминала до не менее 60 колонок и 14 строк или нажмите Esc для выхода.",
-  "beta_badge": "БЕТА"
+  "beta_badge": "БЕТА",
+  "setup_welcome": "Добро пожаловать в WhyChanged",
+  "setup_confirm": "Подтвердить настройки",
+  "setup_picker_keys": "↑↓ Enter  s Пропустить  Esc Назад  q Выход",
+  "setup_confirm_keys": "Enter Сохранить  Esc Назад  q Выход",
+  "setup_save_failed_keys": "Enter Повторить  c Использовать в этом сеансе  Esc Назад  q Выход",
+  "settings_title": "Настройки",
+  "settings_save": "Сохранить",
+  "settings_cancel": "Отмена",
+  "settings_reset": "Сбросить настройки",
+  "theme_title": " Тема ",
+  "theme_picker_hint": "↑↓ просмотр  Enter сохранить  Esc отмена",
+  "save_error_title": " Настройки не сохранены ",
+  "save_error_choices": "Не удалось сохранить настройки. Повторите попытку, продолжите в этом сеансе или выйдите.",
+  "save_error_hint": "r повторить  c продолжить  e выйти",
+  "help_choose_theme": "Выбрать тему",
+  "theme_hint": "тема"
 }

@@ -136,5 +136,21 @@
   "beta_keys": "화살표 키 또는 Tab으로 선택하고 Enter로 확인하거나 Esc로 종료하세요.",
   "beta_save_error": "베타 사용 동의를 저장할 수 없습니다. 다음에 다시 요청합니다.",
   "beta_resize": "터미널 크기를 최소 60열, 14행으로 조정하거나 Esc를 눌러 종료하세요.",
-  "beta_badge": "베타"
+  "beta_badge": "베타",
+  "setup_welcome": "WhyChanged에 오신 것을 환영합니다",
+  "setup_confirm": "환경설정 확인",
+  "setup_picker_keys": "↑↓ Enter  s 건너뛰기  Esc 뒤로  q 종료",
+  "setup_confirm_keys": "Enter 저장  Esc 뒤로  q 종료",
+  "setup_save_failed_keys": "Enter 다시 시도  c 이번 세션에서 사용  Esc 뒤로  q 종료",
+  "settings_title": "설정",
+  "settings_save": "저장",
+  "settings_cancel": "취소",
+  "settings_reset": "기본값으로 재설정",
+  "theme_title": " 테마 ",
+  "theme_picker_hint": "↑↓ 미리보기  Enter 저장  Esc 취소",
+  "save_error_title": " 환경설정을 저장하지 못했습니다 ",
+  "save_error_choices": "환경설정을 저장할 수 없습니다. 다시 시도하거나, 이번 세션에서 계속하거나, 종료하세요.",
+  "save_error_hint": "r 다시 시도  c 계속  e 종료",
+  "help_choose_theme": "테마 선택",
+  "theme_hint": "테마"
 }

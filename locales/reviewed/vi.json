@@ -136,5 +136,21 @@
   "beta_keys": "Dùng phím mũi tên hoặc Tab để chọn; Enter để xác nhận, Esc để thoát.",
   "beta_save_error": "Không thể lưu việc chấp nhận bản beta; bạn sẽ được hỏi lại lần sau.",
   "beta_resize": "Đổi kích thước thiết bị đầu cuối thành ít nhất 60 cột và 14 hàng, hoặc nhấn Esc để thoát.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Chào mừng đến với WhyChanged",
+  "setup_confirm": "Xác nhận tùy chọn",
+  "setup_picker_keys": "↑↓ Enter  s Bỏ qua  Esc Quay lại  q Thoát",
+  "setup_confirm_keys": "Enter Lưu  Esc Quay lại  q Thoát",
+  "setup_save_failed_keys": "Enter Thử lại  c Dùng trong phiên này  Esc Quay lại  q Thoát",
+  "settings_title": "Cài đặt",
+  "settings_save": "Lưu",
+  "settings_cancel": "Hủy",
+  "settings_reset": "Đặt lại mặc định",
+  "theme_title": " Giao diện ",
+  "theme_picker_hint": "↑↓ xem trước  Enter lưu  Esc hủy",
+  "save_error_title": " Chưa lưu tùy chọn ",
+  "save_error_choices": "Không thể lưu tùy chọn. Thử lại, tiếp tục trong phiên này hoặc thoát.",
+  "save_error_hint": "r thử lại  c tiếp tục  e thoát",
+  "help_choose_theme": "Chọn giao diện",
+  "theme_hint": "giao diện"
 }

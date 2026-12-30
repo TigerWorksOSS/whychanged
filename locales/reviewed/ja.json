@@ -136,5 +136,21 @@
   "beta_keys": "矢印キーまたは Tab で選択し、Enter で確定、Esc で終了します。",
   "beta_save_error": "ベータ版の利用への同意を保存できませんでした。次回起動時に再度確認します。",
   "beta_resize": "ターミナルを 60 列以上、14 行以上に拡大するか、Esc キーを押して終了してください。",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "WhyChanged へようこそ",
+  "setup_confirm": "設定を確認",
+  "setup_picker_keys": "↑↓ Enter  s スキップ  Esc 戻る  q 終了",
+  "setup_confirm_keys": "Enter 保存  Esc 戻る  q 終了",
+  "setup_save_failed_keys": "Enter 再試行  c このセッションで使用  Esc 戻る  q 終了",
+  "settings_title": "設定",
+  "settings_save": "保存",
+  "settings_cancel": "キャンセル",
+  "settings_reset": "既定値に戻す",
+  "theme_title": " テーマ ",
+  "theme_picker_hint": "↑↓ プレビュー  Enter 保存  Esc キャンセル",
+  "save_error_title": " 設定を保存できませんでした ",
+  "save_error_choices": "設定を保存できません。再試行、このセッションで続行、または終了してください。",
+  "save_error_hint": "r 再試行  c 続行  e 終了",
+  "help_choose_theme": "テーマを選択",
+  "theme_hint": "テーマ"
 }

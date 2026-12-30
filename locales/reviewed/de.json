@@ -136,5 +136,21 @@
   "beta_keys": "Mit Pfeiltasten oder Tab auswählen. Enter bestätigt, Esc beendet.",
   "beta_save_error": "Beta-Akzeptanz konnte nicht gespeichert werden; Sie werden beim nächsten Mal erneut gefragt.",
   "beta_resize": "Ändern Sie die Größe des Terminals auf mindestens 60 Spalten und 14 Zeilen, oder drücken Sie Esc zum Beenden.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Willkommen bei WhyChanged",
+  "setup_confirm": "Einstellungen bestätigen",
+  "setup_picker_keys": "↑↓ Eingabe  s Überspringen  Esc Zurück  q Beenden",
+  "setup_confirm_keys": "Eingabe Speichern  Esc Zurück  q Beenden",
+  "setup_save_failed_keys": "Eingabe Erneut versuchen  c Für diese Sitzung verwenden  Esc Zurück  q Beenden",
+  "settings_title": "Einstellungen",
+  "settings_save": "Speichern",
+  "settings_cancel": "Abbrechen",
+  "settings_reset": "Auf Standardwerte zurücksetzen",
+  "theme_title": " Design ",
+  "theme_picker_hint": "↑↓ Vorschau  Eingabe speichern  Esc abbrechen",
+  "save_error_title": " Einstellungen nicht gespeichert ",
+  "save_error_choices": "Einstellungen konnten nicht gespeichert werden. Erneut versuchen, für diese Sitzung fortfahren oder beenden.",
+  "save_error_hint": "r erneut versuchen  c fortfahren  e beenden",
+  "help_choose_theme": "Design auswählen",
+  "theme_hint": "Design"
 }
