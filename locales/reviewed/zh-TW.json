@@ -136,5 +136,21 @@
   "beta_keys": "使用方向鍵或 Tab 選擇；按 Enter 確認，按 Esc 離開。",
   "beta_save_error": "無法儲存測試版接受狀態；下次會再次詢問。",
   "beta_resize": "請將終端機調整為至少 60 欄、14 列，或按 Esc 離開。",
-  "beta_badge": "測試版"
+  "beta_badge": "測試版",
+  "setup_welcome": "歡迎使用 WhyChanged",
+  "setup_confirm": "確認偏好設定",
+  "setup_picker_keys": "↑↓ Enter  s 略過  Esc 返回  q 退出",
+  "setup_confirm_keys": "Enter 儲存  Esc 返回  q 退出",
+  "setup_save_failed_keys": "Enter 重試  c 本次工作階段使用  Esc 返回  q 退出",
+  "settings_title": "設定",
+  "settings_save": "儲存",
+  "settings_cancel": "取消",
+  "settings_reset": "還原預設值",
+  "theme_title": " 主題 ",
+  "theme_picker_hint": "↑↓ 預覽  Enter 儲存  Esc 取消",
+  "save_error_title": " 偏好設定未儲存 ",
+  "save_error_choices": "無法儲存偏好設定。重試、本次工作階段繼續，或退出。",
+  "save_error_hint": "r 重試  c 繼續  e 退出",
+  "help_choose_theme": "選擇主題",
+  "theme_hint": "主題"
 }

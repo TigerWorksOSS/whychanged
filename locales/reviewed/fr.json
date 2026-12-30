@@ -136,5 +136,21 @@
   "beta_keys": "Sélectionnez avec les flèches ou Tab. Enter confirme et Esc quitte.",
   "beta_save_error": "Impossible d’enregistrer votre accord pour la bêta. La question sera posée à nouveau au prochain lancement.",
   "beta_resize": "Redimensionner le terminal à au moins 60 colonnes et 14 lignes, ou appuyez sur Esc pour quitter.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Bienvenue dans WhyChanged",
+  "setup_confirm": "Confirmer les préférences",
+  "setup_picker_keys": "↑↓ Entrée  s Ignorer  Échap Retour  q Quitter",
+  "setup_confirm_keys": "Entrée Enregistrer  Échap Retour  q Quitter",
+  "setup_save_failed_keys": "Entrée Réessayer  c Utiliser pour la session  Échap Retour  q Quitter",
+  "settings_title": "Paramètres",
+  "settings_save": "Enregistrer",
+  "settings_cancel": "Annuler",
+  "settings_reset": "Rétablir les valeurs par défaut",
+  "theme_title": " Thème ",
+  "theme_picker_hint": "↑↓ aperçu  Entrée enregistrer  Échap annuler",
+  "save_error_title": " Préférences non enregistrées ",
+  "save_error_choices": "Impossible d’enregistrer les préférences. Réessayez, continuez pour cette session ou quittez.",
+  "save_error_hint": "r réessayer  c continuer  e quitter",
+  "help_choose_theme": "Choisir un thème",
+  "theme_hint": "thème"
 }

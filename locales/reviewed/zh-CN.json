@@ -136,5 +136,21 @@
   "beta_keys": "使用方向键或 Tab 进行选择；按 Enter 确认，按 Esc 退出。",
   "beta_save_error": "无法保存你对使用测试版的确认，下次将再次询问。",
   "beta_resize": "将终端大小调整到至少60列和14行，或按Esc键退出。",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "欢迎使用 WhyChanged",
+  "setup_confirm": "确认偏好设置",
+  "setup_picker_keys": "↑↓ Enter  s 跳过  Esc 返回  q 退出",
+  "setup_confirm_keys": "Enter 保存  Esc 返回  q 退出",
+  "setup_save_failed_keys": "Enter 重试  c 在本次会话中使用  Esc 返回  q 退出",
+  "settings_title": "设置",
+  "settings_save": "保存",
+  "settings_cancel": "取消",
+  "settings_reset": "恢复默认值",
+  "theme_title": " 主题 ",
+  "theme_picker_hint": "↑↓ 预览  Enter 保存  Esc 取消",
+  "save_error_title": " 偏好设置未保存 ",
+  "save_error_choices": "无法保存偏好设置。重试、在本次会话中继续或退出。",
+  "save_error_hint": "r 重试  c 继续  e 退出",
+  "help_choose_theme": "选择主题",
+  "theme_hint": "主题"
 }

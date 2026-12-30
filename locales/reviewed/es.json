@@ -136,5 +136,21 @@
   "beta_keys": "Elige con las flechas o Tab. Enter confirma y Esc sale.",
   "beta_save_error": "No se pudo guardar la aceptación beta; se le volverá a preguntar la próxima vez.",
   "beta_resize": "Redimensionar el terminal a al menos 60 columnas y 14 filas, o presionar Esc para salir.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Te damos la bienvenida a WhyChanged",
+  "setup_confirm": "Confirmar preferencias",
+  "setup_picker_keys": "↑↓ Intro  s Omitir  Esc Atrás  q Salir",
+  "setup_confirm_keys": "Intro Guardar  Esc Atrás  q Salir",
+  "setup_save_failed_keys": "Intro Reintentar  c Usar en esta sesión  Esc Atrás  q Salir",
+  "settings_title": "Ajustes",
+  "settings_save": "Guardar",
+  "settings_cancel": "Cancelar",
+  "settings_reset": "Restablecer valores predeterminados",
+  "theme_title": " Tema ",
+  "theme_picker_hint": "↑↓ vista previa  Intro guardar  Esc cancelar",
+  "save_error_title": " Preferencias no guardadas ",
+  "save_error_choices": "No se pudieron guardar las preferencias. Reintenta, continúa en esta sesión o sal.",
+  "save_error_hint": "r reintentar  c continuar  e salir",
+  "help_choose_theme": "Elegir tema",
+  "theme_hint": "tema"
 }

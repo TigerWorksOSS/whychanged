@@ -136,5 +136,21 @@
   "beta_keys": "ใช้ปุ่มลูกศรหรือ Tab เพื่อเลือก กด Enter เพื่อยืนยัน และ Esc เพื่อออก",
   "beta_save_error": "ไม่สามารถบันทึกการยอมรับเวอร์ชันเบต้าได้ ระบบจะถามอีกครั้งในครั้งถัดไป",
   "beta_resize": "ปรับขนาดเทอร์มินัลให้มีอย่างน้อย 60 คอลัมน์และ 14 แถว หรือกด Esc เพื่อออก",
-  "beta_badge": "เบต้า"
+  "beta_badge": "เบต้า",
+  "setup_welcome": "ยินดีต้อนรับสู่ WhyChanged",
+  "setup_confirm": "ยืนยันการตั้งค่า",
+  "setup_picker_keys": "↑↓ Enter  s ข้าม  Esc กลับ  q ออก",
+  "setup_confirm_keys": "Enter บันทึก  Esc กลับ  q ออก",
+  "setup_save_failed_keys": "Enter ลองอีกครั้ง  c ใช้ในเซสชันนี้  Esc กลับ  q ออก",
+  "settings_title": "การตั้งค่า",
+  "settings_save": "บันทึก",
+  "settings_cancel": "ยกเลิก",
+  "settings_reset": "คืนค่าเริ่มต้น",
+  "theme_title": " ธีม ",
+  "theme_picker_hint": "↑↓ ดูตัวอย่าง  Enter บันทึก  Esc ยกเลิก",
+  "save_error_title": " ไม่ได้บันทึกการตั้งค่า ",
+  "save_error_choices": "บันทึกการตั้งค่าไม่ได้ ลองอีกครั้ง ใช้ต่อในเซสชันนี้ หรือออก",
+  "save_error_hint": "r ลองอีกครั้ง  c ดำเนินการต่อ  e ออก",
+  "help_choose_theme": "เลือกธีม",
+  "theme_hint": "ธีม"
 }

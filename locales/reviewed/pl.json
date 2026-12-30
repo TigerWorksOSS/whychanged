@@ -136,5 +136,21 @@
   "beta_keys": "Wybierz strzałkami lub klawiszem Tab. Enter zatwierdza, Esc zamyka.",
   "beta_save_error": "Nie można zapisać akceptacji beta; następnym razem zostaniesz zapytany ponownie.",
   "beta_resize": "Zmień rozmiar terminalu na co najmniej 60 kolumn i 14 wierszy lub naciśnij Esc, aby wyjść.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Witamy w WhyChanged",
+  "setup_confirm": "Potwierdź ustawienia",
+  "setup_picker_keys": "↑↓ Enter  s Pomiń  Esc Wstecz  q Wyjdź",
+  "setup_confirm_keys": "Enter Zapisz  Esc Wstecz  q Wyjdź",
+  "setup_save_failed_keys": "Enter Ponów  c Użyj w tej sesji  Esc Wstecz  q Wyjdź",
+  "settings_title": "Ustawienia",
+  "settings_save": "Zapisz",
+  "settings_cancel": "Anuluj",
+  "settings_reset": "Przywróć wartości domyślne",
+  "theme_title": " Motyw ",
+  "theme_picker_hint": "↑↓ podgląd  Enter zapisz  Esc anuluj",
+  "save_error_title": " Nie zapisano ustawień ",
+  "save_error_choices": "Nie udało się zapisać ustawień. Ponów próbę, kontynuuj w tej sesji lub wyjdź.",
+  "save_error_hint": "r ponów  c kontynuuj  e wyjdź",
+  "help_choose_theme": "Wybierz motyw",
+  "theme_hint": "motyw"
 }

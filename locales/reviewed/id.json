@@ -136,5 +136,21 @@
   "beta_keys": "Gunakan tombol panah atau Tab untuk memilih; Enter untuk mengonfirmasi, Esc untuk keluar.",
   "beta_save_error": "Tidak dapat menyimpan persetujuan beta; Anda akan ditanya lagi lain kali.",
   "beta_resize": "Ubah ukuran terminal menjadi setidaknya 60 kolom dan 14 baris, atau tekan Esc untuk keluar.",
-  "beta_badge": "BETA"
+  "beta_badge": "BETA",
+  "setup_welcome": "Selamat datang di WhyChanged",
+  "setup_confirm": "Konfirmasi preferensi",
+  "setup_picker_keys": "↑↓ Enter  s Lewati  Esc Kembali  q Keluar",
+  "setup_confirm_keys": "Enter Simpan  Esc Kembali  q Keluar",
+  "setup_save_failed_keys": "Enter Coba lagi  c Gunakan untuk sesi ini  Esc Kembali  q Keluar",
+  "settings_title": "Pengaturan",
+  "settings_save": "Simpan",
+  "settings_cancel": "Batal",
+  "settings_reset": "Pulihkan ke setelan default",
+  "theme_title": " Tema ",
+  "theme_picker_hint": "↑↓ pratinjau  Enter simpan  Esc batal",
+  "save_error_title": " Preferensi belum disimpan ",
+  "save_error_choices": "Preferensi tidak dapat disimpan. Coba lagi, lanjutkan untuk sesi ini, atau keluar.",
+  "save_error_hint": "r coba lagi  c lanjut  e keluar",
+  "help_choose_theme": "Pilih tema",
+  "theme_hint": "tema"
 }
