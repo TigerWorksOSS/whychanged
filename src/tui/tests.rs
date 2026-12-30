@@ -14,6 +14,15 @@ fn render(app: &mut App, width: u16, height: u16) -> String {
         .collect()
 }
 
+fn contains_rendered_text(screen: &str, expected: &str) -> bool {
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>()
+    };
+    compact(screen).contains(&compact(expected))
+}
+
 fn sample() -> App {
     let mut app = App::default();
     for (id, cmd, exit) in [(3, "cargo", 1), (2, "npm", 0), (1, "cargo", 0)] {
@@ -852,7 +861,8 @@ fn settings_picker_scrolls_in_a_localized_small_terminal() {
     assert!(render(&mut app, 35, 9).contains("36"));
     app.key(Esc);
     assert!(app.settings.picker.is_none());
-    assert!(render(&mut app, 36, 10).contains("Settings"));
+    let screen = render(&mut app, 36, 10);
+    assert!(contains_rendered_text(&screen, "設定"), "{screen:?}");
 }
 
 #[test]
@@ -932,10 +942,10 @@ fn setup_failed_write_can_exit_or_retry_without_losing_choices_or_history() {
     assert!(setup.save_failed);
     assert_eq!(setup.draft.theme, Theme::Monochrome);
     assert_eq!(app.theme, Theme::Default);
+    let screen = render_setup(&mut setup, 36, 10).1;
     assert!(
-        render_setup(&mut setup, 36, 10)
-            .1
-            .contains("Preferences not saved")
+        contains_rendered_text(&screen, "設定を保存できませんでした"),
+        "{screen:?}"
     );
     assert_eq!(setup.key(Char('q'), true, &mut app), Action::Exit);
     assert_eq!(std::fs::read(&history).unwrap(), b"history fixture");
@@ -1032,8 +1042,12 @@ fn setup_save_failure_can_continue_for_session_without_acknowledging() {
     assert_eq!(setup.key(Enter, true, &mut app), Action::Wait);
     assert!(setup.save_failed);
     let screen = render_setup(&mut setup, 36, 10).1;
-    assert!(screen.contains("Preferences not saved"));
-    assert!(screen.contains("Retry") && screen.contains("Use for session"));
+    assert!(contains_rendered_text(
+        &screen,
+        "Préférences non enregistrées"
+    ));
+    assert!(contains_rendered_text(&screen, "Réessayer"));
+    assert!(contains_rendered_text(&screen, "Utiliser"));
 
     assert_eq!(setup.key(Char('c'), true, &mut app), Action::Done);
     assert_eq!(app.theme, Theme::Nord);
