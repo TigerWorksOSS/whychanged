@@ -1047,7 +1047,7 @@ fn setup_save_failure_can_continue_for_session_without_acknowledging() {
         "Préférences non enregistrées"
     ));
     assert!(contains_rendered_text(&screen, "Réessayer"));
-    assert!(contains_rendered_text(&screen, "Utiliser"));
+    assert!(contains_rendered_text(&screen, "Utiliser pour la session"));
 
     assert_eq!(setup.key(Char('c'), true, &mut app), Action::Done);
     assert_eq!(app.theme, Theme::Nord);
