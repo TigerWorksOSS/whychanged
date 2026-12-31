@@ -10,7 +10,7 @@ use crate::{
     snapshot::{SnapshotState, now_epoch_seconds},
 };
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Serialize)]
 pub(crate) struct RetentionLimits {
@@ -349,12 +349,90 @@ impl Storage {
         Ok(())
     }
 
+    pub(crate) fn capture_generation(&self, project: &Project) -> Result<i64> {
+        capture_generation(&self.conn, project)
+    }
+
+    /// Holds the writer lock through local cleanup, so a recorder either
+    /// commits before deletion or sees the changed generation when it saves.
+    pub(crate) fn forget_project(&mut self, project: &Project) -> Result<()> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id = &project.id;
+        tx.execute(
+            "INSERT INTO forgotten_projects VALUES (?1, 1)
+             ON CONFLICT(project_id) DO UPDATE SET generation=generation+1",
+            [id],
+        )?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS forget_snapshot_ids (id INTEGER PRIMARY KEY)",
+        )?;
+        tx.execute(
+            "INSERT INTO forget_snapshot_ids SELECT DISTINCT snapshot_id FROM executions WHERE project_id=?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM executions WHERE project_id=?1", [id])?;
+        tx.execute(
+            "DELETE FROM snapshots WHERE (project_id=?1 OR id IN (SELECT id FROM forget_snapshot_ids)) AND NOT EXISTS
+             (SELECT 1 FROM executions WHERE executions.snapshot_id=snapshots.id)",
+            [id],
+        )?;
+        // Older or imported data can reference a snapshot owned by another
+        // project. Keep its ID and payload, moving ownership before CASCADE.
+        tx.execute(
+            "UPDATE snapshots SET project_id=(SELECT min(project_id) FROM executions
+              WHERE snapshot_id=snapshots.id),
+              content_fingerprint='shared:' || id
+             WHERE project_id=?1",
+            [id],
+        )?;
+        tx.execute("DELETE FROM projects WHERE project_id=?1", [id])?;
+        tx.execute_batch("DROP TABLE forget_snapshot_ids")?;
+        let cleanup = || {
+            crate::project::remove_local_setup(&project.root)?;
+            crate::shell::forget_pending(&self.data_dir, id)
+        };
+        cleanup().map_err(|error| {
+            WhyChangedError::Message(format!(
+                "local cleanup failed and may have removed some files. History deletion was not committed. Retry with forget --yes from the exact project root {:?}: {error}", project.root
+            ))
+        })?;
+        tx.commit().map_err(|error| WhyChangedError::Message(format!(
+            "local setup was removed but database commit failed. Check history and retry with forget --yes from the exact project root {:?}: {error}", project.root
+        )))?;
+        Ok(())
+    }
+
+    pub(crate) fn with_capture_generation<T>(
+        &mut self,
+        project: &Project,
+        generation: i64,
+        action: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        check_generation(&tx, project, generation, true)?;
+        action()
+    }
+
+    pub(crate) fn save_captured_execution(
+        &mut self,
+        project: &Project,
+        execution: NewExecution<'_>,
+        pending: Option<&str>,
+        generation: i64,
+    ) -> Result<i64> {
+        self.save_execution_with_shell_id(project, execution, pending, Some(generation))
+    }
+
     pub fn save_execution(
         &mut self,
         project: &Project,
         execution: NewExecution<'_>,
     ) -> Result<i64> {
-        self.save_execution_with_shell_id(project, execution, None)
+        self.save_execution_with_shell_id(project, execution, None, None)
     }
 
     pub fn shell_execution_exists(&self, pending_id: &str) -> Result<bool> {
@@ -371,7 +449,7 @@ impl Storage {
         execution: NewExecution<'_>,
         pending_id: &str,
     ) -> Result<i64> {
-        self.save_execution_with_shell_id(project, execution, Some(pending_id))
+        self.save_execution_with_shell_id(project, execution, Some(pending_id), None)
     }
 
     fn save_execution_with_shell_id(
@@ -379,6 +457,7 @@ impl Storage {
         project: &Project,
         execution: NewExecution<'_>,
         shell_pending_id: Option<&str>,
+        generation: Option<i64>,
     ) -> Result<i64> {
         let key = self.key.as_ref().ok_or(WhyChangedError::Key(
             "history opened without a fingerprint key",
@@ -386,7 +465,12 @@ impl Storage {
         let duration_ms = encode_duration_ms(execution.duration_ms)?;
         let payload = serde_json::to_string(execution.state)?;
         let snapshot_fingerprint = privacy::fingerprint(key, payload.as_bytes());
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(generation) = generation {
+            check_generation(&tx, project, generation, shell_pending_id.is_some())?;
+        }
         tx.execute(
             "INSERT INTO projects(project_id, root_path, created_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT(project_id) DO UPDATE SET root_path=excluded.root_path",
@@ -695,6 +779,33 @@ fn decode_duration_ms(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Resul
     })
 }
 
+fn capture_generation(conn: &Connection, project: &Project) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT generation FROM forgotten_projects WHERE project_id=?1",
+            [&project.id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or_default())
+}
+
+fn check_generation(
+    conn: &Connection,
+    project: &Project,
+    generation: i64,
+    automatic: bool,
+) -> Result<()> {
+    if capture_generation(conn, project)? != generation
+        || (automatic && !crate::project::automatic_enabled(&project.root))
+    {
+        return Err(WhyChangedError::Message(
+            "recording invalidated by project cleanup or disabled tracking".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn schema_version(conn: &Connection) -> Result<i64> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version > SCHEMA_VERSION {
@@ -769,6 +880,12 @@ fn migrate(conn: &Connection) -> Result<()> {
             "ALTER TABLE executions ADD COLUMN shell_pending_id TEXT;
              CREATE UNIQUE INDEX executions_shell_pending ON executions(shell_pending_id) WHERE shell_pending_id IS NOT NULL;
              PRAGMA user_version=5;",
+        )?;
+    }
+    if version < 6 {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS forgotten_projects (project_id TEXT PRIMARY KEY, generation INTEGER NOT NULL);
+             PRAGMA user_version=6;"
         )?;
     }
     tx.commit()?;
@@ -881,6 +998,46 @@ mod tests {
         };
         let storage = open_fixture(dir.path()).unwrap();
         (dir, storage, project, state)
+    }
+
+    #[test]
+    fn forget_rejects_in_flight_captures_on_other_connections() {
+        let (dir, mut recorder, project, state) = duration_fixture();
+        let generation = recorder.capture_generation(&project).unwrap();
+        crate::project::set_automatic(&project.root, true).unwrap();
+        let mut cleaner = open_fixture(dir.path()).unwrap();
+        cleaner.forget_project(&project).unwrap();
+        crate::project::initialize(&project.root).unwrap();
+        crate::project::set_automatic(&project.root, true).unwrap();
+        let execution = || NewExecution {
+            command_key: "key",
+            command_label: "label",
+            cwd_key: "cwd",
+            state: &state,
+            duration_ms: 0,
+            exit_code: Some(0),
+            started_at: now_epoch_seconds(),
+        };
+        for pending in [None, Some("test-shell-capture")] {
+            assert!(
+                recorder
+                    .save_captured_execution(&project, execution(), pending, generation)
+                    .is_err()
+            );
+        }
+        assert!(recorder.history_projects().unwrap().is_empty());
+        assert!(
+            recorder
+                .with_capture_generation(&project, generation, || -> Result<()> {
+                    panic!("stale capture published")
+                })
+                .is_err()
+        );
+        let fresh = recorder.capture_generation(&project).unwrap();
+        recorder
+            .save_captured_execution(&project, execution(), None, fresh)
+            .unwrap();
+        assert_eq!(recorder.history_projects().unwrap().len(), 1);
     }
 
     #[test]

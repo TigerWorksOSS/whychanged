@@ -129,3 +129,20 @@ Fish keeps the returned random pending ID in a global variable scoped to that Fi
 ## Explicit wrapper
 
 `whychanged run -- <command> [args...]` is independent of automatic shell integration. It passes argv directly to the child and uses the same snapshot, pending execution, and storage/finalization model. Automatic integration is currently supported in Zsh and Fish.
+
+## Forgetting a project
+
+Project removal uses the same allowlist as `deinit`. `forget` acquires a SQLite
+writer transaction, removes the selected project's runs, and removes snapshots
+that no remaining run references. Shared snapshots keep their IDs and payloads.
+It removes local setup and matching pending shell captures before committing.
+Statement failures before local cleanup leave files alone. A filesystem error
+rolls back SQLite changes, while removed files stay removed. If commit fails,
+retry from the same confirmed root.
+
+The database keeps a generation counter indexed by deterministic project ID,
+without the root path or history. Explicit runs and shell captures read the
+generation before capture and verify it inside the write transaction. Shell
+captures also require the automatic tracking flag at publication and save.
+The CLI messages are English. The TUI is read-only, so its translation catalog
+and source strings are unchanged.
