@@ -1888,6 +1888,34 @@ fn deinit_keeps_git_projects_discoverable_but_disables_automatic_tracking() {
     assert_eq!(after.as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn deinit_reports_noop_when_only_unrecognized_files_remain() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(root.join(".whychanged")).unwrap();
+    fs::write(root.join(".whychanged/user-data"), "preserve\n").unwrap();
+
+    let first = invoke(&data, &root, &["deinit"]);
+    assert!(first.status.success(), "{first:?}");
+    assert!(
+        String::from_utf8_lossy(&first.stdout)
+            .contains("No recognized WhyChanged project files were removed.")
+    );
+    assert!(!String::from_utf8_lossy(&first.stdout).contains("Removed WhyChanged project files"));
+    assert_eq!(
+        fs::read_to_string(root.join(".whychanged/user-data")).unwrap(),
+        "preserve\n"
+    );
+
+    let repeated = invoke(&data, &root, &["deinit"]);
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert!(
+        String::from_utf8_lossy(&repeated.stdout)
+            .contains("No recognized WhyChanged project files were removed.")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn storage_failure_does_not_block_child_command_and_secret_values_are_not_saved() {

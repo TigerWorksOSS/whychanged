@@ -512,19 +512,27 @@ fn init() -> Result<i32> {
 
 fn deinit() -> Result<i32> {
     let cwd = std::env::current_dir()?;
-    let Some(root) = project::deinitialize(&cwd)? else {
+    let Some(outcome) = project::deinitialize(&cwd)? else {
         println!(
             "{}",
             style::stdout("No local WhyChanged setup was found.", INFO)
         );
         return Ok(0);
     };
+    let root = outcome.root;
     let marker_dir = root.join(".whychanged");
-    println!(
-        "{} WhyChanged project files for {}.",
-        style::stdout("Removed", SUCCESS),
-        diagnostics::shorten(&root.display().to_string(), 72)
-    );
+    if outcome.removed_files > 0 {
+        println!(
+            "{} WhyChanged project files for {}.",
+            style::stdout("Removed", SUCCESS),
+            diagnostics::shorten(&root.display().to_string(), 72)
+        );
+    } else {
+        println!(
+            "{}",
+            style::stdout("No recognized WhyChanged project files were removed.", INFO)
+        );
+    }
     if project::has_git_metadata(&root) {
         println!(
             "Git still identifies this project; stored runs and their snapshots are preserved."
