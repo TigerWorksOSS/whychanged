@@ -3569,7 +3569,7 @@ fn annotations_can_be_managed_on_runs_from_schema_version_three() {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 5);
+    assert_eq!(version, whychanged::storage::SCHEMA_VERSION);
     assert_eq!(retention()["last_cleanup"], cleanup);
 
     run(&root, &["annotate", &id, "Upgraded SQLite"]);
@@ -3643,4 +3643,272 @@ fn empty_path_entry_identifies_the_working_directory_in_compare() {
     }
     let text = invoke(&data, &root, &["compare", "1", "2"]);
     assert!(String::from_utf8_lossy(&text.stdout).contains("via PATH #1 ."));
+}
+
+#[test]
+fn forget_scopes_history_and_rolls_back_on_failure() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let nested = root.join("nested");
+    let other = temp.path().join("other");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir(&other).unwrap();
+    for dir in [&root, &other] {
+        assert!(invoke(&data, dir, &["init"]).status.success());
+    }
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    let marker = root.join(".whychanged");
+    fs::write(marker.join("keep"), "user data").unwrap();
+    for name in [
+        "tui-preferences.json",
+        "update-settings.json",
+        "fingerprint.key",
+    ] {
+        fs::write(data.join(name), "preserve").unwrap();
+    }
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    let id = |dir: &std::path::Path| whychanged::project::discover(dir).unwrap().id;
+    let selected = id(&root);
+    let unrelated = id(&other);
+    db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    for (snapshot, owner) in [
+        (1, &selected),
+        (2, &selected),
+        (3, &unrelated),
+        (4, &unrelated),
+    ] {
+        db.execute(
+            "INSERT INTO snapshots VALUES (?1, ?2, ?3, '{}', 0)",
+            rusqlite::params![snapshot, owner, snapshot.to_string()],
+        )
+        .unwrap();
+    }
+    for (snapshot, owner) in [
+        (1, &selected),
+        (2, &selected),
+        (2, &unrelated),
+        (4, &selected),
+    ] {
+        db.execute("INSERT INTO executions (project_id,snapshot_id,command_key,command_label,cwd_key,started_at,duration_ms,exit_code) VALUES (?1,?2,'k','label','cwd',0,0,0)",
+            rusqlite::params![owner,snapshot]).unwrap();
+    }
+    let count = |table: &str| {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let wrong = temp.path().join("unrelated");
+    fs::create_dir(&wrong).unwrap();
+    assert!(invoke(&data, &wrong, &["forget", "--yes"]).status.success());
+    assert_eq!(count("projects"), 2);
+    assert!(marker.join("project").exists());
+    let refusal = invoke_input(&data, &nested, &["forget"], b"forget\n");
+    assert_eq!(refusal.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refusal.stderr).contains("--yes"));
+    assert_eq!(count("executions"), 4);
+    assert!(marker.join("automatic").exists());
+    fs::create_dir(marker.join("commands")).unwrap();
+    assert_eq!(
+        invoke(&data, &nested, &["forget", "--yes"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(count("executions"), 4);
+    assert!(marker.join("project").exists());
+    fs::remove_dir(marker.join("commands")).unwrap();
+    db.execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
+    assert_eq!(
+        invoke(&data, &nested, &["forget", "--yes"]).status.code(),
+        Some(2)
+    );
+    assert_eq!(count("executions"), 4);
+    assert_eq!(count("snapshots"), 4);
+    assert!(marker.join("automatic").exists());
+    db.execute_batch("DROP TRIGGER blocked;").unwrap();
+
+    // Fail after local files have been removed but before committing SQLite.
+    fs::write(data.join("pending"), "unsafe").unwrap();
+    let partial = invoke(&data, &nested, &["forget", "--yes"]);
+    assert_eq!(partial.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&partial.stderr).contains("may have removed"));
+    assert_eq!(count("executions"), 4);
+    assert!(!marker.join("project").exists());
+    fs::remove_file(data.join("pending")).unwrap();
+
+    let forgotten = invoke(&data, &root, &["forget", "--yes"]);
+    assert!(forgotten.status.success(), "{forgotten:?}");
+    assert_eq!(count("projects"), 1);
+    assert_eq!(count("executions"), 1);
+    assert_eq!(count("snapshots"), 2);
+    assert_eq!(
+        db.query_row("SELECT project_id FROM snapshots WHERE id=2", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        unrelated
+    );
+    assert_eq!(
+        db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
+    assert_eq!(fs::read(marker.join("keep")).unwrap(), b"user data");
+    assert!(other.join(".whychanged/project").exists());
+    for name in [
+        "tui-preferences.json",
+        "update-settings.json",
+        "fingerprint.key",
+    ] {
+        assert_eq!(fs::read(data.join(name)).unwrap(), b"preserve");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn forget_never_follows_project_configuration_symlinks() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let outside = temp.path().join("outside");
+    let data = temp.path().join("data");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&outside).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    fs::write(outside.join("project"), "outside").unwrap();
+    let marker = root.join(".whychanged");
+    fs::rename(&marker, root.join("saved")).unwrap();
+    symlink(&outside, &marker).unwrap();
+    assert_eq!(
+        invoke(&data, &root, &["forget", "--yes"]).status.code(),
+        Some(2)
+    );
+    assert!(marker.is_symlink());
+    fs::remove_file(&marker).unwrap();
+    fs::rename(root.join("saved"), &marker).unwrap();
+    symlink(outside.join("project"), marker.join("automatic")).unwrap();
+    assert_eq!(
+        invoke(&data, &root, &["forget", "--yes"]).status.code(),
+        Some(2)
+    );
+    assert!(marker.join("project").exists());
+    assert!(marker.join("automatic").is_symlink());
+    assert_eq!(fs::read(outside.join("project")).unwrap(), b"outside");
+}
+
+#[cfg(unix)]
+#[test]
+fn forget_confirmation_shows_root_and_cancellation_preserves_setup_and_history() {
+    use std::{fs::File, os::fd::FromRawFd};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let nested = root.join("nested");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&nested).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    for (answer, expected) in [(b"no\n".as_slice(), 1), (b"forget\n".as_slice(), 0)] {
+        let (mut master, mut slave) = (-1, -1);
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            },
+            0
+        );
+        let mut master = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        // Keep stderr attached to a terminal independently of captured stdout.
+        let child = Command::new(env!("CARGO_BIN_EXE_whychanged"))
+            .arg("forget")
+            .current_dir(&nested)
+            .env("WHICHANGED_DATA_DIR", &data)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave))
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        use std::io::Read;
+        let mut transcript = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !transcript.ends_with(b"Type `forget` to confirm: ") {
+            assert!(std::time::Instant::now() < deadline);
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            assert_eq!(unsafe { libc::poll(&mut fd, 1, 1000) }, 1);
+            let mut buffer = [0; 512];
+            let count = master.read(&mut buffer).unwrap();
+            assert_ne!(count, 0);
+            transcript.extend_from_slice(&buffer[..count]);
+        }
+        master.write_all(answer).unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert_eq!(result.status.code(), Some(expected));
+        let prompt = String::from_utf8_lossy(&transcript);
+        assert!(
+            prompt.contains(&root.canonicalize().unwrap().display().to_string()),
+            "{prompt}"
+        );
+        assert!(prompt.contains("permanently removed"), "{prompt}");
+        assert_eq!(root.join(".whychanged/project").exists(), expected != 0);
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM projects", [], |row| row
+                .get::<_, i64>(0))
+                .unwrap(),
+            i64::from(expected != 0)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn forget_discards_only_selected_pending_shell_captures() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let other = temp.path().join("other");
+    let data = temp.path().join("data");
+    let begin = |dir: &std::path::Path| {
+        fs::create_dir(dir).unwrap();
+        for command in ["init", "enable"] {
+            assert!(invoke(&data, dir, &[command]).status.success());
+        }
+        let output = invoke_input(&data, dir, &["shell", "begin"], b"cargo test");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let selected = begin(&root);
+    let unrelated = begin(&other);
+    assert!(invoke(&data, &root, &["forget", "--yes"]).status.success());
+    assert!(!data.join("pending").join(&selected).exists());
+    assert!(data.join("pending").join(&unrelated).exists());
+    assert!(
+        !invoke_input(&data, &root, &["shell", "begin"], b"cargo test")
+            .status
+            .success()
+    );
+    assert!(
+        !invoke(&data, &root, &["shell", "finish", &selected, "0"])
+            .status
+            .success()
+    );
+    assert!(
+        invoke(&data, &other, &["shell", "finish", &unrelated, "0"])
+            .status
+            .success()
+    );
 }

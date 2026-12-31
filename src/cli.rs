@@ -32,6 +32,12 @@ enum Commands {
     Init,
     /// Remove local project setup while preserving stored history.
     Deinit,
+    /// Remove this project's local setup and recorded history.
+    Forget {
+        /// Confirm removal without an interactive prompt.
+        #[arg(long)]
+        yes: bool,
+    },
     Enable,
     Disable,
     /// Manage automatic update checks (enabled by default).
@@ -243,6 +249,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         Commands::Tui => crate::tui::run(),
         Commands::Init => init(),
         Commands::Deinit => deinit(),
+        Commands::Forget { yes } => forget(yes),
         Commands::Update { command } => crate::update::dispatch(command),
         Commands::Enable => automatic(true),
         Commands::Disable => automatic(false),
@@ -545,6 +552,39 @@ fn deinit() -> Result<i32> {
     if std::fs::symlink_metadata(&marker_dir).is_ok_and(|metadata| metadata.file_type().is_dir()) {
         println!("Unrecognized files in .whychanged were left untouched.");
     }
+    Ok(0)
+}
+
+fn forget(yes: bool) -> Result<i32> {
+    use std::io::IsTerminal;
+    let cwd = std::env::current_dir()?;
+    let target = project::forget_target(&cwd)?;
+    let root = diagnostics::sanitize_text(&target.root.display().to_string());
+    if !yes {
+        if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+            return Err(crate::WhyChangedError::Message(format!(
+                "refusing unattended deletion for {root}. Pass --yes explicitly"
+            )));
+        }
+        eprintln!(
+            "{} Recorded history will be permanently removed.",
+            style::stderr("Forget project?", WARNING)
+        );
+        eprintln!("Project root: {root}");
+        eprint!("Type `forget` to confirm: ");
+        use std::io::{BufRead, Read, Write};
+        std::io::stderr().flush()?;
+        let mut answer = String::new();
+        std::io::stdin().lock().take(32).read_line(&mut answer)?;
+        if !matches!(answer.as_str(), "forget\n" | "forget\r\n") {
+            println!("Cancelled. No changes made.");
+            return Ok(1);
+        }
+    }
+    let mut storage = Storage::open_history_default()?;
+    storage.forget_project(&target)?;
+    println!("{} {root}", style::stdout("Forgot", SUCCESS));
+    println!("Logical deletion does not guarantee secure physical erasure from storage media.");
     Ok(0)
 }
 
