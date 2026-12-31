@@ -29,17 +29,25 @@ async function runWorkflow({
   approver = 'maintainer',
   pages = [],
   closedEventSnapshots = [[], []],
+  issueSnapshots,
   updateError,
   updateResponseStatus,
 } = {}) {
   const state = structuredClone(initialIssue ?? pages[0]?.[0]);
-  const calls = { updates: [], comments: [], deletedComments: 0, warnings: [], released: [] };
+  const calls = { updates: [], comments: [], deletedComments: 0, warnings: [], released: [], order: [] };
+  let issueRead = 0;
   let timelineRead = 0;
   const github = {
     rest: {
       issues: {
-        get: async () => ({ data: structuredClone(state) }),
+        get: async () => {
+          calls.order.push('get');
+          const response = issueSnapshots?.[issueRead] ?? state;
+          issueRead += 1;
+          return { data: structuredClone(response) };
+        },
         update: async (input) => {
+          calls.order.push('update');
           calls.updates.push(input);
           if (updateError) throw updateError;
           state.status = updateResponseStatus ?? {
@@ -78,6 +86,7 @@ async function runWorkflow({
     },
     graphql: async (query) => {
       if (query.includes('CLOSED_EVENT')) {
+        calls.order.push('closed-events');
         const snapshot = closedEventSnapshots[Math.min(timelineRead, closedEventSnapshots.length - 1)] ?? [];
         timelineRead += 1;
         return { repository: { issue: { timelineItems: { nodes: snapshot.map((id) => ({ id })) } } } };
@@ -141,6 +150,9 @@ async function main() {
   assert.equal(claimed.error, undefined);
   assert.deepEqual(claimed.calls.updates.map((call) => call.status), ['In progress']);
   assert.equal(claimed.state.status.name, 'In progress');
+  assert.deepEqual(claimed.calls.order, [
+    'get', 'get', 'closed-events', 'get', 'update', 'get', 'closed-events',
+  ]);
 
   const newlyClaimed = await runWorkflow({
     initialIssue: issue({ status: null }),
@@ -219,6 +231,17 @@ async function main() {
   assert.match(closedRace.error?.message ?? '', /closed while its status was being updated/);
   assert.equal(closedRace.calls.updates.length, 1);
   assert.equal(closedRace.calls.comments.length, 0);
+
+  const closedBeforeWrite = await runWorkflow({
+    initialIssue: issue({ assignees: [{ login: 'demo' }], status: { name: 'Todo' } }),
+    issueSnapshots: [
+      issue({ assignees: [{ login: 'demo' }], status: { name: 'Todo' } }),
+      issue({ assignees: [{ login: 'demo' }], status: { name: 'Todo' } }),
+      issue({ state: 'closed', assignees: [{ login: 'demo' }], status: { name: 'Done' } }),
+    ],
+  });
+  assert.equal(closedBeforeWrite.error, undefined);
+  assert.equal(closedBeforeWrite.calls.updates.length, 0);
 
   console.log('issue command behavior checks passed');
 }

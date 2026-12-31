@@ -71,6 +71,22 @@ jobs:
               return new Set(repository.issue.timelineItems.nodes.map((event) => event.id));
             };
             const setIssueStatus = async (target, desired, allowedFrom, canApply = () => true) => {
+              const { data: initial } = await github.rest.issues.get(target);
+              const initialStatus = issueStatusName(initial);
+              if (initial.state !== 'open' || initial.pull_request) {
+                return { applied: false, reason: 'not-open', status: initialStatus };
+              }
+              if (!canApply(initial)) {
+                return { applied: false, reason: 'precondition', status: initialStatus };
+              }
+              if (initialStatus === desired) {
+                return { applied: true, already: true, status: desired };
+              }
+              if (!allowedFrom.has(initialStatus)) {
+                return { applied: false, reason: 'advanced', status: initialStatus };
+              }
+
+              const closedEventsBefore = await recentClosedEventIds(target);
               const { data: latest } = await github.rest.issues.get(target);
               const currentStatus = issueStatusName(latest);
               if (latest.state !== 'open' || latest.pull_request) {
@@ -86,7 +102,6 @@ jobs:
                 return { applied: false, reason: 'advanced', status: currentStatus };
               }
 
-              const closedEventsBefore = await recentClosedEventIds(target);
               const { data: updated } = await github.rest.issues.update({ ...target, status: desired });
               const { data: verified } = await github.rest.issues.get(target);
               const closedEventsAfter = await recentClosedEventIds(target);
