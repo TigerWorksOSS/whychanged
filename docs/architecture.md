@@ -144,5 +144,7 @@ The database keeps a generation counter indexed by deterministic project ID,
 without the root path or history. Explicit runs and shell captures read the
 generation before capture and verify it inside the write transaction. Shell
 captures also require the automatic tracking flag at publication and save.
-The CLI messages are English. The TUI is read-only, so its translation catalog
-and source strings are unchanged.
+The CLI messages are English. The TUI's localized Projects screen calls the
+shared project and storage operations for tracking changes, deinit, and forget.
+Destructive actions display a canonical root and require typing an action word
+before the shared cleanup runs.

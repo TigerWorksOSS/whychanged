@@ -1,4 +1,4 @@
-//! Read-only terminal history browser. No capture, shell or update paths.
+//! Local terminal history browser and project management interface.
 mod customize;
 mod l10n;
 mod preferences;
@@ -219,6 +219,22 @@ enum Page {
     Theme,
     SaveError,
     Settings,
+    ProjectConfirm,
+    ProjectError,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectAction {
+    Deinit,
+    Forget,
+}
+
+#[derive(Clone, Debug)]
+struct PendingProjectAction {
+    action: ProjectAction,
+    id: String,
+    root: std::path::PathBuf,
+    confirmation: String,
 }
 
 #[derive(Default)]
@@ -261,6 +277,8 @@ struct App {
     language_from: Page,
     settings: Settings,
     settings_from: Page,
+    pending_project_action: Option<PendingProjectAction>,
+    project_error: String,
 }
 
 impl App {
@@ -320,11 +338,31 @@ impl App {
             self.page = return_page;
         }
     }
-    fn reload(&mut self) {
-        self.reload_from(platform::data_dir().and_then(|dir| Storage::browse(&dir)));
+    fn reload(&mut self) -> bool {
+        let cursor = self.project_cursor;
+        let cursor_id = self.projects.get(cursor).map(|project| project.0.clone());
+        let dir = self
+            .db
+            .as_ref()
+            .map(|db| db.data_dir().to_owned())
+            .or_else(|| platform::data_dir().ok());
+        let refreshed = self.reload_from(dir.map_or_else(
+            || {
+                Err(WhyChangedError::Message(
+                    "history directory unavailable".into(),
+                ))
+            },
+            |dir| Storage::browse(&dir),
+        ));
+        if refreshed {
+            self.project_cursor = cursor_id
+                .and_then(|id| self.projects.iter().position(|project| project.0 == id))
+                .unwrap_or_else(|| cursor.min(self.projects.len().saturating_sub(1)));
+        }
+        refreshed
     }
 
-    fn reload_from(&mut self, db: Result<Option<Storage>>) {
+    fn reload_from(&mut self, db: Result<Option<Storage>>) -> bool {
         let id = self.projects.get(self.project).map(|p| p.0.clone());
         let mut fresh = Self {
             theme: self.theme,
@@ -344,10 +382,11 @@ impl App {
             }
             self.history_unavailable = true;
             self.message = self.locale.text("read_error").into();
-            return;
+            return false;
         }
         fresh.restore_context(self);
         *self = fresh;
+        true
     }
 
     fn restore_context(&mut self, previous: &Self) {
@@ -450,6 +489,135 @@ impl App {
         self.visible.get(self.selected).map(|&i| &self.rows[i])
     }
 
+    fn selected_project_root(&self) -> Option<(&str, &str)> {
+        self.projects
+            .get(self.project_cursor)
+            .map(|(id, root)| (id.as_str(), root.as_str()))
+    }
+
+    fn begin_project_action(&mut self, action: ProjectAction) {
+        let Some((id, root)) = self.selected_project_root() else {
+            self.message = self.locale.text("project_missing").into();
+            return;
+        };
+        let id = id.to_owned();
+        let root = std::path::PathBuf::from(root);
+        let Ok(canonical) = root.canonicalize() else {
+            self.message = self.locale.text("project_stale").into();
+            return;
+        };
+        self.scroll = 0;
+        self.project_error.clear();
+        self.pending_project_action = Some(PendingProjectAction {
+            action,
+            id,
+            root: canonical,
+            confirmation: String::new(),
+        });
+        self.page = Page::ProjectConfirm;
+    }
+
+    fn complete_project_action(&mut self) {
+        let Some(pending) = self.pending_project_action.take() else {
+            self.page = Page::Projects;
+            return;
+        };
+        let target = self.projects.get(self.project_cursor);
+        if !target.is_some_and(|(id, root)| {
+            id == &pending.id && std::path::Path::new(root) == pending.root
+        }) {
+            self.message = self.locale.text("project_stale").into();
+            self.page = Page::Projects;
+            return;
+        }
+        let result = match pending.action {
+            ProjectAction::Deinit => (|| {
+                let project = crate::project::forget_exact_root(&pending.root)?;
+                if project.id != pending.id {
+                    return Err(WhyChangedError::Message("stale project selection".into()));
+                }
+                crate::project::remove_local_setup(&project.root).map(|_| ())
+            })(),
+            ProjectAction::Forget => (|| {
+                let project = crate::project::forget_exact_root(&pending.root)?;
+                if project.id != pending.id {
+                    return Err(WhyChangedError::Message("stale project selection".into()));
+                }
+                let data_dir = self
+                    .db
+                    .as_ref()
+                    .ok_or_else(|| WhyChangedError::Message("history unavailable".into()))?
+                    .data_dir()
+                    .to_owned();
+                let mut db = Storage::open_history(&data_dir)?;
+                db.forget_project(&project)
+            })(),
+        };
+        match result {
+            Ok(()) => {
+                let message = match pending.action {
+                    ProjectAction::Deinit => "project_deinitialized",
+                    ProjectAction::Forget => "project_forgotten",
+                };
+                let return_page = self.previous;
+                let refreshed = self.reload();
+                self.previous = return_page;
+                self.page = Page::Projects;
+                self.message = self
+                    .locale
+                    .text(if refreshed {
+                        message
+                    } else {
+                        "project_refresh_error"
+                    })
+                    .into();
+            }
+            Err(error) => self.show_project_error(error),
+        }
+    }
+
+    fn toggle_project_tracking(&mut self) {
+        let Some((id, root)) = self.selected_project_root() else {
+            self.message = self.locale.text("project_missing").into();
+            return;
+        };
+        let root = std::path::PathBuf::from(root);
+        let result = (|| {
+            let project = crate::project::forget_exact_root(&root)?;
+            if project.id != id {
+                return Err(WhyChangedError::Message("stale project selection".into()));
+            }
+            let enabled = !crate::project::automatic_enabled(&project.root);
+            if enabled {
+                let discovered = crate::project::discover(&project.root).map_err(|_| {
+                    WhyChangedError::Message(
+                        self.locale.text("project_error_not_initialized").into(),
+                    )
+                })?;
+                if discovered.id != project.id || discovered.root != project.root {
+                    return Err(WhyChangedError::Message(
+                        self.locale.text("project_stale").into(),
+                    ));
+                }
+                crate::project::tracking_commands(&project.root)?;
+            }
+            crate::project::set_automatic(&project.root, enabled)?;
+            Ok(enabled)
+        })();
+        match result {
+            Ok(true) => self.message = self.locale.text("tracking_enabled").into(),
+            Ok(false) => self.message = self.locale.text("tracking_disabled").into(),
+            Err(error) => self.show_project_error(error),
+        }
+    }
+
+    fn show_project_error(&mut self, error: impl std::fmt::Display) {
+        self.previous = Page::Projects;
+        self.project_error = crate::diagnostics::sanitize_text(&error.to_string());
+        self.message.clear();
+        self.page = Page::ProjectError;
+    }
+
     fn inspect(&mut self, compare: bool) -> Result<()> {
         let Some(row) = self.current() else {
             return Ok(());
@@ -539,9 +707,55 @@ impl App {
     fn key(&mut self, key: KeyCode) -> bool {
         use KeyCode::*;
         use Page::*;
+        if self.page == ProjectConfirm {
+            if self.too_small && key != Esc {
+                return true;
+            }
+            match key {
+                Esc => {
+                    self.pending_project_action = None;
+                    self.page = Projects;
+                    self.message = self.locale.text("project_cancelled").into();
+                }
+                Enter => {
+                    let matches = self.pending_project_action.as_ref().is_some_and(|pending| {
+                        let expected = match pending.action {
+                            ProjectAction::Deinit => "deinit",
+                            ProjectAction::Forget => "forget",
+                        };
+                        pending.confirmation == expected
+                    });
+                    if matches {
+                        self.complete_project_action();
+                    }
+                }
+                Backspace => {
+                    if let Some(pending) = &mut self.pending_project_action {
+                        pending.confirmation.pop();
+                    }
+                }
+                Up | Char('k') => self.scroll = self.scroll.saturating_sub(1),
+                Down | Char('j') => self.scroll = self.scroll.saturating_add(1),
+                PageUp => self.scroll = self.scroll.saturating_sub(self.height.max(1)),
+                PageDown => self.scroll = self.scroll.saturating_add(self.height.max(1)),
+                Home => self.scroll = 0,
+                End => self.scroll = usize::MAX,
+                Char(character) if character.is_ascii_alphanumeric() => {
+                    if let Some(pending) = &mut self.pending_project_action
+                        && pending.confirmation.len() < 16
+                    {
+                        pending.confirmation.push(character.to_ascii_lowercase());
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.too_small {
             if self.page == Settings && key == Esc {
                 self.settings_key(key);
+            } else if self.page == ProjectError && key == Esc {
+                self.page = self.previous;
             }
             return key != Char('q');
         }
@@ -633,7 +847,9 @@ impl App {
                 self.help_scroll = 0;
                 self.page = Help;
             }
-            Char('r') => self.reload(),
+            Char('r') => {
+                self.reload();
+            }
             Esc if !list => {
                 self.page = self.previous;
                 self.detail = None;
@@ -651,6 +867,9 @@ impl App {
                     self.message = self.locale.text("read_error").into()
                 }
             }
+            Char('e') if self.page == Projects => self.toggle_project_tracking(),
+            Char('d') if self.page == Projects => self.begin_project_action(ProjectAction::Deinit),
+            Char('x') if self.page == Projects => self.begin_project_action(ProjectAction::Forget),
             Char('1'..='3') | Tab | BackTab | Left | Right if list => {
                 let tabs = [Overview, History, Timeline];
                 let i = tabs.iter().position(|&p| p == self.page).unwrap();

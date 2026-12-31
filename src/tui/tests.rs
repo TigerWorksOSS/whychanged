@@ -39,6 +39,341 @@ fn sample() -> App {
 }
 
 #[test]
+fn project_actions_require_typed_confirmation_and_cancellation_is_inert() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("synthetic-project");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let marker = root.join(".whychanged/project");
+    let mut app = App::default();
+    app.projects
+        .push((project.id, root.to_string_lossy().into_owned()));
+    app.key(Char('p'));
+    app.key(Char('x'));
+    let prompt = render(&mut app, 100, 20);
+    assert!(contains_rendered_text(
+        &prompt,
+        &project.root.to_string_lossy()
+    ));
+    assert!(prompt.contains("forget"));
+    app.key(Esc);
+    assert!(app.page == Page::Projects);
+    assert!(marker.exists());
+    assert!(app.message.contains("Cancelled"));
+
+    app.key(Char('d'));
+    for character in "deini".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(marker.exists(), "incomplete confirmation must not deinit");
+    app.key(Esc);
+
+    app.key(Char('d'));
+    for character in "deinit".chars() {
+        app.key(Char(character));
+    }
+    app.too_small = true;
+    app.key(Enter);
+    assert!(
+        marker.exists(),
+        "hidden confirmation must not execute while too small"
+    );
+    app.too_small = false;
+    app.key(Esc);
+    assert!(app.page == Page::Projects);
+    assert!(marker.exists(), "cancellation must remain inert");
+}
+
+#[test]
+fn tracking_toggle_and_deinit_apply_only_to_the_selected_temporary_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("selected-project");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let marker = root.join(".whychanged/project");
+    let mut app = App::default();
+    app.projects.push((
+        project.id.clone(),
+        project.root.to_string_lossy().into_owned(),
+    ));
+    app.page = Page::History;
+    app.key(Char('p'));
+
+    app.key(Char('e'));
+    assert!(crate::project::automatic_enabled(&root));
+    app.key(Char('e'));
+    assert!(!crate::project::automatic_enabled(&root));
+
+    app.key(Char('d'));
+    for character in "deinit".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(!marker.exists());
+    assert!(app.page == Page::Projects);
+    app.key(Esc);
+    assert!(app.page == Page::History);
+}
+
+#[test]
+fn deinit_uses_the_confirmed_child_root_even_if_a_git_parent_appears() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let project = crate::project::initialize(&child).unwrap();
+    let parent_marker = parent.join(".whychanged");
+    std::fs::create_dir_all(&parent_marker).unwrap();
+    std::fs::write(parent.join(".git"), "gitdir: synthetic\n").unwrap();
+    std::fs::write(parent_marker.join("project"), "parent project\n").unwrap();
+    std::fs::write(parent_marker.join("commands"), "cargo\n").unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id, project.root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('d'));
+    for character in "deinit".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(!child.join(".whychanged/project").exists());
+    assert_eq!(
+        std::fs::read_to_string(parent_marker.join("project")).unwrap(),
+        "parent project
+"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent_marker.join("commands")).unwrap(),
+        "cargo
+"
+    );
+}
+
+#[test]
+fn tracking_enable_checks_discovery_and_command_configuration_but_disable_still_works() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("tracking-target");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let commands = root.join(".whychanged/commands");
+    std::fs::write(&commands, "not a command\n").unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id.clone(), root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('e'));
+    assert!(!crate::project::automatic_enabled(&root));
+    assert!(app.page == Page::ProjectError);
+    app.key(Esc);
+    std::fs::write(&commands, "cargo\n").unwrap();
+    app.key(Char('e'));
+    assert!(crate::project::automatic_enabled(&root));
+    std::fs::write(&commands, "not a command\n").unwrap();
+    app.key(Char('e'));
+    assert!(!crate::project::automatic_enabled(&root));
+
+    crate::project::remove_local_setup(&project.root).unwrap();
+    app.key(Char('e'));
+    assert!(app.page == Page::ProjectError);
+    assert!(!crate::project::automatic_enabled(&root));
+}
+
+#[test]
+fn project_confirmation_can_scroll_to_the_word_on_a_small_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut root = temp.path().to_path_buf();
+    for index in 0..8 {
+        root.push(format!("long-project-directory-{index}"));
+    }
+    std::fs::create_dir_all(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id, root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('x'));
+    let first = render(&mut app, 36, 10);
+    assert!(first.contains("Project root"));
+    assert!(!first.contains("to continue"));
+    app.key(End);
+    let last = render(&mut app, 36, 10);
+    assert!(last.contains("to continue"));
+    assert!(last.contains("forget"));
+}
+
+#[test]
+fn forget_removes_only_the_selected_temporary_project_and_restores_projects_view() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("forget-target");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let other = temp.path().join("other-project");
+    std::fs::create_dir(&other).unwrap();
+    let other_project = crate::project::initialize(&other).unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let connection = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    connection
+        .pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    connection.execute_batch(
+        "CREATE TABLE projects (project_id TEXT PRIMARY KEY, root_path TEXT NOT NULL, created_at INTEGER NOT NULL);
+         CREATE TABLE snapshots (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, content_fingerprint TEXT NOT NULL, payload TEXT NOT NULL, captured_at INTEGER NOT NULL);
+         CREATE TABLE executions (id INTEGER PRIMARY KEY, project_id TEXT NOT NULL, snapshot_id INTEGER NOT NULL, command_key TEXT NOT NULL, command_label TEXT NOT NULL, cwd_key TEXT NOT NULL, started_at INTEGER NOT NULL, duration_ms INTEGER NOT NULL, exit_code INTEGER, annotation TEXT, shell_pending_id TEXT);
+         CREATE TABLE forgotten_projects (project_id TEXT PRIMARY KEY, generation INTEGER NOT NULL);",
+    ).unwrap();
+    for (id, root) in [
+        (&project.id, &project.root),
+        (&other_project.id, &other_project.root),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO projects VALUES (?1, ?2, 1)",
+                rusqlite::params![id, root.to_string_lossy()],
+            )
+            .unwrap();
+    }
+    connection
+        .execute(
+            "INSERT INTO snapshots VALUES (1, ?1, 'fp', '{}', 1)",
+            [&project.id],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO snapshots VALUES (2, ?1, 'fp2', '{}', 1)",
+            [&other_project.id],
+        )
+        .unwrap();
+    connection.execute("INSERT INTO executions VALUES (1, ?1, 1, 'key', 'cargo test', 'cwd', 1, 10, 0, NULL, NULL)", [&project.id]).unwrap();
+    connection.execute("INSERT INTO executions VALUES (2, ?1, 2, 'key2', 'npm test', 'cwd', 1, 20, 0, NULL, NULL)", [&other_project.id]).unwrap();
+    drop(connection);
+
+    let mut app = App::default();
+    app.reload_from(Storage::browse(&data));
+    app.key(Char('p'));
+    app.key(Down);
+    app.key(Char('x'));
+    for character in "forget".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(app.page == Page::Projects);
+    assert!(app.message.contains("removed"), "{}", app.message);
+    assert!(!root.join(".whychanged/project").exists());
+    assert!(other.join(".whychanged/project").exists());
+    let refreshed = Storage::browse(&data).unwrap().unwrap();
+    assert_eq!(refreshed.history_projects().unwrap().len(), 1);
+    assert_eq!(refreshed.history_projects().unwrap()[0].0, other_project.id);
+}
+
+#[test]
+fn forget_database_failure_keeps_files_and_project_navigation() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("database-failure-target");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let data = temp.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    let connection = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    connection
+        .pragma_update(None, "user_version", crate::storage::SCHEMA_VERSION)
+        .unwrap();
+    connection.execute_batch(
+        "CREATE TABLE projects (project_id TEXT PRIMARY KEY, root_path TEXT NOT NULL, created_at INTEGER NOT NULL);
+         CREATE TABLE executions (id INTEGER, project_id TEXT, command_label TEXT, started_at INTEGER, duration_ms INTEGER, exit_code INTEGER);",
+    ).unwrap();
+    connection
+        .execute(
+            "INSERT INTO projects VALUES (?1, ?2, 1)",
+            rusqlite::params![project.id, project.root.to_string_lossy()],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO executions VALUES (1, ?1, 'cargo test', 1, 10, 0)",
+            [&project.id],
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut app = App::default();
+    app.reload_from(Storage::browse(&data));
+    app.key(Char('p'));
+    app.key(Char('x'));
+    for character in "forget".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(app.page == Page::ProjectError);
+    assert!(app.project_error.contains("forgotten_projects"));
+    app.key(Esc);
+    assert!(app.page == Page::Projects);
+    assert!(root.join(".whychanged/project").exists());
+    let check = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    assert_eq!(
+        check
+            .query_row("SELECT count(*) FROM executions", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(app.projects[app.project_cursor].0, project.id);
+}
+
+#[test]
+fn project_actions_reject_stale_roots_and_keep_project_navigation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id, root.to_string_lossy().into_owned()));
+    app.key(Char('p'));
+    app.key(Char('e'));
+    assert!(crate::project::automatic_enabled(&root));
+
+    app.key(Char('d'));
+    assert!(app.page == Page::ProjectConfirm);
+    app.projects[0].1 = dir.path().join("missing").to_string_lossy().into_owned();
+    for character in "deinit".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(app.page == Page::Projects);
+    assert!(app.message.contains("changed"));
+    assert!(root.join(".whychanged/project").exists());
+}
+
+#[test]
+fn project_actions_are_localized_and_render_with_every_theme() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("demo-project");
+    std::fs::create_dir(&root).unwrap();
+    let mut app = App::default();
+    app.projects
+        .push(("one".into(), root.to_string_lossy().into_owned()));
+    app.key(Char('p'));
+    for theme in Theme::ALL {
+        app.theme = theme;
+        let screen = render(&mut app, 100, 20);
+        assert!(screen.contains("tracking"));
+        app.key(Char('x'));
+        let screen = render(&mut app, 100, 20);
+        assert!(screen.contains("Project root"));
+        app.key(Esc);
+    }
+    assert!(app.locale.text("help_forget").contains("forget"));
+    assert!(app.locale.text("foot_projects").contains("tracking"));
+    let narrow = render(&mut app, 36, 10);
+    assert!(narrow.contains("manage"));
+    app.key(Char('x'));
+    assert!(render(&mut app, 36, 10).contains("type word"));
+}
+
+#[test]
 fn filters_and_pins_survive_tab_navigation() {
     let mut app = sample();
     for key in [

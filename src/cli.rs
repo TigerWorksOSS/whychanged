@@ -26,7 +26,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Browse local history interactively in a terminal (read-only).
+    /// Browse local history and manage tracked projects interactively.
     Tui,
     /// Initialize project tracking.
     Init,
