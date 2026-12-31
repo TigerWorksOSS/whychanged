@@ -5,6 +5,13 @@ use crate::{Result, WhyChangedError};
 const MARKER_DIR: &str = ".whychanged";
 const MARKER_FILE: &str = "project";
 const AUTO_FILE: &str = "automatic";
+const LOCAL_FILES: &[&str] = &[
+    MARKER_FILE,
+    AUTO_FILE,
+    "commands",
+    "snapshot.json",
+    "runtime-probes.json",
+];
 
 pub(crate) fn default_tracking_commands() -> Vec<String> {
     [
@@ -113,6 +120,12 @@ pub struct Project {
     pub relative_cwd: PathBuf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeinitOutcome {
+    pub root: PathBuf,
+    pub removed_files: usize,
+}
+
 pub fn initialize(cwd: &Path) -> Result<Project> {
     let cwd = cwd.canonicalize()?;
     let git_root = git_root(&cwd);
@@ -123,6 +136,76 @@ pub fn initialize(cwd: &Path) -> Result<Project> {
         create_marker(&root)?;
     }
     project_for_canonical(root, cwd)
+}
+
+/// Remove WhyChanged's recognized project-local files while preserving history.
+/// Git metadata remains the root marker for Git projects; non-Git projects are
+/// uninitialized when their project marker is removed.
+pub fn deinitialize(cwd: &Path) -> Result<Option<DeinitOutcome>> {
+    let cwd = cwd.canonicalize()?;
+    let root = git_root(&cwd)
+        .or_else(|| find_deinit_candidate(&cwd))
+        .unwrap_or_else(|| cwd.clone());
+    let marker_dir = root.join(MARKER_DIR);
+
+    let metadata = match std::fs::symlink_metadata(&marker_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if !metadata.file_type().is_dir() {
+        return Err(WhyChangedError::Message(
+            "unsafe .whychanged path: expected a regular directory".into(),
+        ));
+    }
+
+    for name in LOCAL_FILES {
+        let path = marker_dir.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(WhyChangedError::Message(format!(
+                    "unsafe .whychanged/{name} path: expected a regular file"
+                )));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    let mut removed_files = 0;
+    for name in LOCAL_FILES {
+        let path = marker_dir.join(name);
+        match std::fs::remove_file(path) {
+            Ok(()) => removed_files += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+
+    match std::fs::remove_dir(&marker_dir) {
+        Ok(()) => {}
+        // Unknown entries are unrelated project data and must remain untouched.
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    Ok(Some(DeinitOutcome {
+        root,
+        removed_files,
+    }))
+}
+
+fn find_deinit_candidate(cwd: &Path) -> Option<PathBuf> {
+    let mut cursor = Some(cwd);
+    while let Some(path) = cursor {
+        let marker_dir = path.join(MARKER_DIR);
+        if std::fs::symlink_metadata(&marker_dir).is_ok() {
+            return Some(path.to_path_buf());
+        }
+        cursor = path.parent();
+    }
+    None
 }
 
 pub fn discover(cwd: &Path) -> Result<Project> {
@@ -301,5 +384,188 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join(".git")).unwrap();
 
         assert!(git_root(&root).is_none());
+    }
+
+    #[test]
+    fn deinit_from_nested_directory_removes_known_config_and_reinit_reuses_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let initialized = initialize(dir.path()).unwrap();
+        std::fs::write(
+            initialized.root.join(MARKER_DIR).join(MARKER_FILE),
+            "unrecognized marker contents are still a regular project marker\n",
+        )
+        .unwrap();
+        set_automatic(&initialized.root, true).unwrap();
+        for name in ["commands", "snapshot.json", "runtime-probes.json"] {
+            std::fs::write(initialized.root.join(MARKER_DIR).join(name), "fixture\n").unwrap();
+        }
+        std::fs::write(
+            initialized.root.join(MARKER_DIR).join("user-data"),
+            "keep\n",
+        )
+        .unwrap();
+
+        let root = deinitialize(&nested).unwrap().unwrap();
+        assert_eq!(root.root, initialized.root);
+        assert_eq!(root.removed_files, 5);
+        assert!(!root.root.join(MARKER_DIR).join(MARKER_FILE).exists());
+        assert!(!root.root.join(MARKER_DIR).join(AUTO_FILE).exists());
+        assert!(!root.root.join(MARKER_DIR).join("commands").exists());
+        assert!(!root.root.join(MARKER_DIR).join("snapshot.json").exists());
+        assert!(
+            !root
+                .root
+                .join(MARKER_DIR)
+                .join("runtime-probes.json")
+                .exists()
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.root.join(MARKER_DIR).join("user-data")).unwrap(),
+            "keep\n"
+        );
+
+        let reinitialized = initialize(&root.root).unwrap();
+        assert_eq!(reinitialized.id, initialized.id);
+        assert_eq!(reinitialized.root, initialized.root);
+    }
+
+    #[test]
+    fn deinit_handles_disabled_tracking_missing_marker_and_repetition() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = initialize(dir.path()).unwrap();
+        assert!(!automatic_enabled(&project.root));
+        let outcome = deinitialize(dir.path()).unwrap().unwrap();
+        assert_eq!(outcome.root, project.root);
+        assert_eq!(outcome.removed_files, 1);
+        assert_eq!(deinitialize(dir.path()).unwrap(), None);
+
+        let missing = tempfile::tempdir().unwrap();
+        assert_eq!(deinitialize(missing.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn deinit_preserves_git_discovery_and_removes_enabled_tracking() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let nested = dir.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let project = initialize(&nested).unwrap();
+        set_automatic(&project.root, true).unwrap();
+
+        let outcome = deinitialize(&nested).unwrap().unwrap();
+        assert_eq!(outcome.root, project.root);
+        assert_eq!(outcome.removed_files, 1);
+        assert!(!automatic_enabled(&project.root));
+        assert_eq!(discover(&nested).unwrap().id, project.id);
+        assert!(project.root.join(".git").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deinit_refuses_symlinked_marker_paths_without_following_or_deleting_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("automatic"), "keep\n").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(MARKER_DIR)).unwrap();
+        assert!(deinitialize(&root).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("automatic")).unwrap(),
+            "keep\n"
+        );
+
+        std::fs::remove_file(root.join(MARKER_DIR)).unwrap();
+        std::fs::create_dir(root.join(MARKER_DIR)).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("automatic"),
+            root.join(MARKER_DIR).join(AUTO_FILE),
+        )
+        .unwrap();
+        assert!(deinitialize(&root).is_err());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("automatic")).unwrap(),
+            "keep\n"
+        );
+    }
+
+    #[test]
+    fn deinit_preflights_unsafe_entries_and_reports_filesystem_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = initialize(dir.path()).unwrap();
+        let marker = project.root.join(MARKER_DIR).join(MARKER_FILE);
+        let commands = project.root.join(MARKER_DIR).join("commands");
+        std::fs::create_dir(&commands).unwrap();
+        assert!(deinitialize(dir.path()).is_err());
+        assert!(
+            marker.is_file(),
+            "preflight must not partially remove setup"
+        );
+        std::fs::remove_dir(&commands).unwrap();
+
+        let file = project.root.join(MARKER_DIR);
+        std::fs::remove_dir_all(&file).unwrap();
+        std::fs::write(&file, "not a directory").unwrap();
+        assert!(deinitialize(dir.path()).is_err());
+        assert!(file.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deinit_returns_permission_failures_without_removing_setup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let project = initialize(dir.path()).unwrap();
+        let marker_dir = project.root.join(MARKER_DIR);
+        let marker = marker_dir.join(MARKER_FILE);
+        std::fs::set_permissions(&marker_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = deinitialize(dir.path());
+        std::fs::set_permissions(&marker_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(marker.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deinit_finds_symlinked_project_candidate_from_nested_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let nested = root.join("src");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(root.join(MARKER_DIR)).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("missing"),
+            root.join(MARKER_DIR).join(MARKER_FILE),
+        )
+        .unwrap();
+
+        let error = deinitialize(&nested).unwrap_err().to_string();
+        assert!(error.contains("unsafe .whychanged/project path"));
+        assert!(std::fs::symlink_metadata(root.join(MARKER_DIR).join(MARKER_FILE)).is_ok());
+    }
+
+    #[test]
+    fn deinit_retry_stays_at_nearest_marker_directory_after_project_marker_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let nested = root.join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let project = initialize(&root).unwrap();
+        std::fs::remove_file(project.root.join(MARKER_DIR).join(MARKER_FILE)).unwrap();
+        std::fs::write(project.root.join(MARKER_DIR).join("user-data"), "keep\n").unwrap();
+
+        let outcome = deinitialize(&nested).unwrap().unwrap();
+        assert_eq!(outcome.root, project.root);
+        assert_eq!(outcome.removed_files, 0);
+        assert_eq!(
+            std::fs::read_to_string(project.root.join(MARKER_DIR).join("user-data")).unwrap(),
+            "keep\n"
+        );
     }
 }

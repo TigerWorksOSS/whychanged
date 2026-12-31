@@ -1798,6 +1798,124 @@ fn init_run_preserve_output_and_exit_status_then_expose_json_history() {
     }
 }
 
+#[test]
+fn deinit_preserves_non_git_history_and_reinitialization_reuses_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let nested = root.join("src/nested");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&nested).unwrap();
+    assert!(invoke(&data, &root, &["init"]).status.success());
+    assert!(invoke(&data, &root, &["enable"]).status.success());
+    assert!(
+        invoke(&data, &root, &["run", "--", "sh", "-c", "exit 0"])
+            .status
+            .success()
+    );
+    assert!(
+        invoke(&data, &root, &["run", "--", "sh", "-c", "exit 0"])
+            .status
+            .success()
+    );
+    let before: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(before.as_array().unwrap().len(), 2);
+    let first_run_id = before[1]["execution"]["execution"]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+    let run_id = before[0]["execution"]["execution"]["id"]
+        .as_i64()
+        .unwrap()
+        .to_string();
+
+    let deinitialized = invoke(&data, &nested, &["deinit"]);
+    assert!(deinitialized.status.success(), "{deinitialized:?}");
+    assert!(!root.join(".whychanged").exists());
+    let comparison = invoke(
+        &data,
+        &nested,
+        &["compare", &first_run_id, &run_id, "--json"],
+    );
+    assert!(comparison.status.success(), "{comparison:?}");
+
+    let missing = invoke(&data, &root, &["timeline", "--json"]);
+    assert_eq!(missing.status.code(), Some(2));
+    let repeated = invoke(&data, &root, &["deinit"]);
+    assert!(repeated.status.success(), "{repeated:?}");
+
+    let reinitialized = invoke(&data, &root, &["init"]);
+    assert!(reinitialized.status.success(), "{reinitialized:?}");
+    let after: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &root, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    assert_eq!(
+        after[0]["execution"]["execution"]["id"],
+        run_id.parse::<i64>().unwrap()
+    );
+}
+
+#[test]
+fn deinit_keeps_git_projects_discoverable_but_disables_automatic_tracking() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("git-project");
+    let nested = root.join("src");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&nested).unwrap();
+    let git_init = Command::new("git")
+        .args(["init", "-q", "--template="])
+        .current_dir(&root)
+        .output()
+        .unwrap();
+    assert!(git_init.status.success());
+    assert!(invoke(&data, &nested, &["init"]).status.success());
+    assert!(invoke(&data, &nested, &["enable"]).status.success());
+    assert!(
+        invoke(&data, &nested, &["run", "--", "sh", "-c", "exit 0"])
+            .status
+            .success()
+    );
+
+    let deinitialized = invoke(&data, &nested, &["deinit"]);
+    assert!(deinitialized.status.success(), "{deinitialized:?}");
+    assert!(!root.join(".whychanged").exists());
+    let timeline = invoke(&data, &nested, &["timeline", "--json"]);
+    assert!(timeline.status.success(), "{timeline:?}");
+    let run_again = invoke(&data, &nested, &["run", "--", "sh", "-c", "exit 0"]);
+    assert!(run_again.status.success(), "{run_again:?}");
+    let after: serde_json::Value =
+        serde_json::from_slice(&invoke(&data, &nested, &["timeline", "--json"]).stdout).unwrap();
+    assert_eq!(after.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn deinit_reports_noop_when_only_unrecognized_files_remain() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("project");
+    let data = temp.path().join("data");
+    fs::create_dir_all(root.join(".whychanged")).unwrap();
+    fs::write(root.join(".whychanged/user-data"), "preserve\n").unwrap();
+
+    let first = invoke(&data, &root, &["deinit"]);
+    assert!(first.status.success(), "{first:?}");
+    assert!(
+        String::from_utf8_lossy(&first.stdout)
+            .contains("No recognized WhyChanged project files were removed.")
+    );
+    assert!(!String::from_utf8_lossy(&first.stdout).contains("Removed WhyChanged project files"));
+    assert_eq!(
+        fs::read_to_string(root.join(".whychanged/user-data")).unwrap(),
+        "preserve\n"
+    );
+
+    let repeated = invoke(&data, &root, &["deinit"]);
+    assert!(repeated.status.success(), "{repeated:?}");
+    assert!(
+        String::from_utf8_lossy(&repeated.stdout)
+            .contains("No recognized WhyChanged project files were removed.")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn storage_failure_does_not_block_child_command_and_secret_values_are_not_saved() {

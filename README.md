@@ -417,6 +417,7 @@ always unstyled.
 | --- | --- |
 | `whychanged update <check\|enable\|disable\|status>` | Manage user-level update checks. |
 | `whychanged init` | Initialize the current project. |
+| `whychanged deinit` | Remove local project setup while preserving stored history. |
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
@@ -433,6 +434,15 @@ always unstyled.
 working directory in the current project. To choose another retained
 success, take its ID from `timeline` and pass it to `diff --baseline`.
 A missing baseline is reported without an error exit.
+
+Run `whychanged deinit` to remove the project's automatic tracking flag and
+recognized `.whychanged` setup files (`project`, `automatic`, `commands`,
+`snapshot.json`, and `runtime-probes.json`). Unknown files are left untouched.
+The global project registration, recorded runs, and their snapshots remain
+available. In a Git project, `.git` continues to identify the root, so explicit
+`whychanged run` and history commands still work. A non-Git project becomes
+uninitialized; `whychanged init` recreates its marker and reuses its existing
+history. `deinit` is safe to repeat when setup files are already missing.
 
 To compare a run from one project or worktree with a run from another, use
 `whychanged timeline` in each to find the run IDs, then run, for example,
