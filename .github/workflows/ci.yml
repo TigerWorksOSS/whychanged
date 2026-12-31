@@ -122,6 +122,12 @@ jobs:
         if: steps.scope.outputs.run_checks == 'true'
         run: cargo test --locked --features test-key-store
 
+      - name: Test issue command workflow
+        if: steps.scope.outputs.run_checks == 'true'
+        run: |
+          python3 tests/test_issue_command_workflow.py
+          node tests/test_issue_command_workflow.js
+
       - name: Test release artifact validation
         if: steps.scope.outputs.run_checks == 'true'
         run: python3 tests/test_release_artifacts.py && python3 tests/test_release_workflow.py && python3 -m unittest tests.test_distribution_health

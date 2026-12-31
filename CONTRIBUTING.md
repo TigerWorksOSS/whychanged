@@ -85,21 +85,28 @@ environment. State which shell and version were tested in the pull request.
 ### Claiming an issue
 
 The repository’s designated approver can comment `/approve` on an open issue
-to add the `approved` label. The bot deletes the command comment once the
-label is in place. If anyone else uses the command, the bot replies that
-they lack permission and deletes their command comment.
+to add the `approved` label and set its native GitHub issue status to `Todo`.
+The bot deletes the command comment once approval succeeds. If anyone else
+uses the command, the bot replies that they lack permission and deletes their
+command comment.
 
 Comment `/claim` on its own on an open, unassigned issue with the `approved`
-label to assign it to yourself. The bot replies when it assigns you. Comment `/unclaim` to remove
-your assignment. You can have up to three open issues assigned to you without a
-linked open pull request. An issue stops counting toward the limit when
+label to assign it to yourself and set its native status to `In progress`.
+Comment `/unclaim` to remove your assignment and return its status to `Todo`.
+Commands preserve an issue that has already advanced to `In review` or a later
+status. GitHub sets `In review` when a linked pull request is ready for review
+and `Done` when an issue is closed as completed. See GitHub's documentation on
+[native issue statuses](https://docs.github.com/en/issues/tracking-your-work-with-issues/learning-about-issues/about-issue-statuses).
+
+You can have up to three open issues assigned to you without a linked open
+pull request. An issue stops counting toward the limit when
 you link an open pull request to it, close the issue, or unassign yourself.
 Use GitHub's Development section to link the pull request or add a closing
 keyword such as `Fixes #123` in the pull request description.
 
 Link an open pull request within five days of claiming the issue. The bot
 checks hourly and releases expired claims that have no linked open pull
-request at the time of the check.
+request at the time of the check, returning their status to `Todo`.
 
 ## Privacy and security
 

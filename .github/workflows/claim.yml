@@ -24,6 +24,7 @@ jobs:
         env:
           ISSUE_APPROVER: ${{ vars.ISSUE_APPROVER }}
         with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const assignment = `
               query($owner: String!, $repo: String!, $number: Int!) {
@@ -47,9 +48,84 @@ jobs:
             const release = (target, login) => github.rest.issues.removeAssignees({
               ...target, assignees: [login],
             });
+            // The REST issue response exposes status as an object with a name.
+            const issueStatusName = (issue) => {
+              if (typeof issue.status === 'string') return issue.status;
+              return issue.status?.name ?? null;
+            };
+            const todoStatuses = new Set([null, 'Draft', 'Backlog', 'Todo']);
+            const inProgressStatuses = new Set([...todoStatuses, 'In progress']);
+            // Status writes can reopen a concurrently closed issue; detect a new close event around the write.
+            const recentClosedEventIds = async (target) => {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      timelineItems(last: 50, itemTypes: [CLOSED_EVENT]) {
+                        nodes { ... on ClosedEvent { id } }
+                      }
+                    }
+                  }
+                }
+              `, { ...context.repo, number: target.issue_number });
+              return new Set(repository.issue.timelineItems.nodes.map((event) => event.id));
+            };
+            const setIssueStatus = async (target, desired, allowedFrom, canApply = () => true) => {
+              const { data: initial } = await github.rest.issues.get(target);
+              const initialStatus = issueStatusName(initial);
+              if (initial.state !== 'open' || initial.pull_request) {
+                return { applied: false, reason: 'not-open', status: initialStatus };
+              }
+              if (!canApply(initial)) {
+                return { applied: false, reason: 'precondition', status: initialStatus };
+              }
+              if (initialStatus === desired) {
+                return { applied: true, already: true, status: desired };
+              }
+              if (!allowedFrom.has(initialStatus)) {
+                return { applied: false, reason: 'advanced', status: initialStatus };
+              }
+
+              const closedEventsBefore = await recentClosedEventIds(target);
+              const { data: latest } = await github.rest.issues.get(target);
+              const currentStatus = issueStatusName(latest);
+              if (latest.state !== 'open' || latest.pull_request) {
+                return { applied: false, reason: 'not-open', status: currentStatus };
+              }
+              if (!canApply(latest)) {
+                return { applied: false, reason: 'precondition', status: currentStatus };
+              }
+              if (currentStatus === desired) {
+                return { applied: true, already: true, status: desired };
+              }
+              if (!allowedFrom.has(currentStatus)) {
+                return { applied: false, reason: 'advanced', status: currentStatus };
+              }
+
+              const { data: updated } = await github.rest.issues.update({ ...target, status: desired });
+              const { data: verified } = await github.rest.issues.get(target);
+              const closedEventsAfter = await recentClosedEventIds(target);
+              const closedDuringUpdate = [...closedEventsAfter].some(
+                (eventId) => !closedEventsBefore.has(eventId),
+              );
+              const updatedStatus = issueStatusName(updated);
+              const verifiedStatus = issueStatusName(verified);
+              if (closedDuringUpdate) {
+                throw new Error(
+                  `Issue #${target.issue_number} was closed while its status was being updated. ` +
+                  'GitHub may have reopened it; the status command failed and a maintainer should verify the issue state.',
+                );
+              }
+              if (updated.state !== 'open' || updatedStatus !== desired ||
+                  verified.state !== 'open' || verifiedStatus !== desired) {
+                throw new Error(`GitHub did not set issue #${target.issue_number} status to "${desired}".`);
+              }
+              return { applied: true, already: false, status: verifiedStatus };
+            };
 
             if (context.eventName === 'schedule') {
               const cutoff = Date.now() - 5 * 24 * 60 * 60 * 1000;
+              const statusFailures = [];
               for await (const { data: issues } of github.paginate.iterator(
                 github.rest.issues.listForRepo,
                 { ...context.repo, state: 'open', assignee: '*', per_page: 100 },
@@ -78,12 +154,22 @@ jobs:
                     ...target,
                     body: 'This claim expired after five days without a linked open pull request. The issue is available to claim again.',
                   });
+                  try {
+                    await setIssueStatus(
+                      target, 'Todo', inProgressStatuses,
+                      (latest) => latest.assignees.length === 0,
+                    );
+                  } catch (error) {
+                    statusFailures.push(error);
+                  }
                 }
               }
+              if (statusFailures.length) throw statusFailures[0];
               return;
             }
 
             const { comment, issue } = context.payload;
+            if (issue.pull_request) return;
             const command = comment.body.trim();
             if (command !== '/claim' && command !== '/unclaim' && command !== '/approve') return;
 
@@ -99,7 +185,25 @@ jobs:
                 return;
               }
               await release(target, login);
-              await reply('You have been unassigned from this issue.');
+              let status;
+              try {
+                status = await setIssueStatus(
+                  target, 'Todo', inProgressStatuses,
+                  (latest) => !latest.assignees.some((user) => user.login === login),
+                );
+              } catch (error) {
+                try {
+                  await reply('You have been unassigned, but the issue status could not be set to `Todo`. Ask a maintainer to update it.');
+                } catch (replyError) {
+                  core.warning(`Unable to post the unclaim status failure reply: ${replyError.message}`);
+                }
+                throw error;
+              }
+              if (!status.applied && status.reason !== 'advanced') return;
+              const preserved = status.reason === 'advanced'
+                ? ` Its existing "${status.status}" status was preserved.`
+                : '';
+              await reply(`You have been unassigned from this issue.${preserved}`);
               return;
             }
             const approvalLabel = 'approved';
@@ -128,12 +232,26 @@ jobs:
                 }
                 await github.rest.issues.addLabels({ ...target, labels: [approvalLabel] });
               }
+              const status = await setIssueStatus(
+                target, 'Todo', todoStatuses,
+                (latest) => latest.labels.some((label) => label.name.toLowerCase() === approvalLabel),
+              );
+              if (!status.applied && status.reason !== 'advanced') return;
               await deleteCommand();
-              await reply('This issue is approved. Comment `/claim` to assign it to yourself.');
+              const preserved = status.reason === 'advanced'
+                ? ` Its existing "${status.status}" status was preserved.`
+                : '';
+              await reply(`This issue is approved.${preserved} Comment \`/claim\` to assign it to yourself.`);
               return;
             }
 
-            if (isAssigned) return;
+            if (isAssigned) {
+              await setIssueStatus(
+                target, 'In progress', inProgressStatuses,
+                (latest) => latest.assignees.some((user) => user.login === login),
+              );
+              return;
+            }
             if (current.assignees.length) {
               await reply('This issue already has an assignee.');
               return;
@@ -180,5 +298,13 @@ jobs:
             if (!assigned.assignees.some((user) => user.login === login)) {
               await reply('GitHub could not assign you to this issue. Ask a maintainer for help.');
             } else {
-              await reply('You are now assigned to this issue. Link an open pull request within five days to keep the claim, or comment `/unclaim` to release it.');
+              const status = await setIssueStatus(
+                target, 'In progress', inProgressStatuses,
+                (latest) => latest.assignees.some((user) => user.login === login),
+              );
+              if (!status.applied && status.reason !== 'advanced') return;
+              const preserved = status.reason === 'advanced'
+                ? ` Its existing "${status.status}" status was preserved.`
+                : '';
+              await reply(`You are now assigned to this issue.${preserved} Link an open pull request within five days to keep the claim, or comment \`/unclaim\` to release it.`);
             }
