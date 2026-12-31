@@ -3,11 +3,15 @@ use std::{ffi::OsString, process::Command, time::Instant};
 use crate::{
     comparison, diagnostics, privacy, project, snapshot,
     storage::{ExecutionRecord, NewExecution, Storage},
+    style::{self, ERROR, INFO, WARNING},
 };
 
 pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     if argv.is_empty() {
-        eprintln!("whychanged: expected a command after `--`");
+        eprintln!(
+            "{} expected a command after `--`",
+            style::stderr("whychanged:", ERROR)
+        );
         return 2;
     }
 
@@ -53,7 +57,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 if let Ok(data_dir) = crate::platform::data_dir() {
                     let _ = crate::recording_status::record_key_failure(&data_dir, &error);
                 }
-                eprintln!("whychanged: capture not recorded: {error}");
+                eprintln!(
+                    "{} capture not recorded: {error}",
+                    style::stderr("whychanged:", WARNING)
+                );
                 None
             }
             Err(error) => {
@@ -61,7 +68,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     let _ = crate::recording_status::record_failure(&data_dir);
                 }
                 eprintln!(
-                    "whychanged: could not open local history; running command without history: {}",
+                    "{} could not open local history; running command without history: {}",
+                    style::stderr("whychanged:", WARNING),
                     diagnostics::sanitize_text(&error.to_string())
                 );
                 None
@@ -72,7 +80,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 let _ = crate::recording_status::record_failure(&data_dir);
             }
             eprintln!(
-                "whychanged: {}; running command without history",
+                "{} {}; running command without history",
+                style::stderr("whychanged:", WARNING),
                 diagnostics::sanitize_text(&error.to_string())
             );
             None
@@ -215,7 +224,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         }),
         Err(error) => {
             eprintln!(
-                "whychanged: could not start {}: {}",
+                "{} could not start {}: {}",
+                style::stderr("whychanged:", ERROR),
                 diagnostics::shorten(&command_label, 80),
                 diagnostics::sanitize_text(&error.to_string())
             );
@@ -273,7 +283,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 };
                 match storage.baseline_for(&failed, &project.id) {
                     Ok(Some(baseline)) => {
-                        println!("\nWhyChanged\n");
+                        println!("\n{}\n", style::stdout("WhyChanged", INFO.bold()));
                         println!(
                             "Command: {}",
                             diagnostics::shorten(&failed.command_label, 80)
@@ -287,7 +297,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                                 snapshot::now_epoch_seconds()
                             ),
                         );
-                        println!("Latest run: failed (exit {exit_code}) [run #{id}]\n");
+                        println!(
+                            "Latest run: {} (exit {exit_code}) [run #{id}]\n",
+                            style::stdout("failed", ERROR)
+                        );
                         diagnostics::print_changes(&comparison::compare(
                             &baseline.snapshot.state,
                             &state,
@@ -307,11 +320,13 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                     }
                     Ok(None) => {
                         eprintln!(
-                            "whychanged: this command has no successful baseline in this project directory"
+                            "{} this command has no successful baseline in this project directory",
+                            style::stderr("whychanged:", WARNING)
                         );
                     }
                     Err(error) => eprintln!(
-                        "whychanged: command ran, but its baseline could not be read: {}",
+                        "{} command ran, but its baseline could not be read: {}",
+                        style::stderr("whychanged:", WARNING),
                         diagnostics::sanitize_text(&error.to_string())
                     ),
                 }
@@ -324,7 +339,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
             Err(error) => {
                 let _ = crate::recording_status::record_failure(storage.data_dir());
                 eprintln!(
-                    "whychanged: command ran, but its result could not be stored: {}",
+                    "{} command ran, but its result could not be stored: {}",
+                    style::stderr("whychanged:", WARNING),
                     diagnostics::sanitize_text(&error.to_string())
                 );
             }
@@ -447,7 +463,8 @@ fn forward_signal_to_process_tree(root_pid: libc::pid_t, signal: libc::c_int) {
         &mut signal_process,
     ) {
         eprintln!(
-            "whychanged: could not forward a signal to every tracked descendant: {}",
+            "{} could not forward a signal to every tracked descendant: {}",
+            style::stderr("whychanged:", WARNING),
             diagnostics::sanitize_text(&error.to_string())
         );
     }

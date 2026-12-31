@@ -8,12 +8,14 @@ use crate::{
     comparison::{self, Change},
     diagnostics, execution, platform, privacy, project, snapshot,
     storage::{self, Storage, StoredExecution},
+    style::{self, ERROR, INFO, SUCCESS, WARNING},
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "whychanged",
     version,
+    styles = style::HELP,
     about = "It worked yesterday. What changed?",
     after_help = "Examples:\n  whychanged init\n  whychanged run -- cargo test\n  whychanged run -- npm run build\n  whychanged diff --json"
 )]
@@ -219,6 +221,21 @@ struct DoctorReport {
         std::collections::BTreeMap<snapshot::DiagnosticProbe, snapshot::DiagnosticResult>,
 }
 
+impl Cli {
+    fn json_output(&self) -> bool {
+        matches!(
+            self.command,
+            Commands::Status { json: true }
+                | Commands::Diff { json: true, .. }
+                | Commands::Compare { json: true, .. }
+                | Commands::Timeline { json: true, .. }
+                | Commands::Show { json: true, .. }
+                | Commands::Retention { json: true }
+                | Commands::Doctor { json: true, .. }
+        )
+    }
+}
+
 pub fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Tui => crate::tui::run(),
@@ -269,7 +286,13 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
             command: ShellCommands::Check { fish },
         } => {
             crate::shell::check(fish)?;
-            println!("Command syntax and project settings allow automatic tracking.");
+            println!(
+                "{}",
+                style::stdout(
+                    "Command syntax and project settings allow automatic tracking.",
+                    SUCCESS
+                )
+            );
             Ok(0)
         }
         Commands::Run { command } => {
@@ -279,12 +302,24 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
         }
         Commands::MigrateKey => {
             crate::key_store::migrate(&platform::data_dir()?)?;
-            println!("The fingerprint key is stored in the operating-system credential store.");
+            println!(
+                "{}",
+                style::stdout(
+                    "The fingerprint key is stored in the operating-system credential store.",
+                    SUCCESS
+                )
+            );
             Ok(0)
         }
         Commands::RestoreFileKey => {
             crate::key_store::restore_file(&platform::data_dir()?)?;
-            println!("A private file copy of the fingerprint key is ready for downgrade.");
+            println!(
+                "{}",
+                style::stdout(
+                    "A private file copy of the fingerprint key is ready for downgrade.",
+                    SUCCESS
+                )
+            );
             Ok(0)
         }
         Commands::Status { json } => status(json),
@@ -308,9 +343,27 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     }
 }
 
+pub fn run(cli: Cli) -> i32 {
+    let json = cli.json_output();
+    match dispatch(cli) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!(
+                "{} {}",
+                style::styled("whychanged:", ERROR, !json && style::stderr_enabled()),
+                diagnostics::sanitize_text(&error.to_string())
+            );
+            2
+        }
+    }
+}
+
 fn handle_shell_capture_error(error: crate::WhyChangedError, hook: bool) -> Result<()> {
     if matches!(error, crate::WhyChangedError::Key(_)) {
-        eprintln!("whychanged: capture not recorded: {error}");
+        eprintln!(
+            "{} capture not recorded: {error}",
+            style::stderr("whychanged:", WARNING)
+        );
     } else if !hook {
         return Err(error);
     }
@@ -325,7 +378,7 @@ fn automatic(enabled: bool) -> Result<i32> {
     project::set_automatic(&p.root, enabled)?;
     println!(
         "Automatic tracking {} for this project.",
-        if enabled { "enabled" } else { "disabled" }
+        style::stdout(if enabled { "enabled" } else { "disabled" }, SUCCESS)
     );
     Ok(0)
 }
@@ -442,10 +495,15 @@ fn init() -> Result<i32> {
     let storage = Storage::open_history_default()?;
     storage.register_project(&project)?;
     println!(
-        "Initialized WhyChanged for {}",
+        "{} {} for {}",
+        style::stdout("Initialized", SUCCESS),
+        style::stdout("WhyChanged", INFO.bold()),
         diagnostics::shorten(&project.root.display().to_string(), 72)
     );
-    println!("Run commands with `whychanged run -- <command> [args...]`.");
+    println!(
+        "Run commands with `{}`.",
+        style::stdout("whychanged run -- <command> [args...]", INFO)
+    );
     Ok(0)
 }
 
@@ -487,12 +545,12 @@ fn status(json: bool) -> Result<i32> {
     if json {
         print_json(&report)?;
     } else {
-        println!("WhyChanged status");
+        println!("{}", style::stdout("WhyChanged status", INFO.bold()));
         println!(
             "Project: {}",
             diagnostics::shorten(&report.project_root, 72)
         );
-        println!("Tracking: enabled");
+        println!("Tracking: {}", style::stdout("enabled", SUCCESS));
         println!(
             "Automatic shell tracking: {}",
             if report.automatic_tracking {
@@ -506,7 +564,10 @@ fn status(json: bool) -> Result<i32> {
             Some(commands) => println!("Automatic tracking commands: {}", commands.join(", ")),
             None => {
                 if let Some(error) = &report.tracking_commands_error {
-                    println!("Automatic tracking commands: {error}");
+                    println!(
+                        "Automatic tracking commands: {}",
+                        style::stdout(error, WARNING)
+                    );
                 }
             }
         }
@@ -582,12 +643,13 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
     if json {
         print_json(&report)?;
     } else {
-        println!("WhyChanged");
+        println!("{}", style::stdout("WhyChanged", INFO.bold()));
         match (&report.latest, &report.baseline) {
             (None, _) => println!("No tracked executions in this working directory."),
             (Some(latest), None) if latest.execution.succeeded() => {
                 println!(
-                    "Latest command succeeded: {}",
+                    "{}: {}",
+                    style::stdout("Latest command succeeded", SUCCESS),
                     diagnostics::shorten(&latest.execution.command_label, 32)
                 );
                 println!(
@@ -596,11 +658,16 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
             }
             (Some(latest), None) => {
                 println!(
-                    "Latest command failed: {}",
+                    "{}: {}",
+                    style::stdout("Latest command failed", ERROR),
                     diagnostics::shorten(&latest.execution.command_label, 32)
                 );
                 println!(
-                    "No successful baseline exists for this command in this working directory."
+                    "{}",
+                    style::stdout(
+                        "No successful baseline exists for this command in this working directory.",
+                        WARNING
+                    )
                 );
             }
             (Some(latest), Some(baseline)) => {
@@ -621,7 +688,8 @@ fn diff(json: bool, baseline_id: Option<i64>) -> Result<i32> {
                     )
                 );
                 println!(
-                    "Latest run: failed (exit {}) [run #{}]\n",
+                    "Latest run: {} (exit {}) [run #{}]\n",
+                    style::stdout("failed", ERROR),
                     latest.execution.exit_code.unwrap_or(1),
                     latest.execution.id,
                 );
@@ -680,7 +748,7 @@ fn compare_runs(before_id: i64, after_id: i64, json: bool) -> Result<i32> {
         print_json(&report)?;
     } else {
         for (label, run) in [("Before", before), ("After", after)] {
-            println!("{label}");
+            println!("{}", style::stdout(label, INFO.bold()));
             diagnostics::print_execution(run);
             diagnostics::print_snapshot_context(&run.snapshot.state);
             println!();
@@ -781,7 +849,7 @@ fn timeline(json: bool, limit: usize, filters: TimelineFilters) -> Result<i32> {
     } else if items.is_empty() {
         println!("No tracked executions yet.");
     } else {
-        println!("WhyChanged timeline");
+        println!("{}", style::stdout("WhyChanged timeline", INFO.bold()));
         for item in items {
             diagnostics::print_execution(&item.execution);
             diagnostics::print_environment_format_warning(
@@ -832,9 +900,18 @@ fn annotate(run_id: i64, note: Option<&str>) -> Result<i32> {
         return Err(missing_run(run_id));
     }
     if note.is_some() {
-        println!("Saved annotation for run #{run_id}.");
+        println!(
+            "{}",
+            style::stdout(format_args!("Saved annotation for run #{run_id}."), SUCCESS)
+        );
     } else {
-        println!("Removed annotation from run #{run_id}.");
+        println!(
+            "{}",
+            style::stdout(
+                format_args!("Removed annotation from run #{run_id}."),
+                SUCCESS
+            )
+        );
     }
     Ok(0)
 }
@@ -848,7 +925,11 @@ fn retention(json: bool) -> Result<i32> {
     if json {
         print_json(&report)?;
     } else {
-        println!("Retention age limit: {} days", report.limits.retention_days);
+        println!(
+            "{}: {} days",
+            style::stdout("Retention age limit", INFO),
+            report.limits.retention_days
+        );
         println!(
             "Per-project execution limit: {}",
             report.limits.max_executions
@@ -899,6 +980,7 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
         runtimes = state.runtimes;
         runtime_diagnostics = state.runtime_diagnostics;
     }
+    let key_available = key.is_ok();
     let report = DoctorReport {
         storage: if result.is_ok() {
             "available"
@@ -925,9 +1007,21 @@ fn doctor(json: bool, shell_hooks: ShellHooks) -> Result<i32> {
     if json {
         print_json(&report)?;
     } else {
-        println!("WhyChanged doctor");
-        println!("Storage: {}", report.storage);
-        println!("Fingerprint key: {}", report.fingerprint_key);
+        println!("{}", style::stdout("WhyChanged doctor", INFO.bold()));
+        println!(
+            "Storage: {}",
+            style::stdout(
+                &report.storage,
+                if result.is_ok() { SUCCESS } else { ERROR }
+            )
+        );
+        println!(
+            "Fingerprint key: {}",
+            style::stdout(
+                &report.fingerprint_key,
+                if key_available { SUCCESS } else { WARNING }
+            )
+        );
         println!(
             "Data directory: {}",
             diagnostics::shorten(&report.storage_directory.display().to_string(), 72)
@@ -998,7 +1092,22 @@ fn sanitize_json(value: &mut serde_json::Value) {
 }
 
 pub fn parse() -> Cli {
-    Cli::parse()
+    Cli::try_parse().unwrap_or_else(|error| {
+        use std::io::{self, Write};
+
+        let (mut stream, enabled): (Box<dyn Write>, _) = if error.use_stderr() {
+            (Box::new(io::stderr().lock()), style::stderr_enabled())
+        } else {
+            (Box::new(io::stdout().lock()), style::stdout_enabled())
+        };
+        let message = error.render();
+        if enabled {
+            let _ = write!(stream, "{}", message.ansi());
+        } else {
+            let _ = write!(stream, "{message}");
+        }
+        std::process::exit(error.exit_code());
+    })
 }
 
 #[cfg(test)]

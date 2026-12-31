@@ -408,6 +408,10 @@ appear in English until a community translation is approved and bundled. See the
 ## CLI reference
 
 Run `whychanged --help` or add `--help` to a subcommand for its options.
+On color-capable terminals, teal marks headings and information, green marks
+success, yellow marks warnings, and red marks errors. Set `NO_COLOR` (even to
+an empty value) for plain text. Redirected streams and `--json` output are
+always unstyled.
 
 | Command | Purpose |
 | --- | --- |
