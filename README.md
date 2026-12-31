@@ -448,7 +448,8 @@ history. `deinit` is safe to repeat when setup files are already missing.
 `whychanged forget` removes this project's recognized local setup, registration,
 executions, and snapshots no longer referenced by an execution. It displays the
 canonical project root and requires typing `forget`. Unattended use requires
-`--yes`. Cancellation leaves local files and history unchanged. Other projects,
+`--yes` from the exact project root. With `--yes`, the command targets the
+current directory and never searches its parents. Cancellation leaves local files and history unchanged. Other projects,
 global preferences, and credential storage are preserved. Automatic tracking
 stops until you enable it again. In-flight captures from before the deletion
 cannot restore forgotten history. An explicit run in a Git project can start

@@ -153,10 +153,27 @@ pub(crate) fn forget_target(cwd: &Path) -> Result<Project> {
     project_for_canonical(root, cwd)
 }
 
+pub(crate) fn forget_exact_root(cwd: &Path) -> Result<Project> {
+    let cwd = cwd.canonicalize()?;
+    project_for_canonical(cwd.clone(), cwd)
+}
+
+#[cfg(unix)]
+fn cleanup_directory_flags() -> rustix::fs::OFlags {
+    use rustix::fs::OFlags;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let access = OFlags::PATH;
+    #[cfg(target_vendor = "apple")]
+    let access = OFlags::from_bits_retain(libc::O_SEARCH as _);
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    let access = OFlags::RDONLY;
+    access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
+}
+
 #[cfg(unix)]
 pub(crate) fn open_cleanup_directory(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags, open, openat};
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+    use rustix::fs::{Mode, open, openat};
+    let flags = cleanup_directory_flags();
     let mut parent = open("/", flags, Mode::empty())?;
     for component in root.components().skip(1) {
         parent = openat(&parent, component.as_os_str(), flags, Mode::empty())?;
@@ -167,12 +184,12 @@ pub(crate) fn open_cleanup_directory(root: &Path) -> std::io::Result<rustix::fd:
 #[cfg(unix)]
 pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
     use rustix::{
-        fs::{AtFlags, FileType, Mode, OFlags, openat, statat, unlinkat},
+        fs::{AtFlags, FileType, Mode, openat, statat, unlinkat},
         io::Errno,
     };
 
     let parent = open_cleanup_directory(root)?;
-    let flags = OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
+    let flags = cleanup_directory_flags();
     let marker = match openat(&parent, MARKER_DIR, flags, Mode::empty()) {
         Ok(fd) => fd,
         Err(Errno::NOENT) => return Ok(None),

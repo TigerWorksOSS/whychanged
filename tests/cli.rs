@@ -3711,7 +3711,7 @@ fn forget_scopes_history_and_rolls_back_on_failure() {
     assert!(marker.join("automatic").exists());
     fs::create_dir(marker.join("commands")).unwrap();
     assert_eq!(
-        invoke(&data, &nested, &["forget", "--yes"]).status.code(),
+        invoke(&data, &root, &["forget", "--yes"]).status.code(),
         Some(2)
     );
     assert_eq!(count("executions"), 4);
@@ -3719,7 +3719,7 @@ fn forget_scopes_history_and_rolls_back_on_failure() {
     fs::remove_dir(marker.join("commands")).unwrap();
     db.execute_batch("CREATE TRIGGER blocked BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'injected failure'); END;").unwrap();
     assert_eq!(
-        invoke(&data, &nested, &["forget", "--yes"]).status.code(),
+        invoke(&data, &root, &["forget", "--yes"]).status.code(),
         Some(2)
     );
     assert_eq!(count("executions"), 4);
@@ -3729,7 +3729,7 @@ fn forget_scopes_history_and_rolls_back_on_failure() {
 
     // Fail after local files have been removed but before committing SQLite.
     fs::write(data.join("pending"), "unsafe").unwrap();
-    let partial = invoke(&data, &nested, &["forget", "--yes"]);
+    let partial = invoke(&data, &root, &["forget", "--yes"]);
     assert_eq!(partial.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&partial.stderr).contains("may have removed"));
     assert_eq!(count("executions"), 4);
@@ -3911,4 +3911,53 @@ fn forget_discards_only_selected_pending_shell_captures() {
             .status
             .success()
     );
+}
+
+#[test]
+fn repeated_unattended_forget_never_targets_a_parent_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let child = parent.join("child");
+    let data = temp.path().join("data");
+    fs::create_dir_all(&child).unwrap();
+    for root in [&child, &parent] {
+        assert!(invoke(&data, root, &["init"]).status.success());
+    }
+    for _ in 0..2 {
+        assert!(invoke(&data, &child, &["forget", "--yes"]).status.success());
+        assert!(parent.join(".whychanged/project").is_file());
+        assert!(!child.join(".whychanged/project").exists());
+    }
+    let db = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
+    assert_eq!(
+        db.query_row("SELECT project_id FROM projects", [], |row| row
+            .get::<_, String>(0))
+            .unwrap(),
+        whychanged::project::discover(&parent).unwrap().id
+    );
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn cleanup_traverses_search_only_ancestors() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let ancestor = temp.path().join("search-only");
+    let root = ancestor.join("project");
+    let data = ancestor.join("data");
+    fs::create_dir_all(&root).unwrap();
+    let ok = |args: &[&str]| {
+        let output = invoke(&data, &root, args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+    ok(&["init"]);
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o100)).unwrap();
+    let result = std::panic::catch_unwind(|| {
+        ok(&["deinit"]);
+        ok(&["init"]);
+        ok(&["forget", "--yes"]);
+    });
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o700)).unwrap();
+    result.unwrap();
+    assert!(!root.join(".whychanged/project").exists());
 }

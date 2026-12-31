@@ -34,7 +34,7 @@ enum Commands {
     Deinit,
     /// Remove this project's local setup and recorded history.
     Forget {
-        /// Confirm removal without an interactive prompt.
+        /// Confirm removal of the current directory as the project root.
         #[arg(long)]
         yes: bool,
     },
@@ -558,7 +558,11 @@ fn deinit() -> Result<i32> {
 fn forget(yes: bool) -> Result<i32> {
     use std::io::IsTerminal;
     let cwd = std::env::current_dir()?;
-    let target = project::forget_target(&cwd)?;
+    let target = if yes {
+        project::forget_exact_root(&cwd)?
+    } else {
+        project::forget_target(&cwd)?
+    };
     let root = diagnostics::sanitize_text(&target.root.display().to_string());
     if !yes {
         if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {

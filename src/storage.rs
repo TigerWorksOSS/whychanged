@@ -395,11 +395,11 @@ impl Storage {
         };
         cleanup().map_err(|error| {
             WhyChangedError::Message(format!(
-                "local cleanup failed and may have removed some files. History deletion was not committed. Retry from the confirmed project root: {error}"
+                "local cleanup failed and may have removed some files. History deletion was not committed. Retry with forget --yes from the exact project root {:?}: {error}", project.root
             ))
         })?;
         tx.commit().map_err(|error| WhyChangedError::Message(format!(
-            "local setup was removed but database commit failed. Check history and retry from the confirmed project root: {error}"
+            "local setup was removed but database commit failed. Check history and retry with forget --yes from the exact project root {:?}: {error}", project.root
         )))?;
         Ok(())
     }
