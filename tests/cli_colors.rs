@@ -19,6 +19,7 @@ fn redirected_output_is_plain_even_with_force_color_set() {
     let root = tempfile::tempdir().unwrap();
     for (args, code) in [
         (&["init"][..], 0),
+        (&["deinit"][..], 0),
         (&["doctor"][..], 0),
         (&["show", "999"][..], 2),
         (&["--help"][..], 0),
@@ -99,6 +100,15 @@ fn capable_terminal_uses_semantic_colors() {
     let stdout = String::from_utf8(stdout).unwrap();
     assert!(stdout.contains("\x1b[32mInitialized\x1b[0m"));
     assert!(stdout.contains("\x1b[1m\x1b[36mWhyChanged\x1b[0m"));
+
+    let (code, stdout, stderr) = terminal_output(&mut command(root.path(), &["deinit"]), false);
+    assert_eq!(code, 0);
+    assert!(stderr.is_empty());
+    assert!(
+        String::from_utf8(stdout)
+            .unwrap()
+            .contains("\x1b[32mRemoved\x1b[0m")
+    );
 
     let (code, stdout, _) = terminal_output(
         command(root.path(), &["doctor"]).env("WHICHANGED_KEY_BACKEND", "invalid"),

@@ -30,6 +30,8 @@ enum Commands {
     Tui,
     /// Initialize project tracking.
     Init,
+    /// Remove local project setup while preserving stored history.
+    Deinit,
     Enable,
     Disable,
     /// Manage automatic update checks (enabled by default).
@@ -240,6 +242,7 @@ pub fn dispatch(cli: Cli) -> Result<i32> {
     match cli.command {
         Commands::Tui => crate::tui::run(),
         Commands::Init => init(),
+        Commands::Deinit => deinit(),
         Commands::Update { command } => crate::update::dispatch(command),
         Commands::Enable => automatic(true),
         Commands::Disable => automatic(false),
@@ -504,6 +507,36 @@ fn init() -> Result<i32> {
         "Run commands with `{}`.",
         style::stdout("whychanged run -- <command> [args...]", INFO)
     );
+    Ok(0)
+}
+
+fn deinit() -> Result<i32> {
+    let cwd = std::env::current_dir()?;
+    let Some(root) = project::deinitialize(&cwd)? else {
+        println!(
+            "{}",
+            style::stdout("No local WhyChanged setup was found.", INFO)
+        );
+        return Ok(0);
+    };
+    let marker_dir = root.join(".whychanged");
+    println!(
+        "{} WhyChanged project files for {}.",
+        style::stdout("Removed", SUCCESS),
+        diagnostics::shorten(&root.display().to_string(), 72)
+    );
+    if project::has_git_metadata(&root) {
+        println!(
+            "Git still identifies this project; stored runs and their snapshots are preserved."
+        );
+    } else {
+        println!(
+            "This non-Git project is uninitialized; stored runs and their snapshots are preserved. Run `whychanged init` to reuse them."
+        );
+    }
+    if std::fs::symlink_metadata(&marker_dir).is_ok_and(|metadata| metadata.file_type().is_dir()) {
+        println!("Unrecognized files in .whychanged were left untouched.");
+    }
     Ok(0)
 }
 
