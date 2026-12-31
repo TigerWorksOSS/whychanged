@@ -51,7 +51,10 @@ fn project_actions_require_typed_confirmation_and_cancellation_is_inert() {
     app.key(Char('p'));
     app.key(Char('x'));
     let prompt = render(&mut app, 100, 20);
-    assert!(contains_rendered_text(&prompt, &root.to_string_lossy()));
+    assert!(contains_rendered_text(
+        &prompt,
+        &project.root.to_string_lossy()
+    ));
     assert!(prompt.contains("forget"));
     app.key(Esc);
     assert!(app.page == Page::Projects);
