@@ -106,7 +106,7 @@ keyword such as `Fixes #123` in the pull request description.
 
 Link an open pull request within five days of claiming the issue. The bot
 checks hourly and releases expired claims that have no linked open pull
-request at the time of the check.
+request at the time of the check, returning their status to `Todo`.
 
 ## Privacy and security
 

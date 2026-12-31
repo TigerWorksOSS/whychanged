@@ -23,19 +23,21 @@ class IssueCommandWorkflowTests(unittest.TestCase):
 
     def test_native_status_updates_use_the_issue_rest_parameter_and_verify_the_response(self) -> None:
         self.assertIn("github.rest.issues.update({ ...target, status: desired })", self.script)
-        self.assertIn("updated.state !== 'open' || updated.status !== desired", self.script)
+        self.assertIn("issueStatusName(updated)", self.script)
+        self.assertIn("verified.state !== 'open' || verifiedStatus !== desired", self.script)
 
     def test_repeated_status_updates_are_idempotent(self) -> None:
         helper = self.script.split("const setIssueStatus = async", 1)[1].split(
             "const { data: current }", 1
         )[0]
-        self.assertLess(helper.index("latest.status === desired"), helper.index("issues.update"))
+        self.assertLess(helper.index("currentStatus === desired"), helper.index("issues.update"))
         self.assertIn("already: true", helper)
 
     def test_status_changes_preserve_in_review_and_later_statuses(self) -> None:
-        self.assertIn("new Set([undefined, null, 'Draft', 'Backlog', 'Todo'])", self.script)
+        self.assertIn("new Set([null, 'Draft', 'Backlog', 'Todo'])", self.script)
         self.assertIn("new Set([...todoStatuses, 'In progress'])", self.script)
-        self.assertIn("if (!allowedFrom.has(latest.status))", self.script)
+        self.assertIn("if (!allowedFrom.has(currentStatus))", self.script)
+        self.assertIn("return issue.status?.name ?? null;", self.script)
 
     def test_approval_updates_status_after_the_approved_label_is_added(self) -> None:
         block = self.script.split("if (command === '/approve') {", 1)[1].split(
@@ -52,6 +54,8 @@ class IssueCommandWorkflowTests(unittest.TestCase):
         )[0]
         self.assertLess(block.index("await release(target, login)"), block.index("setIssueStatus("))
         self.assertIn("!latest.assignees.some((user) => user.login === login)", block)
+        self.assertIn("but the issue status could not be set to `Todo`", block)
+        self.assertIn("throw error;", block)
 
     def test_claim_updates_status_after_assignment_is_confirmed(self) -> None:
         block = self.script.split(
@@ -71,6 +75,20 @@ class IssueCommandWorkflowTests(unittest.TestCase):
         self.assertIn("permissions:\n  issues: write\n  pull-requests: read", self.workflow)
         self.assertIn("github-token: ${{ secrets.GITHUB_TOKEN }}", self.workflow)
         self.assertEqual(self.workflow.count("secrets."), 1)
+
+    def test_expired_claims_reset_status_and_continue_after_status_failures(self) -> None:
+        block = self.script.split("if (context.eventName === 'schedule') {", 1)[1].split(
+            "const { comment, issue }", 1
+        )[0]
+        self.assertIn("await release(target, login);", block)
+        self.assertIn("target, 'Todo', inProgressStatuses", block)
+        self.assertIn("statusFailures.push(error);", block)
+        self.assertIn("if (statusFailures.length) throw statusFailures[0];", block)
+
+    def test_status_write_checks_for_close_events_during_the_update(self) -> None:
+        self.assertIn("const closedEventsBefore = await recentClosedEventIds(target);", self.script)
+        self.assertIn("const closedEventsAfter = await recentClosedEventIds(target);", self.script)
+        self.assertIn("if (closedDuringUpdate)", self.script)
 
 
 if __name__ == "__main__":
