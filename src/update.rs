@@ -1,3 +1,5 @@
+use crate::style::{self, INFO, SUCCESS, WARNING};
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, IsTerminal, Read, Write},
@@ -116,12 +118,18 @@ pub(crate) fn dispatch(action: Action) -> Result<i32> {
             }
             let result = check(&dir, &mut cache, fetch_release)?;
             match result {
-                Some(tag) if newer(&tag) => println!("{}", notification(&tag)),
+                Some(tag) if newer(&tag) => {
+                    println!("{}", styled_notification(&tag, style::stdout_enabled()))
+                }
                 Some(tag) => println!(
-                    "WhyChanged is up to date (installed v{INSTALLED}, latest stable {tag})."
+                    "{} (installed v{INSTALLED}, latest stable {tag}).",
+                    style::stdout("WhyChanged is up to date", SUCCESS)
                 ),
                 None => {
-                    println!("No stable WhyChanged release is available (installed v{INSTALLED}).")
+                    println!(
+                        "{} (installed v{INSTALLED}).",
+                        style::stdout("No stable WhyChanged release is available", WARNING)
+                    )
                 }
             }
         }
@@ -132,7 +140,10 @@ pub(crate) fn dispatch(action: Action) -> Result<i32> {
 
 fn print_setting(enabled: bool) {
     let setting = if enabled { "enabled" } else { "disabled" };
-    println!("Automatic update checks are {setting}.");
+    println!(
+        "Automatic update checks are {}.",
+        style::stdout(setting, SUCCESS)
+    );
 }
 
 fn directory() -> Result<PathBuf> {
@@ -285,7 +296,8 @@ pub(crate) fn automatic() {
     ) && !offline()
     {
         let _ = schedule(directory, spawn_worker, |tag| {
-            writeln!(io::stderr().lock(), "{}", notification(tag))
+            let message = styled_notification(tag, style::stderr_enabled());
+            writeln!(io::stderr().lock(), "{message}")
         });
     }
 }
@@ -551,6 +563,14 @@ fn newer(tag: &str) -> bool {
             .cmp_precedence(&Version::parse(INSTALLED).expect("Cargo package version"))
             .is_gt()
     })
+}
+
+fn styled_notification(tag: &str, color: bool) -> String {
+    let message = notification(tag);
+    let (heading, guidance) = message
+        .split_once('\n')
+        .expect("notification includes guidance");
+    format!("{}\n{guidance}", style::styled(heading, INFO, color))
 }
 
 fn notification(tag: &str) -> String {

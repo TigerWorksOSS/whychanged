@@ -1,23 +1,18 @@
-use std::{collections::BTreeMap, io::IsTerminal};
+use std::collections::BTreeMap;
 
 use crate::{
     comparison::{Change, ChangeDetails, ComparisonOutcome, Executable, PathCoverage},
     snapshot::{self, PathEntry},
     storage::StoredExecution,
+    style::{self, ERROR, INFO, SUCCESS, WARNING},
 };
 
 pub fn color_enabled() -> bool {
-    std::env::var_os("NO_COLOR").is_none()
-        && std::io::stdout().is_terminal()
-        && std::env::var_os("TERM").is_none_or(|value| value != "dumb")
+    style::stdout_enabled()
 }
 
-fn heading(text: &str) -> String {
-    if color_enabled() {
-        format!("\x1b[1m{text}\x1b[0m")
-    } else {
-        text.to_owned()
-    }
+fn heading(text: &str) -> impl std::fmt::Display + '_ {
+    style::stdout(text, INFO.bold())
 }
 
 pub fn format_time(epoch_seconds: i64) -> String {
@@ -54,7 +49,10 @@ pub fn format_age(epoch_seconds: i64, now: i64) -> String {
 pub fn print_changes(changes: &[Change]) {
     print_comparison_changes(changes);
     if !changes.is_empty() {
-        println!("These changes may be relevant to the failure.");
+        println!(
+            "{}",
+            style::stdout("These changes may be relevant to the failure.", WARNING)
+        );
     }
 }
 
@@ -219,9 +217,9 @@ pub fn sanitize_text(value: &str) -> String {
 
 pub fn print_execution(execution: &StoredExecution) {
     let result = if execution.execution.succeeded() {
-        "succeeded"
+        style::stdout("succeeded", SUCCESS)
     } else {
-        "failed"
+        style::stdout("failed", ERROR)
     };
     println!(
         "#{}  {} ({})  {}  {}  {} ms  exit {}",
@@ -275,7 +273,7 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
         println!("Git: no recorded state");
     }
     if !state.runtimes.is_empty() {
-        println!("Runtimes");
+        println!("{}", heading("Runtimes"));
         for (name, runtime) in &state.runtimes {
             println!(
                 "  {}: {} ({})",
@@ -287,13 +285,19 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
     }
     if let Some(path) = &state.path {
         if !path.entries.is_empty() {
-            println!("PATH entries");
+            println!("{}", heading("PATH entries"));
             for entry in &path.entries {
                 println!("  #{} {}", entry.position, format_path_entry(entry));
             }
         }
         if path.truncated {
-            println!("PATH coverage is incomplete (entry limit reached).");
+            println!(
+                "{}",
+                style::stdout(
+                    "PATH coverage is incomplete (entry limit reached).",
+                    WARNING
+                )
+            );
         }
     } else {
         println!("PATH entries were not recorded.");
@@ -304,7 +308,7 @@ pub fn print_snapshot(snapshot: &crate::storage::StoredSnapshot) {
         ("Project file fingerprints", &state.files),
     ] {
         if !fingerprints.is_empty() {
-            println!("{heading}");
+            println!("{}", style::stdout(heading, INFO));
             for (name, fingerprint) in fingerprints {
                 println!("  {}: {}", sanitize_text(name), sanitize_text(fingerprint));
             }
@@ -328,7 +332,7 @@ pub fn print_runtime_diagnostics(
     if probes.is_empty() {
         return;
     }
-    println!("Runtime diagnostics:");
+    println!("{}", heading("Runtime diagnostics:"));
     for (probe, result) in probes {
         print!("  {}: ", probe.name());
         match result {
@@ -367,14 +371,24 @@ pub fn print_runtime_diagnostics(
 pub fn print_environment_format_warning(formats_differ: bool) {
     if formats_differ {
         println!(
-            "Environment value comparison skipped for variables with different fingerprint formats."
+            "{}",
+            style::stdout(
+                "Environment value comparison skipped for variables with different fingerprint formats.",
+                WARNING
+            )
         );
     }
 }
 
 pub fn print_git_coverage_warning(incomplete: bool) {
     if incomplete {
-        println!("Git working-tree content coverage is incomplete for at least one run.");
+        println!(
+            "{}",
+            style::stdout(
+                "Git working-tree content coverage is incomplete for at least one run.",
+                WARNING
+            )
+        );
     }
 }
 
