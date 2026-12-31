@@ -125,3 +125,6 @@ jobs:
       - name: Test release artifact validation
         if: steps.scope.outputs.run_checks == 'true'
         run: python3 tests/test_release_artifacts.py && python3 tests/test_release_workflow.py && python3 -m unittest tests.test_distribution_health
+      - name: Test Cargo install and upgrade preservation
+        if: steps.scope.outputs.run_checks == 'true'
+        run: scripts/test-cargo-install-upgrade.sh
