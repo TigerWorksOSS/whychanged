@@ -284,7 +284,11 @@ impl Storage {
     }
 
     pub(crate) fn open_history_default() -> Result<Self> {
-        Self::open_with_key(&platform::data_dir()?, None)
+        Self::open_history(&platform::data_dir()?)
+    }
+
+    pub(crate) fn open_history(data_dir: &Path) -> Result<Self> {
+        Self::open_with_key(data_dir, None)
     }
 
     pub fn key(&self) -> &[u8; 32] {

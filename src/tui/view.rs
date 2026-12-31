@@ -1,4 +1,4 @@
-use super::{App, Draft, Field, Page, Picker, l10n::Locale, preferences::Theme};
+use super::{App, Draft, Field, Page, Picker, ProjectAction, l10n::Locale, preferences::Theme};
 use crate::{
     comparison,
     diagnostics::{format_time, sanitize_text},
@@ -415,15 +415,13 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         },
         sanitize_text,
     );
-    let read_only = if wide { t("read_only") } else { "" };
-    let remaining = w.saturating_sub(19 + Span::raw(read_only).width());
+    let remaining = w.saturating_sub(19);
     frame.render_widget(
         Line::from(vec![
             ink.title(" WhyChanged "),
             ink.title(format!("{} ", t("beta_badge"))),
             Span::raw(" /  "),
             Span::raw(clip(&project, remaining)).bold(),
-            Span::raw(read_only),
         ]),
         a,
     );
@@ -475,6 +473,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         Language => t("language_title").into(),
         Theme => t("theme_title").into(),
         SaveError => t("save_error_title").into(),
+        ProjectConfirm => t("project_confirm_title").into(),
         Settings => unreachable!(),
         _ if app.editing || !app.query.is_empty() => {
             format!(" / {}{} ", app.query, if app.editing { "▏" } else { "" })
@@ -511,6 +510,9 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
                 ("s", t("settings_title")),
                 ("1 2 3 / Tab", t("help_tabs")),
                 ("p / Enter", t("help_projects")),
+                ("e", t("help_tracking")),
+                ("d", t("help_deinit")),
+                ("x", t("help_forget")),
                 ("↑ ↓ / k j", t("help_select")),
                 ("PgUp PgDn", t("help_page")),
                 ("Home End", t("help_ends")),
@@ -571,11 +573,18 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         }
         Projects => {
             for i in item_window(app.project_cursor, app.projects.len(), app.height) {
+                let enabled =
+                    crate::project::automatic_enabled(std::path::Path::new(&app.projects[i].1));
                 lines.push(
                     Line::raw(format!(
-                        " {} {}",
+                        " {} [{}] {}",
                         if i == app.project { "●" } else { " " },
-                        path_tail(&app.projects[i].1, w - 4)
+                        t(if enabled {
+                            "tracking_on"
+                        } else {
+                            "tracking_off"
+                        }),
+                        path_tail(&app.projects[i].1, w.saturating_sub(14))
                     ))
                     .style(selected(i == app.project_cursor)),
                 )
@@ -584,6 +593,24 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
                 lines.push(Line::raw(t("no_projects")))
             }
             t("foot_projects")
+        }
+        ProjectConfirm => {
+            if let Some(pending) = &app.pending_project_action {
+                let root = sanitize_text(&pending.root.to_string_lossy());
+                let (question, word) = match pending.action {
+                    ProjectAction::Deinit => ("confirm_deinit", "deinit"),
+                    ProjectAction::Forget => ("confirm_forget", "forget"),
+                };
+                lines.push(Line::raw(f("project_root", &[("root", &root)])));
+                lines.push(Line::raw(t(question)));
+                lines.push(Line::raw(format!(
+                    "{} {}",
+                    t("type_to_confirm"),
+                    pending.confirmation
+                )));
+                lines.push(Line::raw(f("confirmation_word", &[("word", word)])));
+            }
+            t("foot_project_confirm")
         }
         Snapshot | Compare => {
             details(app, ink, w, &mut lines);
@@ -751,7 +778,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         alignment
     });
     let wrap_body = match app.page {
-        Snapshot | Compare | Help | SaveError => true,
+        Snapshot | Compare | Help | SaveError | ProjectConfirm => true,
         Projects => app.projects.is_empty(),
         Language | Theme => false,
         _ => app.visible.is_empty(),
@@ -828,7 +855,9 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         // Keep every active shortcut visible when space is at a premium.
         let keys = match app.page {
             Help => "↑↓  Esc  q",
-            Language | Theme | Projects => "↑↓  Enter  Esc",
+            Language | Theme => "↑↓  Enter  Esc",
+            Projects => "↑↓ Enter  e/d/x manage  ? help",
+            ProjectConfirm => "type word  Enter  Esc",
             SaveError => "r  c  e",
             Snapshot => "↑↓  c  Esc",
             Compare => "↑↓  Esc  ?",

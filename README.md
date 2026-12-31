@@ -372,14 +372,21 @@ terminal, then press `r` to refresh. Refresh keeps the current project selected.
 If you recorded the run in another project, press `p`, select that project
 with the arrow keys and press Enter.
 
-The browser works without the fingerprint key and does
-not initialize or migrate history, run commands, probe runtimes or check for
-updates. SQLite may create its usual `-shm` and `-wal` sidecars when opening a
-WAL database, even with a read-only connection. If you use `WHICHANGED_DATA_DIR`, set it as you would for the CLI.
+The browser works without the fingerprint key and does not run commands, probe
+runtimes or check for updates. The Projects screen can toggle automatic
+tracking, remove local project setup while keeping history, or forget a
+project. Deinit and forget display the canonical project root and require
+typing `deinit` or `forget`; Escape cancels without changing project data.
+Forgetting uses the same storage cleanup as `whychanged forget`. SQLite may
+create its usual `-shm` and `-wal` sidecars when browsing history. If you use
+`WHICHANGED_DATA_DIR`, set it as you would for the CLI.
 
 | Keys | Action |
 | --- | --- |
 | `p`, then arrows and Enter | Select a recorded project |
+| `e` | Toggle automatic tracking for the selected project |
+| `d` | Deinit selected project; type `deinit` to confirm and preserve history |
+| `x` | Forget selected project; type `forget` to confirm and remove its history |
 | `1`, `2`, `3` or Tab | Switch between overview, history and duration timeline |
 | ↑ / ↓ or `k` / `j` | Select a run or scroll details |
 | `/` then Enter, `f` | Search command labels or run IDs, toggle failures only |
@@ -423,7 +430,7 @@ always unstyled.
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
 | `whychanged compare <BEFORE_ID> <AFTER_ID>` | Compare two retained runs across projects or worktrees. |
-| `whychanged tui` | Browse recorded projects and snapshots interactively (beta). |
+| `whychanged tui` | Browse recorded history and manage tracked projects interactively (beta). |
 | `whychanged timeline` | List recent runs across the current project. |
 | `whychanged show <RUN_ID>` | Inspect a retained run and its snapshot. |
 | `whychanged annotate <RUN_ID> "<NOTE>"` | Add or replace a local note on a retained run. |
