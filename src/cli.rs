@@ -1092,7 +1092,8 @@ fn sanitize_json(value: &mut serde_json::Value) {
 }
 
 pub fn parse() -> Cli {
-    Cli::try_parse().unwrap_or_else(|error| {
+    let args: Vec<_> = std::env::args_os().collect();
+    Cli::try_parse_from(&args).unwrap_or_else(|error| {
         use std::io::{self, Write};
 
         let (mut stream, enabled): (Box<dyn Write>, _) = if error.use_stderr() {
@@ -1101,7 +1102,17 @@ pub fn parse() -> Cli {
             (Box::new(io::stdout().lock()), style::stdout_enabled())
         };
         let message = error.render();
-        if enabled {
+        // Parsing can fail before a JSON command is constructed. Only inspect
+        // the options of report commands, and stop at the option delimiter.
+        let json_requested = matches!(
+            args.get(1).and_then(|arg| arg.to_str()),
+            Some("status" | "diff" | "compare" | "timeline" | "show" | "retention" | "doctor")
+        ) && args
+            .iter()
+            .skip(2)
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--json");
+        if enabled && !json_requested {
             let _ = write!(stream, "{}", message.ansi());
         } else {
             let _ = write!(stream, "{message}");

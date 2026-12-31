@@ -160,9 +160,12 @@ fn terminal_fallbacks_and_json_stay_plain() {
         "available"
     );
 
-    let (code, stdout, stderr) =
-        terminal_output(&mut command(root.path(), &["show", "999", "--json"]), true);
-    assert_eq!(code, 2);
-    assert!(stdout.is_empty());
-    assert!(!stderr.contains(&0x1b));
+    for run_id in ["999", "not-an-id"] {
+        let (code, stdout, stderr) =
+            terminal_output(&mut command(root.path(), &["show", run_id, "--json"]), true);
+        assert_eq!(code, 2);
+        assert!(stdout.is_empty());
+        assert!(!stderr.is_empty());
+        assert!(!stderr.contains(&0x1b));
+    }
 }
