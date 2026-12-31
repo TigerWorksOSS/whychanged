@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.0
+
+- Manage tracked projects in the TUI: toggle automatic tracking, deinitialize project setup while keeping history, or forget a project and remove its history. Destructive actions require typed confirmation.
+- Add `whychanged deinit` and `whychanged forget` for project-scoped setup and history management, with safeguards for unexpected and unsafe paths.
+- Apply consistent semantic colors to human-readable CLI output while keeping JSON and redirected output plain and honoring `NO_COLOR`.
+- Refresh the reviewed TUI translations across all 14 supported catalog languages.
+
 ## 0.4.0
 
 - Customize the TUI with light and dark themes, and adjust settings with a guided first launch. Preferences save safely while the app is running.
