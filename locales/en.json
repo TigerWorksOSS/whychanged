@@ -160,7 +160,7 @@
   "help_deinit": "Remove local project setup; keep history (type deinit)",
   "help_forget": "Remove local setup and stored history (type forget)",
   "help_tracking": "Toggle automatic tracking for selected project",
-  "project_action_error": "Project action failed. Selection and data were preserved where possible.",
+  "project_action_error": "Project action failed.",
   "project_cancelled": "Cancelled. No changes made.",
   "project_confirm_title": " Confirm project action ",
   "project_deinitialized": "Project setup removed; stored history kept.",
@@ -173,5 +173,9 @@
   "tracking_off": "off",
   "tracking_on": "on",
   "type_to_confirm": "Confirmation:",
-  "project_refresh_error": "Project action completed, but the list could not refresh. Press r to retry."
+  "project_refresh_error": "Project action completed, but the list could not refresh. Press r to retry.",
+  "foot_project_error": "↑↓ scroll   Esc back",
+  "project_error_cause": "Details and recovery instructions:",
+  "project_error_not_initialized": "Initialize this project with `whychanged init` before enabling automatic tracking.",
+  "project_error_summary": "Local setup may be partially changed. Review recovery details below."
 }

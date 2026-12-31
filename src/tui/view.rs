@@ -474,6 +474,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         Theme => t("theme_title").into(),
         SaveError => t("save_error_title").into(),
         ProjectConfirm => t("project_confirm_title").into(),
+        ProjectError => t("project_action_error").into(),
         Settings => unreachable!(),
         _ if app.editing || !app.query.is_empty() => {
             format!(" / {}{} ", app.query, if app.editing { "▏" } else { "" })
@@ -593,6 +594,12 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
                 lines.push(Line::raw(t("no_projects")))
             }
             t("foot_projects")
+        }
+        ProjectError => {
+            lines.push(Line::raw(t("project_error_summary")));
+            lines.push(Line::raw(t("project_error_cause")));
+            lines.push(Line::raw(app.project_error.clone()));
+            t("foot_project_error")
         }
         ProjectConfirm => {
             if let Some(pending) = &app.pending_project_action {
@@ -778,7 +785,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
         alignment
     });
     let wrap_body = match app.page {
-        Snapshot | Compare | Help | SaveError | ProjectConfirm => true,
+        Snapshot | Compare | Help | SaveError | ProjectConfirm | ProjectError => true,
         Projects => app.projects.is_empty(),
         Language | Theme => false,
         _ => app.visible.is_empty(),
@@ -858,6 +865,7 @@ fn draw_with_ink(frame: &mut Frame, app: &mut App, ink: Ink) {
             Language | Theme => "↑↓  Enter  Esc",
             Projects => "↑↓ Enter  e/d/x manage  ? help",
             ProjectConfirm => "type word  Enter  Esc",
+            ProjectError => "↑↓ scroll  Esc back",
             SaveError => "r  c  e",
             Snapshot => "↑↓  c  Esc",
             Compare => "↑↓  Esc  ?",

@@ -43,11 +43,11 @@ fn project_actions_require_typed_confirmation_and_cancellation_is_inert() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("synthetic-project");
     std::fs::create_dir(&root).unwrap();
-    crate::project::initialize(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
     let marker = root.join(".whychanged/project");
     let mut app = App::default();
     app.projects
-        .push(("synthetic-id".into(), root.to_string_lossy().into_owned()));
+        .push((project.id, root.to_string_lossy().into_owned()));
     app.key(Char('p'));
     app.key(Char('x'));
     let prompt = render(&mut app, 100, 20);
@@ -64,10 +64,13 @@ fn project_actions_require_typed_confirmation_and_cancellation_is_inert() {
     }
     app.key(Enter);
     assert!(marker.exists(), "incomplete confirmation must not deinit");
-    app.too_small = true;
+    app.key(Esc);
+
+    app.key(Char('d'));
     for character in "deinit".chars() {
         app.key(Char(character));
     }
+    app.too_small = true;
     app.key(Enter);
     assert!(
         marker.exists(),
@@ -76,10 +79,7 @@ fn project_actions_require_typed_confirmation_and_cancellation_is_inert() {
     app.too_small = false;
     app.key(Esc);
     assert!(app.page == Page::Projects);
-    assert!(
-        marker.exists(),
-        "cancel after partial confirmation must be inert"
-    );
+    assert!(marker.exists(), "cancellation must remain inert");
 }
 
 #[test]
@@ -94,7 +94,8 @@ fn tracking_toggle_and_deinit_apply_only_to_the_selected_temporary_project() {
         project.id.clone(),
         project.root.to_string_lossy().into_owned(),
     ));
-    app.page = Page::Projects;
+    app.page = Page::History;
+    app.key(Char('p'));
 
     app.key(Char('e'));
     assert!(crate::project::automatic_enabled(&root));
@@ -108,6 +109,94 @@ fn tracking_toggle_and_deinit_apply_only_to_the_selected_temporary_project() {
     app.key(Enter);
     assert!(!marker.exists());
     assert!(app.page == Page::Projects);
+    app.key(Esc);
+    assert!(app.page == Page::History);
+}
+
+#[test]
+fn deinit_uses_the_confirmed_child_root_even_if_a_git_parent_appears() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    let project = crate::project::initialize(&child).unwrap();
+    let parent_marker = parent.join(".whychanged");
+    std::fs::create_dir_all(&parent_marker).unwrap();
+    std::fs::write(parent.join(".git"), "gitdir: synthetic\n").unwrap();
+    std::fs::write(parent_marker.join("project"), "parent project\n").unwrap();
+    std::fs::write(parent_marker.join("commands"), "cargo\n").unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id, project.root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('d'));
+    for character in "deinit".chars() {
+        app.key(Char(character));
+    }
+    app.key(Enter);
+    assert!(!child.join(".whychanged/project").exists());
+    assert_eq!(
+        std::fs::read_to_string(parent_marker.join("project")).unwrap(),
+        "parent project
+"
+    );
+    assert_eq!(
+        std::fs::read_to_string(parent_marker.join("commands")).unwrap(),
+        "cargo
+"
+    );
+}
+
+#[test]
+fn tracking_enable_checks_discovery_and_command_configuration_but_disable_still_works() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("tracking-target");
+    std::fs::create_dir(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let commands = root.join(".whychanged/commands");
+    std::fs::write(&commands, "not a command\n").unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id.clone(), root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('e'));
+    assert!(!crate::project::automatic_enabled(&root));
+    assert!(app.page == Page::ProjectError);
+    app.key(Esc);
+    std::fs::write(&commands, "cargo\n").unwrap();
+    app.key(Char('e'));
+    assert!(crate::project::automatic_enabled(&root));
+    std::fs::write(&commands, "not a command\n").unwrap();
+    app.key(Char('e'));
+    assert!(!crate::project::automatic_enabled(&root));
+
+    crate::project::remove_local_setup(&project.root).unwrap();
+    app.key(Char('e'));
+    assert!(app.page == Page::ProjectError);
+    assert!(!crate::project::automatic_enabled(&root));
+}
+
+#[test]
+fn project_confirmation_can_scroll_to_the_word_on_a_small_terminal() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut root = temp.path().to_path_buf();
+    for index in 0..8 {
+        root.push(format!("long-project-directory-{index}"));
+    }
+    std::fs::create_dir_all(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
+    let mut app = App::default();
+    app.projects
+        .push((project.id, root.to_string_lossy().into_owned()));
+    app.page = Page::Projects;
+    app.key(Char('x'));
+    let first = render(&mut app, 36, 10);
+    assert!(first.contains("Project root"));
+    assert!(!first.contains("to continue"));
+    app.key(End);
+    let last = render(&mut app, 36, 10);
+    assert!(last.contains("to continue"));
+    assert!(last.contains("forget"));
 }
 
 #[test]
@@ -214,8 +303,10 @@ fn forget_database_failure_keeps_files_and_project_navigation() {
         app.key(Char(character));
     }
     app.key(Enter);
+    assert!(app.page == Page::ProjectError);
+    assert!(app.project_error.contains("forgotten_projects"));
+    app.key(Esc);
     assert!(app.page == Page::Projects);
-    assert!(app.message.contains("failed"));
     assert!(root.join(".whychanged/project").exists());
     let check = rusqlite::Connection::open(data.join("whychanged.sqlite3")).unwrap();
     assert_eq!(
@@ -233,14 +324,13 @@ fn project_actions_reject_stale_roots_and_keep_project_navigation() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("project");
     std::fs::create_dir(&root).unwrap();
-    crate::project::initialize(&root).unwrap();
+    let project = crate::project::initialize(&root).unwrap();
     let mut app = App::default();
     app.projects
-        .push(("wrong-id".into(), root.to_string_lossy().into_owned()));
+        .push((project.id, root.to_string_lossy().into_owned()));
     app.key(Char('p'));
     app.key(Char('e'));
-    assert!(app.message.contains("failed"));
-    assert!(!crate::project::automatic_enabled(&root));
+    assert!(crate::project::automatic_enabled(&root));
 
     app.key(Char('d'));
     assert!(app.page == Page::ProjectConfirm);

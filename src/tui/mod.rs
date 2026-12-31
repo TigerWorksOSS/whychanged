@@ -220,6 +220,7 @@ enum Page {
     SaveError,
     Settings,
     ProjectConfirm,
+    ProjectError,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +278,7 @@ struct App {
     settings: Settings,
     settings_from: Page,
     pending_project_action: Option<PendingProjectAction>,
+    project_error: String,
 }
 
 impl App {
@@ -498,14 +500,17 @@ impl App {
             self.message = self.locale.text("project_missing").into();
             return;
         };
+        let id = id.to_owned();
         let root = std::path::PathBuf::from(root);
         let Ok(canonical) = root.canonicalize() else {
             self.message = self.locale.text("project_stale").into();
             return;
         };
+        self.scroll = 0;
+        self.project_error.clear();
         self.pending_project_action = Some(PendingProjectAction {
             action,
-            id: id.to_owned(),
+            id,
             root: canonical,
             confirmation: String::new(),
         });
@@ -531,7 +536,7 @@ impl App {
                 if project.id != pending.id {
                     return Err(WhyChangedError::Message("stale project selection".into()));
                 }
-                crate::project::deinitialize(&project.root).map(|_| ())
+                crate::project::remove_local_setup(&project.root).map(|_| ())
             })(),
             ProjectAction::Forget => (|| {
                 let project = crate::project::forget_exact_root(&pending.root)?;
@@ -554,7 +559,9 @@ impl App {
                     ProjectAction::Deinit => "project_deinitialized",
                     ProjectAction::Forget => "project_forgotten",
                 };
+                let return_page = self.previous;
                 let refreshed = self.reload();
+                self.previous = return_page;
                 self.page = Page::Projects;
                 self.message = self
                     .locale
@@ -565,10 +572,7 @@ impl App {
                     })
                     .into();
             }
-            Err(_) => {
-                self.message = self.locale.text("project_action_error").into();
-                self.page = Page::Projects;
-            }
+            Err(error) => self.show_project_error(error),
         }
     }
 
@@ -584,14 +588,34 @@ impl App {
                 return Err(WhyChangedError::Message("stale project selection".into()));
             }
             let enabled = !crate::project::automatic_enabled(&project.root);
+            if enabled {
+                let discovered = crate::project::discover(&project.root).map_err(|_| {
+                    WhyChangedError::Message(
+                        self.locale.text("project_error_not_initialized").into(),
+                    )
+                })?;
+                if discovered.id != project.id || discovered.root != project.root {
+                    return Err(WhyChangedError::Message(
+                        self.locale.text("project_stale").into(),
+                    ));
+                }
+                crate::project::tracking_commands(&project.root)?;
+            }
             crate::project::set_automatic(&project.root, enabled)?;
             Ok(enabled)
         })();
-        self.message = match result {
-            Ok(true) => self.locale.text("tracking_enabled").into(),
-            Ok(false) => self.locale.text("tracking_disabled").into(),
-            Err(_) => self.locale.text("project_action_error").into(),
-        };
+        match result {
+            Ok(true) => self.message = self.locale.text("tracking_enabled").into(),
+            Ok(false) => self.message = self.locale.text("tracking_disabled").into(),
+            Err(error) => self.show_project_error(error),
+        }
+    }
+
+    fn show_project_error(&mut self, error: impl std::fmt::Display) {
+        self.previous = Page::Projects;
+        self.project_error = crate::diagnostics::sanitize_text(&error.to_string());
+        self.message.clear();
+        self.page = Page::ProjectError;
     }
 
     fn inspect(&mut self, compare: bool) -> Result<()> {
@@ -710,6 +734,12 @@ impl App {
                         pending.confirmation.pop();
                     }
                 }
+                Up | Char('k') => self.scroll = self.scroll.saturating_sub(1),
+                Down | Char('j') => self.scroll = self.scroll.saturating_add(1),
+                PageUp => self.scroll = self.scroll.saturating_sub(self.height.max(1)),
+                PageDown => self.scroll = self.scroll.saturating_add(self.height.max(1)),
+                Home => self.scroll = 0,
+                End => self.scroll = usize::MAX,
                 Char(character) if character.is_ascii_alphanumeric() => {
                     if let Some(pending) = &mut self.pending_project_action
                         && pending.confirmation.len() < 16
@@ -724,6 +754,8 @@ impl App {
         if self.too_small {
             if self.page == Settings && key == Esc {
                 self.settings_key(key);
+            } else if self.page == ProjectError && key == Esc {
+                self.page = self.previous;
             }
             return key != Char('q');
         }
