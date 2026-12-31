@@ -82,8 +82,11 @@ test "$(cat "$data/tui-preferences.json")" = '{"language":"th","theme":"nord","b
 python3 - "$tmp/timeline-before.json" "$tmp/timeline-after.json" <<'PY'
 import json, sys
 before, after = (json.load(open(path)) for path in sys.argv[1:])
-def records(rows):
-    return [(row["execution"]["execution"]["id"], row["execution"]["execution"]["exit_code"], row["execution"]["snapshot"]["state"]) for row in rows]
-assert records(before) == records(after), "history or snapshots changed during Cargo upgrade"
+assert len(before) == len(after), "execution history changed during Cargo upgrade"
+for old_row, new_row in zip(before, after):
+    old_record = old_row["execution"]["execution"]
+    new_record = new_row["execution"]["execution"]
+    assert all(new_record.get(key) == value for key, value in old_record.items()), "an existing execution field changed during Cargo upgrade"
+    assert old_row["execution"]["snapshot"]["state"] == new_row["execution"]["snapshot"]["state"], "snapshot changed during Cargo upgrade"
 PY
 echo "Cargo upgrade verified: $previous -> $candidate; history, snapshots, language, theme, and update preference preserved"
