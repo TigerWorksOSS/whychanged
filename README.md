@@ -418,7 +418,6 @@ always unstyled.
 | `whychanged update <check\|enable\|disable\|status>` | Manage user-level update checks. |
 | `whychanged init` | Initialize the current project. |
 | `whychanged deinit` | Remove local project setup while preserving stored history. |
-| `whychanged forget [--yes]` | Remove this project's setup and stored history. |
 | `whychanged run -- <command> [args...]` | Run and record a command. |
 | `whychanged status` | Check tracking and the latest run in this directory. |
 | `whychanged diff` | Compare the latest failed run with an earlier successful run. |
@@ -444,22 +443,6 @@ available. In a Git project, `.git` continues to identify the root, so explicit
 `whychanged run` and history commands still work. A non-Git project becomes
 uninitialized; `whychanged init` recreates its marker and reuses its existing
 history. `deinit` is safe to repeat when setup files are already missing.
-
-`whychanged forget` removes this project's recognized local setup, registration,
-executions, and snapshots no longer referenced by an execution. It displays the
-canonical project root and requires typing `forget`. Unattended use requires
-`--yes` from the exact project root. With `--yes`, the command targets the
-current directory and never searches its parents. Cancellation leaves local files and history unchanged. Other projects,
-global preferences, and credential storage are preserved. Automatic tracking
-stops until you enable it again. In-flight captures from before the deletion
-cannot restore forgotten history. An explicit run in a Git project can start
-new history.
-
-If local cleanup fails, history deletion is rolled back and some local files
-may already be gone. If the database commit fails after local cleanup, check
-the history and retry from the same project root. Check that the displayed
-root matches before confirming. SQLite cannot restore deleted files. Logical
-deletion does not guarantee secure physical erasure from storage media.
 
 To compare a run from one project or worktree with a run from another, use
 `whychanged timeline` in each to find the run IDs, then run, for example,

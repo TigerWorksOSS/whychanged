@@ -142,102 +142,10 @@ pub fn initialize(cwd: &Path) -> Result<Project> {
 /// Git metadata remains the root marker for Git projects; non-Git projects are
 /// uninitialized when their project marker is removed.
 pub fn deinitialize(cwd: &Path) -> Result<Option<DeinitOutcome>> {
-    remove_local_setup(&forget_target(cwd)?.root)
-}
-
-pub(crate) fn forget_target(cwd: &Path) -> Result<Project> {
     let cwd = cwd.canonicalize()?;
     let root = git_root(&cwd)
         .or_else(|| find_deinit_candidate(&cwd))
         .unwrap_or_else(|| cwd.clone());
-    project_for_canonical(root, cwd)
-}
-
-pub(crate) fn forget_exact_root(cwd: &Path) -> Result<Project> {
-    let cwd = cwd.canonicalize()?;
-    project_for_canonical(cwd.clone(), cwd)
-}
-
-#[cfg(unix)]
-fn cleanup_directory_flags() -> rustix::fs::OFlags {
-    use rustix::fs::OFlags;
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    let access = OFlags::PATH;
-    #[cfg(target_vendor = "apple")]
-    let access = OFlags::from_bits_retain(libc::O_SEARCH as _);
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-    let access = OFlags::RDONLY;
-    access | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-}
-
-#[cfg(unix)]
-pub(crate) fn open_cleanup_directory(root: &Path) -> std::io::Result<rustix::fd::OwnedFd> {
-    use rustix::fs::{Mode, open, openat};
-    let flags = cleanup_directory_flags();
-    let mut parent = open("/", flags, Mode::empty())?;
-    for component in root.components().skip(1) {
-        parent = openat(&parent, component.as_os_str(), flags, Mode::empty())?;
-    }
-    Ok(parent)
-}
-
-#[cfg(unix)]
-pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
-    use rustix::{
-        fs::{AtFlags, FileType, Mode, openat, statat, unlinkat},
-        io::Errno,
-    };
-
-    let parent = open_cleanup_directory(root)?;
-    let flags = cleanup_directory_flags();
-    let marker = match openat(&parent, MARKER_DIR, flags, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(Errno::NOENT) => return Ok(None),
-        Err(error) => {
-            return Err(WhyChangedError::Message(format!(
-                "unsafe .whychanged directory: {error}"
-            )));
-        }
-    };
-    let mut files = Vec::new();
-    for &name in LOCAL_FILES {
-        match statat(&marker, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
-                files.push(name)
-            }
-            Ok(_) => return Err(unsafe_local_file(name)),
-            Err(Errno::NOENT) => {}
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        }
-    }
-    let mut removed_files = 0;
-    for name in files {
-        match unlinkat(&marker, name, AtFlags::empty()) {
-            Ok(()) => removed_files += 1,
-            Err(Errno::NOENT) => {}
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        }
-    }
-    match unlinkat(&parent, MARKER_DIR, AtFlags::REMOVEDIR) {
-        Ok(()) | Err(Errno::NOTEMPTY | Errno::EXIST | Errno::NOENT) => {}
-        Err(error) => return Err(std::io::Error::from(error).into()),
-    }
-    Ok(Some(DeinitOutcome {
-        root: root.to_owned(),
-        removed_files,
-    }))
-}
-
-fn unsafe_local_file(name: &str) -> WhyChangedError {
-    WhyChangedError::Message(format!(
-        "unsafe .whychanged/{name} path: expected a regular file"
-    ))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
-    #[cfg(windows)]
-    let _ancestors = pin_directory_tree(root)?;
     let marker_dir = root.join(MARKER_DIR);
 
     let metadata = match std::fs::symlink_metadata(&marker_dir) {
@@ -251,15 +159,14 @@ pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
         ));
     }
 
-    #[cfg(windows)]
-    let marker_handle = pin_directory(&marker_dir)?;
-    let mut files = Vec::new();
     for name in LOCAL_FILES {
         let path = marker_dir.join(name);
         match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_file() => files.push(name),
+            Ok(metadata) if metadata.file_type().is_file() => {}
             Ok(_) => {
-                return Err(unsafe_local_file(name));
+                return Err(WhyChangedError::Message(format!(
+                    "unsafe .whychanged/{name} path: expected a regular file"
+                )));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -267,7 +174,7 @@ pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
     }
 
     let mut removed_files = 0;
-    for name in files {
+    for name in LOCAL_FILES {
         let path = marker_dir.join(name);
         match std::fs::remove_file(path) {
             Ok(()) => removed_files += 1,
@@ -276,8 +183,6 @@ pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
         }
     }
 
-    #[cfg(windows)]
-    drop(marker_handle);
     match std::fs::remove_dir(&marker_dir) {
         Ok(()) => {}
         // Unknown entries are unrelated project data and must remain untouched.
@@ -286,35 +191,9 @@ pub(crate) fn remove_local_setup(root: &Path) -> Result<Option<DeinitOutcome>> {
         Err(error) => return Err(error.into()),
     }
     Ok(Some(DeinitOutcome {
-        root: root.to_owned(),
+        root,
         removed_files,
     }))
-}
-
-#[cfg(windows)]
-pub(crate) fn pin_directory_tree(root: &Path) -> Result<Vec<std::fs::File>> {
-    let mut paths: Vec<_> = root.ancestors().filter(|path| path.has_root()).collect();
-    paths.reverse();
-    paths.into_iter().map(pin_directory).collect()
-}
-
-#[cfg(windows)]
-fn pin_directory(path: &Path) -> Result<std::fs::File> {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let meta = file.metadata()?;
-    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-        return Err(WhyChangedError::Message("unsafe project directory".into()));
-    }
-    Ok(file)
 }
 
 fn find_deinit_candidate(cwd: &Path) -> Option<PathBuf> {

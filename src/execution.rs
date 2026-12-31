@@ -39,11 +39,8 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
         .unwrap_or("command")
         .to_owned();
     let mut context = match project::discover(&std::env::current_dir().unwrap_or_default()) {
-        Ok(project) => match Storage::open_default().and_then(|storage| {
-            let generation = storage.capture_generation(&project)?;
-            Ok((storage, generation))
-        }) {
-            Ok((storage, generation)) => {
+        Ok(project) => match Storage::open_default() {
+            Ok(storage) => {
                 let command_key = privacy::command_fingerprint(storage.key(), &argv);
                 let cwd_key = privacy::cwd_fingerprint(storage.key(), &project.relative_cwd);
                 #[cfg(unix)]
@@ -54,7 +51,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 );
                 #[cfg(not(unix))]
                 let state = snapshot::capture(&project, storage.key());
-                Some((storage, project, command_key, cwd_key, state, generation))
+                Some((storage, project, command_key, cwd_key, state))
             }
             Err(error @ crate::WhyChangedError::Key(_)) => {
                 if let Ok(data_dir) = crate::platform::data_dir() {
@@ -248,7 +245,7 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
     };
     let exit_code = exit_code.unwrap_or(1);
 
-    if let Some((mut storage, project, command_key, cwd_key, state, generation)) = context.take() {
+    if let Some((mut storage, project, command_key, cwd_key, state)) = context.take() {
         let execution = NewExecution {
             command_key: &command_key,
             command_label: &command_label,
@@ -264,10 +261,10 @@ pub fn run_tracked(argv: Vec<OsString>) -> i32 {
                 "injected test save failure".into(),
             ))
         } else {
-            storage.save_captured_execution(&project, execution, None, generation)
+            storage.save_execution(&project, execution)
         };
         #[cfg(not(all(debug_assertions, feature = "test-key-store")))]
-        let save_result = storage.save_captured_execution(&project, execution, None, generation);
+        let save_result = storage.save_execution(&project, execution);
 
         match save_result {
             Ok(id) if exit_code != 0 => {

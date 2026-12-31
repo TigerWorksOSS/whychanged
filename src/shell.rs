@@ -10,8 +10,6 @@ struct Pending {
     #[serde(default)]
     key_check: Option<String>,
     project: project::Project,
-    #[serde(default)]
-    generation: i64,
     command_key: String,
     command_label: String,
     cwd_key: String,
@@ -150,8 +148,7 @@ fn begin_with_validation(validate: Validate) -> Result<String> {
     let text = read_command()?;
     let label = validate(&text).map_err(|reason| WhyChangedError::Message(reason.into()))?;
     let p = tracking_project(label)?;
-    let mut storage = Storage::open_default()?;
-    let generation = storage.capture_generation(&p)?;
+    let storage = Storage::open_default()?;
     let key = privacy::fingerprint(storage.key(), text.as_bytes());
     let cwd_key = privacy::cwd_fingerprint(storage.key(), &p.relative_cwd);
     let state = snapshot::capture(&p, storage.key());
@@ -183,7 +180,6 @@ fn begin_with_validation(validate: Validate) -> Result<String> {
     let pending = Pending {
         key_check: Some(crate::key_store::key_check(storage.key())),
         project: p,
-        generation,
         command_key: key,
         command_label: label.to_owned(),
         cwd_key,
@@ -199,12 +195,9 @@ fn begin_with_validation(validate: Validate) -> Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    storage.with_capture_generation(&pending.project, generation, || {
-        let mut file = options.open(path)?;
-        serde_json::to_writer(&mut file, &pending)?;
-        file.sync_all()?;
-        Ok(())
-    })?;
+    let mut file = options.open(path)?;
+    serde_json::to_writer(&mut file, &pending)?;
+    file.sync_all()?;
     Ok(id)
 }
 
@@ -256,7 +249,7 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis();
-    storage.save_captured_execution(
+    storage.save_shell_execution(
         &pending.project,
         NewExecution {
             command_key: &pending.command_key,
@@ -267,110 +260,9 @@ pub fn finish(id: &str, exit: i32) -> Result<()> {
             exit_code: Some(exit),
             started_at: pending.started_at,
         },
-        Some(id),
-        pending.generation,
+        id,
     )?;
     remove_pending_file(&path);
-    Ok(())
-}
-
-fn pending_name(name: &[u8]) -> bool {
-    name.len() == 48 && name.iter().all(u8::is_ascii_hexdigit)
-}
-
-fn pending_matches(file: std::fs::File, project_id: &str) -> Result<bool> {
-    if !file.metadata()?.is_file() {
-        return Ok(false);
-    }
-    #[derive(Deserialize)]
-    struct PendingProject {
-        project: project::Project,
-    }
-    Ok(serde_json::from_reader::<_, PendingProject>(
-        std::io::BufReader::new(file).take(16 * 1024 * 1024),
-    )
-    .is_ok_and(|pending| pending.project.id == project_id))
-}
-
-/// The recording writer lock also guards publication of new pending files.
-#[cfg(unix)]
-pub(crate) fn forget_pending(data_dir: &std::path::Path, project_id: &str) -> Result<()> {
-    use rustix::{
-        fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, statat, unlinkat},
-        io::Errno,
-    };
-    let parent = project::open_cleanup_directory(&data_dir.canonicalize()?)?;
-    let flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::RDONLY;
-    let dir = match openat(parent, "pending", flags | OFlags::DIRECTORY, Mode::empty()) {
-        Ok(dir) => dir,
-        Err(Errno::NOENT) => return Ok(()),
-        Err(error) => return Err(std::io::Error::from(error).into()),
-    };
-    for entry in Dir::read_from(&dir).map_err(std::io::Error::from)? {
-        let entry = entry.map_err(std::io::Error::from)?;
-        let name = entry.file_name();
-        if !pending_name(name.to_bytes()) {
-            continue;
-        }
-        match statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::RegularFile => {}
-            Ok(_) | Err(Errno::NOENT) => continue,
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        }
-        let file = match openat(&dir, name, flags | OFlags::NONBLOCK, Mode::empty()) {
-            Ok(file) => file,
-            Err(Errno::NOENT) => continue,
-            Err(error) => return Err(std::io::Error::from(error).into()),
-        };
-        if pending_matches(file.into(), project_id)? {
-            match unlinkat(&dir, name, AtFlags::empty()) {
-                Ok(()) | Err(Errno::NOENT) => {}
-                Err(error) => return Err(std::io::Error::from(error).into()),
-            }
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-pub(crate) fn forget_pending(data_dir: &std::path::Path, project_id: &str) -> Result<()> {
-    use std::io::ErrorKind;
-    let dir = data_dir.canonicalize()?.join("pending");
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) if meta.file_type().is_dir() => {}
-        Ok(_) => return Err(WhyChangedError::Message("unsafe pending directory".into())),
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-    }
-    #[cfg(windows)]
-    let _directories = project::pin_directory_tree(&dir)?;
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        if !pending_name(entry.file_name().as_encoded_bytes()) || !entry.file_type()?.is_file() {
-            continue;
-        }
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(
-                windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
-            );
-        }
-        let file = match options.open(entry.path()) {
-            Ok(file) => file,
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if pending_matches(file, project_id)? {
-            match std::fs::remove_file(entry.path()) {
-                Ok(()) => {}
-                Err(error) if error.kind() == ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
     Ok(())
 }
 

@@ -1890,7 +1890,6 @@ dependencies = [
  "libc",
  "ratatui",
  "rusqlite",
- "rustix",
  "rustls",
  "semver",
  "serde",
