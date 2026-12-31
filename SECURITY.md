@@ -6,7 +6,7 @@ Use [GitHub's private advisory form](https://github.com/TigerWorksOSS/whychanged
 
 ## Supported versions
 
-No versioned release or support window exists yet. Security fixes will be documented in the changelog as releases are prepared.
+No supported-version schedule is published. Security fixes and affected versions will be documented in the changelog as releases are prepared.
 
 ## Update checks
 
