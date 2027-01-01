@@ -24,6 +24,7 @@ mkdir -m 700 "$scratch/project" "$scratch/data"
 printf '{"name":"synthetic-upgrade-fixture"}\n' > "$scratch/project/package.json"
 export WHICHANGED_DATA_DIR="$scratch/data"
 cd "$scratch/project"
+"$old" init
 "$old" run -- /usr/bin/true
 test -s "$scratch/data/fingerprint.native"
 cp "$scratch/data/fingerprint.native" "$scratch/identity"
