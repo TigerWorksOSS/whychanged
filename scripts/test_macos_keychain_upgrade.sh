@@ -42,6 +42,8 @@ import json,sys
 assert len(json.load(open(sys.argv[1],encoding='utf-8'))) >= 1
 PY
 cmp "$scratch/identity" "$scratch/data/fingerprint.native"
+# Force a deterministic noninteractive failure without showing an authorization prompt.
+security lock-keychain "$keychain"
 start=$(python3 -c 'import time; print(time.monotonic_ns())')
 set +e
 "$candidate" run -- /bin/sh -c 'exit 23' >"$scratch/out" 2>"$scratch/err"
@@ -50,8 +52,11 @@ set -e
 elapsed=$((($(python3 -c 'import time; print(time.monotonic_ns())')-start)/1000000))
 test "$status" -eq 23
 test "$elapsed" -lt 5000
-grep -Eiq 'Keychain access denied|credential access denied' "$scratch/err"
-! grep -Eiq 'password|secret|[0-9a-f]{64}' "$scratch/err"
+grep -Eiq 'Keychain access denied|Keychain is locked or requires interaction|credential access denied|requires interaction' "$scratch/err"
+if grep -Eiq 'password|secret|[0-9a-f]{64}' "$scratch/err"; then
+  echo 'diagnostic sanitization check failed' >&2
+  exit 1
+fi
 cmp "$scratch/identity" "$scratch/data/fingerprint.native"
 test "$(count)" -eq "$before"
 echo "synthetic upgrade preserved identity/history; denial was bounded (${elapsed}ms) and child status was preserved"
