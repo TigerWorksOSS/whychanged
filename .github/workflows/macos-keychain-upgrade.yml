@@ -1,0 +1,48 @@
+name: macOS Keychain upgrade regression
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/macos-keychain-upgrade.yml'
+      - 'scripts/test_macos_keychain_upgrade.sh'
+      - 'docs/macos-keychain-upgrade-recovery.md'
+      - 'src/key_store/**'
+      - 'src/execution.rs'
+      - 'src/cli.rs'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-keychain-upgrade-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  upgrade:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install 1.89.0 --profile minimal
+      - name: Download published v0.4.0 artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          url=https://github.com/TigerWorksOSS/whychanged/releases/download/v0.4.0/whychanged-aarch64-apple-darwin.tar.gz
+          curl --fail --location --silent --show-error "$url" -o "$RUNNER_TEMP/whychanged-v0.4.0.tar.gz"
+          tar -xzf "$RUNNER_TEMP/whychanged-v0.4.0.tar.gz" -C "$RUNNER_TEMP"
+      - name: Build release-equivalent v0.5.0 candidate from PR #151
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/pull/151/head
+          git worktree add --detach "$RUNNER_TEMP/candidate-source" FETCH_HEAD
+          cd "$RUNNER_TEMP/candidate-source"
+          cargo +1.89.0 build --locked --release
+          install -m 0755 target/release/whychanged "$RUNNER_TEMP/whychanged-v0.5.0"
+      - name: Exercise upgrade in disposable Keychain
+        run: bash scripts/test_macos_keychain_upgrade.sh "$RUNNER_TEMP/whychanged" "$RUNNER_TEMP/whychanged-v0.5.0"
